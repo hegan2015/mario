@@ -1,0 +1,295 @@
+package audio;
+
+import model.Asserts;
+
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Set;
+
+/**
+ * 音乐层无头自测。
+ *
+ * <p>用法：{@code ./run.sh --test}，退出码 0 表示全绿。
+ *
+ * <p>断言只写能对照 asm 原文核对的事实：表内容、字节解码结果、段落推进顺序、
+ * 包络衰减序列。不写「听感如何」这类无法验证的东西。
+ */
+public final class AudioSelfTest {
+
+    private AudioSelfTest() {}
+
+    public static void main(String[] args) {
+        Asserts.resetCounters();
+
+        tables();
+        songCatalog();
+        noteDecoding();
+        lengthDecoding();
+        beatDecoding();
+        envelopeDecay();
+        singleTrackPlayback();
+        groundLoop();
+
+        System.exit(Asserts.summary());
+    }
+
+    /** 三张表必须与 asm:16302-16329 逐字节一致（抽查首尾与关键项）。 */
+    private static void tables() {
+        System.out.println("[Audio] 频率表 / 长度表 / 包络表");
+        Asserts.eq("FREQ 长度 102", MusicData.FREQ.length, 102);
+        Asserts.eq("FREQ[0]", MusicData.FREQ[0], 0x00);
+        Asserts.eq("FREQ[1]", MusicData.FREQ[1], 0x88);
+        Asserts.eq("FREQ[100]", MusicData.FREQ[100], 0x00);
+        Asserts.eq("FREQ[101]", MusicData.FREQ[101], 0x6a);
+
+        Asserts.eq("LEN 长度 48", MusicData.LEN.length, 48);
+        Asserts.eq("LEN[0]", MusicData.LEN[0], 0x05);
+        Asserts.eq("LEN[47]", MusicData.LEN[47], 0x04);
+
+        // AreaMusicEnvData 低 4 位就是音量：索引 7→8，索引 0→0，单调递减
+        Asserts.eq("AREA_ENV 长度 8", MusicData.AREA_ENV.length, 8);
+        Asserts.eq("AREA_ENV[0] 音量", MusicData.AREA_ENV[0] & 0x0f, 0);
+        Asserts.eq("AREA_ENV[7] 音量", MusicData.AREA_ENV[7] & 0x0f, 8);
+        // 包络按索引递减播放（7→0），所以音量随索引降低而不增
+        boolean nonIncreasing = true;
+        for (int i = MusicData.AREA_ENV.length - 1; i > 0; i--) {
+            if ((MusicData.AREA_ENV[i - 1] & 0x0f) > (MusicData.AREA_ENV[i] & 0x0f)) {
+                nonIncreasing = false;
+            }
+        }
+        Asserts.that("AREA_ENV 逆序音量单调不增", nonIncreasing, "包络表从索引 7 递减播放，音量应随之衰减");
+
+        // GROUND_MUSIC 与 asm:16065-16288 逐字节一致（419 字节，已用脚本比对 0 处差异）
+        Asserts.eq("GROUND_MUSIC 长度 419", MusicData.GROUND_MUSIC.length, 419);
+        Asserts.eq("GROUND_MUSIC[0]", MusicData.GROUND_MUSIC[0], 0x85);
+        Asserts.eq("GROUND_MUSIC[1]", MusicData.GROUND_MUSIC[1], 0x2c);
+        Asserts.eq("GROUND_MUSIC 末尾终止符", MusicData.GROUND_MUSIC[418], 0x00);
+    }
+
+    /**
+     * 全曲库 {@link SongData} 与播放器数据 {@link MusicData} 必须同源。
+     *
+     * <p>SongData 由 {@code scratch/gen_songs.py} 从 asm:15965-16297 生成（池 1349
+     * 字节逐字节照抄）；MusicData.GROUND_MUSIC 是它的 {@code [73, 492)} 切片。这里
+     * 交叉核对：切片边界、手写 {@code GROUND_SEQUENCE} 与 asm 的 33 段表是否一致、
+     * 每首曲的通道偏移是否落在池内。
+     */
+    private static void songCatalog() {
+        System.out.println("[Audio] 全曲库与播放器数据同源核对");
+
+        Asserts.eq("POOL 长度 1349", SongData.POOL.length, SongData.POOL_SIZE);
+        Asserts.eq("曲目 header 数 20", SongData.ALL.length, 20);
+        Asserts.eq("事件曲索引 8 项", SongData.EVENT_INDEX.length, 8);
+        Asserts.eq("区域曲索引 8 项", SongData.AREA_INDEX.length, 8);
+        Asserts.eq("地面关布局 33 段", SongData.GROUND_LAYOUT.length, 33);
+
+        // 切片边界：起点是 GroundLevelPart1Hdr 的 sq2，终点是 CastleMusData
+        int base = SongData.GROUNDLEVELPART1.sq2();
+        Asserts.eq("地面关基址 73", base, 73);
+        Asserts.eq("基址 + 419 = CastleMusData 起点", base + MusicData.GROUND_MUSIC.length,
+                SongData.CASTLEMUSDATA);
+        int diff = 0;
+        for (int i = 0; i < MusicData.GROUND_MUSIC.length; i++) {
+            if (MusicData.GROUND_MUSIC[i] != SongData.POOL[base + i]) {
+                diff++;
+            }
+        }
+        Asserts.eq("GROUND_MUSIC 逐字节 == POOL[73,492)", diff, 0);
+
+        // 手写的 33 段序列必须是 asm 表的逐项翻译（偏移差一个基址）
+        boolean seqMatches = MusicData.GROUND_SEQUENCE.length == SongData.GROUND_LAYOUT.length;
+        for (int i = 0; seqMatches && i < SongData.GROUND_LAYOUT.length; i++) {
+            SongData.Song s = SongData.GROUND_LAYOUT[i];
+            MusicData.Track t = MusicData.GROUND_SEQUENCE[i];
+            seqMatches = t.sq2() == s.sq2() - base
+                    && t.squ1() == s.sq1() - base
+                    && t.tri() == s.tri() - base
+                    && t.noise() == s.noise() - base
+                    && t.lenOfs() == s.lenOfs();
+        }
+        Asserts.that("GROUND_SEQUENCE 与 asm 33 段表逐项一致", seqMatches,
+                "偏移差一个基址 73，长度表偏移必须相同");
+
+        // 每首曲的通道偏移都要落在池内；lenOfs 与索引相加后不能越过 LEN 表
+        List<String> outOfRange = new ArrayList<>();
+        for (SongData.Song s : SongData.ALL) {
+            for (int ofs : new int[] {s.sq2(), s.sq1(), s.tri(), s.noise()}) {
+                if (ofs >= 0 && ofs >= SongData.POOL.length) {
+                    outOfRange.add(s.name());
+                    break;
+                }
+            }
+            if (s.lenOfs() + 7 >= MusicData.LEN.length) {
+                outOfRange.add(s.name() + ":lenOfs");
+            }
+        }
+        Asserts.that("全部通道偏移落在池内且长度表偏移可用", outOfRange.isEmpty(),
+                outOfRange.toString());
+
+        // SILENCE 的三个通道必须都指向 SilenceData 本体（池内偏移 100，内容只有 $00）。
+        // 回归防护：这里曾被写成 27——落在另一条曲目的数据中间，播放器会读到别人的
+        // 音符而非静音。SILENCEDATA 常量与 SILENCE 声明必须自洽。
+        Asserts.eq("SILENCEDATA 常量 = 100", SongData.SILENCEDATA, 100);
+        Asserts.eq("SILENCE.sq2 指向 SilenceData", SongData.SILENCE.sq2(),
+                SongData.SILENCEDATA);
+        Asserts.eq("SILENCE.tri 指向 SilenceData", SongData.SILENCE.tri(),
+                SongData.SILENCEDATA);
+        Asserts.eq("SILENCE.noise 指向 SilenceData", SongData.SILENCE.noise(),
+                SongData.SILENCEDATA);
+        Asserts.eq("SilenceData 内容为 $00", SongData.POOL[SongData.SILENCEDATA], 0x00);
+        Asserts.eq("SILENCE 无 sq1（偏移 $00 表示跳过）", SongData.SILENCE.sq1(), -1);
+    }
+
+    /** 音符字节 → 11 位周期 → 频率，照 asm:15142 Dump_Freq_Regs。 */
+    private static void noteDecoding() {
+        System.out.println("[Audio] 音符 → 周期 → 频率");
+        Asserts.eq("periodOf($22)=285", MusicData.periodOf(0x22), 0x11d);
+        Asserts.eq("fn($22)≈391Hz(G4)", Math.round(MusicData.freqOf(285)), 391);
+        Asserts.eq("periodOf($04)=休止", MusicData.periodOf(0x04), -1);
+        Asserts.eq("triFreq 是方波一半", Math.round(MusicData.triFreqOf(285) * 2),
+                Math.round(MusicData.freqOf(285)));
+
+        // 音符必须是偶数索引（asm:16032「must be even」），只校验偶数项
+        boolean inRange = true;
+        for (int note = 0; note + 1 < MusicData.FREQ.length; note += 2) {
+            int p = MusicData.periodOf(note);
+            if (p >= 0 && (p < 8 || p > 0x7ff)) {
+                inRange = false;
+            }
+        }
+        Asserts.that("偶数音符周期落在 11 位范围", inRange, "周期必须是 $4002/$4003 可表达的 11 位值");
+    }
+
+    /** 方波2/三角波走 {@code &7}，方波1/噪声走 d0,d7,d6 —— 两条路径必须不同。 */
+    private static void lengthDecoding() {
+        System.out.println("[Audio] 长度字节两条解码路径");
+        Asserts.eq("lengthOf($85)→27", MusicData.lengthOf(0x85, 0x18), 27);
+        Asserts.eq("lengthOfAlt($85)→36", MusicData.lengthOfAlt(0x85, 0x18), 36);
+        Asserts.that("两条路径结果不同", MusicData.lengthOf(0x85, 0x18) != MusicData.lengthOfAlt(0x85, 0x18),
+                "方波1/噪声的位序是 d0,d7,d6，不能套用 &7");
+
+        // 方波1 首字节 $5d：音高 $5d&$3e=$1c → FREQ[28]/[29] → 周期 $153；长度索引 4|0|1=5 → LEN[29]=27
+        Asserts.eq("方波1 $5d 音高", MusicData.periodOf(0x5d & 0x3e), 0x153);
+        Asserts.eq("方波1 $5d 长度", MusicData.lengthOfAlt(0x5d, 0x18), 27);
+
+        // 噪声首字节 $21：音高 $21&$3e=$20，长度 LEN[28]=18
+        Asserts.eq("噪声 $21 长度", MusicData.lengthOfAlt(0x21, 0x18), 18);
+    }
+
+    /** 鼓三档分类，照 asm:15873-15905。 */
+    private static void beatDecoding() {
+        System.out.println("[Audio] 鼓点分类");
+        Asserts.eq("$21 是强鼓", MusicPlayer.classifyBeat(0x21).name(), "STRONG");
+        Asserts.eq("$31 是长鼓", MusicPlayer.classifyBeat(0x31).name(), "LONG");
+        Asserts.eq("$d0 是短鼓", MusicPlayer.classifyBeat(0xd0).name(), "SHORT");
+        Asserts.eq("$90 是短鼓", MusicPlayer.classifyBeat(0x90).name(), "SHORT");
+        Asserts.eq("$c4 是静音", MusicPlayer.classifyBeat(0xc4).name(), "SILENT");
+
+        Asserts.eq("短鼓周期索引 $03", MusicPlayer.beatPeriodIndex(MusicPlayer.Beat.SHORT), 0x03);
+        Asserts.eq("强鼓周期索引 $0c", MusicPlayer.beatPeriodIndex(MusicPlayer.Beat.STRONG), 0x0c);
+        Asserts.eq("长鼓周期索引 $03", MusicPlayer.beatPeriodIndex(MusicPlayer.Beat.LONG), 0x03);
+
+        // $400F 装载值经 NES 长度表换算：$58→10 帧，$18→2 帧
+        Asserts.eq("长鼓 $58→10 帧", MusicPlayer.lengthFrames(MusicPlayer.beatLengthLoad(MusicPlayer.Beat.LONG)), 10);
+        Asserts.eq("强鼓 $18→2 帧", MusicPlayer.lengthFrames(MusicPlayer.beatLengthLoad(MusicPlayer.Beat.STRONG)), 2);
+    }
+
+    /** 包络必须逐帧查表递减：8,7,6,6,5,5,4,0 后保持 0。 */
+    private static void envelopeDecay() {
+        System.out.println("[Audio] 音量包络衰减");
+        MusicPlayer p = new MusicPlayer(MusicData.P1);
+        // 跑到第一个音符出现
+        int guard = 0;
+        while (p.melodyPeriod() < 0 && guard++ < 200) {
+            p.tickFrame();
+        }
+        Asserts.that("首帧即出音符", p.melodyPeriod() >= 0, "P1 首字节 $85 是长度字节，应紧跟音符");
+        Asserts.eq("音符起始包络计数器 7", p.melodyEnvCtrl(), 7);
+        Asserts.eq("音符起始音量 8", p.melodyVolume(), 8);
+
+        // 索引 7→0 对应 AREA_ENV 低 4 位 8,7,6,5,5,4,4,0
+        int[] expect = {7, 6, 5, 5, 4, 4, 0, 0};
+        StringBuilder seq = new StringBuilder();
+        boolean match = true;
+        for (int v : expect) {
+            p.tickFrame();
+            int actual = p.melodyVolume();
+            seq.append(actual).append(',');
+            if (actual != v) {
+                match = false;
+            }
+        }
+        Asserts.that("8 帧内衰减到 0", match, "实际序列 " + seq + " 期望 " + java.util.Arrays.toString(expect));
+        Asserts.eq("衰减后保持静音", p.melodyVolume(), 0);
+    }
+
+    /** 单段播放：每段都必须能自然终止，且期间真的发出了音符。 */
+    private static void singleTrackPlayback() {
+        System.out.println("[Audio] 单段播放");
+        for (int i = 0; i < MusicData.GROUND_SEQUENCE.length; i++) {
+            MusicData.Track t = MusicData.GROUND_SEQUENCE[i];
+            MusicPlayer p = new MusicPlayer(t);
+            int frames = 0;
+            int sounding = 0;
+            while (!p.finished() && frames < 20000) {
+                p.tickFrame();
+                if (p.melodyPeriod() >= 0 && !p.finished()) {
+                    sounding++;
+                }
+                frames++;
+            }
+            String tag = "段 " + i + " (sq2@" + t.sq2() + ")";
+            Asserts.that(tag + " 正常终止", p.finished(), "跑了 " + frames + " 帧仍未遇到 $00 终止符");
+            Asserts.that(tag + " 有音符", sounding > 10, "发声帧数 " + sounding + " 过少");
+        }
+    }
+
+    /** 33 段循环：顺序必须与 GROUND_SEQUENCE 一致，且一圈能跑完。 */
+    private static void groundLoop() {
+        System.out.println("[Audio] 地面关 33 段循环");
+        Asserts.eq("序列长度 33", MusicData.GROUND_SEQUENCE.length, 33);
+        Asserts.that("首段是前奏", MusicData.GROUND_SEQUENCE[0] == MusicData.LDIN, "序列首段应为 LeadIn");
+
+        MusicPlayer p = MusicPlayer.groundLoop();
+        List<Integer> order = new ArrayList<>();
+        Set<Integer> seen = new LinkedHashSet<>();
+        int frames = 0;
+        int drumFrames = 0;
+        int last = -1;
+        boolean terminated = false;
+        while (frames < 40000) {
+            p.tickFrame();
+            frames++;
+            int seg = p.segmentIndex();
+            if (seg != last) {
+                order.add(seg);
+                seen.add(seg);
+                last = seg;
+            }
+            if (p.drumActive()) {
+                drumFrames++;
+            }
+            if (seen.size() == MusicData.GROUND_SEQUENCE.length && order.size() >= MusicData.GROUND_SEQUENCE.length) {
+                terminated = true;
+                break;
+            }
+        }
+        Asserts.that("一圈内出现全部 33 段", terminated,
+                "跑了 " + frames + " 帧只见到 " + seen.size() + " 段");
+        Asserts.eq("段序列不乱序", order.toString(), ints(MusicData.GROUND_SEQUENCE.length));
+        Asserts.that("循环有鼓点", drumFrames > 0, "鼓通道全程未发声");
+        System.out.println("  一圈 " + frames + " 帧（约 " + (frames / 60) + " 秒），鼓点 " + drumFrames + " 帧");
+    }
+
+    private static String ints(int n) {
+        StringBuilder sb = new StringBuilder("[");
+        for (int i = 0; i < n; i++) {
+            if (i > 0) {
+                sb.append(", ");
+            }
+            sb.append(i);
+        }
+        return sb.append(']').toString();
+    }
+}

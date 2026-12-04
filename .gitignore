@@ -17,3 +17,8 @@ probe/out/
 
 # 系统垃圾
 .DS_Store
+
+# 本地临时工作区：生成器脚本、探针、诊断截图（不属于交付物）
+# 注意：src/audio/SongData.java 由 scratch/gen_songs.py 生成，生成器本身
+# 若需长期保留可移入 tools/；注释里引用该路径只作溯源说明。
+scratch/
