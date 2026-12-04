@@ -36,7 +36,7 @@ public final class UiSelfTest {
         renderDoesNotMutateWorld();
         placeholderChrVaries();
         tileScaling();
-        gameBlocksHonestly();
+        gameAdvancesWhenImplemented();
 
         System.out.println();
         System.out.println("  合计：通过 " + passed + " / 失败 " + failed);
@@ -206,11 +206,14 @@ public final class UiSelfTest {
     }
 
     /**
-     * 未核准数值时，游戏必须「诚实阻塞」：不推进、记录原因、不伪造运行。
-     * 若这条失效，程序会看似在跑而实际什么都没算——比直接崩溃更危险。
+     * 实现完成后，帧循环必须真的推进：不静默阻塞、不吞异常、帧计数如实增长。
+     *
+     * <p>这条取代了 P0 阶段的「诚实阻塞」断言。P0 时物理是桩，要求它抛异常；
+     * 现在水平/垂直物理、瓦片碰撞、摄像机、滚动都已实现，同一位置必须反过来
+     * 证明「能跑」——只删不改会让这段行为失去守护。
      */
-    private static void gameBlocksHonestly() {
-        System.out.println("[MarioGame] 未核准时诚实阻塞");
+    private static void gameAdvancesWhenImplemented() {
+        System.out.println("[MarioGame] 实现完成后真实推进");
 
         MarioGame g = new MarioGame();
         World w = new World(level(Level.Background.OVERWORLD));
@@ -220,16 +223,10 @@ public final class UiSelfTest {
 
         int done = g.advanceWorld(w, 3, Input.NONE);
 
-        check("一帧都没推进", done == 0, "推进了 " + done + " 帧");
-        check("记录了阻塞原因", g.blockedReason() != null,
-                "异常被吞掉了，界面会假装在运行");
-        // 物理常量已从公开反汇编填入，防线放行；但物理代码尚未实现，
-        // 所以此处应报「P1 实现：…」而不是「未核准」。断言两者其一，防止测试
-        // 绑定到某个具体阶段而失去意义。
-        String reason = g.blockedReason();
-        check("阻塞原因指明未实现或未核准",
-                reason != null && (reason.contains("P1 实现") || reason.contains("核准")),
-                "reason=" + reason);
-        check("帧计数未推进", w.frame() == 0, "frame=" + w.frame());
+        check("请求 3 帧全部推进", done == 3, "实际推进了 " + done + " 帧");
+        check("未记录阻塞原因", g.blockedReason() == null,
+                "被误判为阻塞，reason=" + g.blockedReason());
+        check("帧计数如实增长", w.frame() == 3, "frame=" + w.frame());
+        check("玩家位置可读（世界真的在算）", w.player != null, "player=null");
     }
 }

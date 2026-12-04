@@ -334,16 +334,23 @@ public final class SelfTest {
         Asserts.that("frame=2 判定敌人碰撞", World.enemyCollisionOnFrame(2),
                 "偶数帧应判定");
 
-        // 未核准时，真实 World 的 step 必须炸掉，而不是静默跑出假轨迹
+        // 物理与碰撞都已实现：真实 World 必须能连续推进，且状态真的在变。
+        // 这条原先断言「必须抛异常」（P0 阶段的桩防线），现在反过来证明能跑；
+        // 不能删掉——留着它才能拦住「某天又把某个步骤改回桩却不自知」。
         World real = new World(emptyLevel());
         boolean threw = false;
         try {
-            real.step(Input.NONE);
+            for (int i = 0; i < 5; i++) {
+                real.step(Input.NONE);
+            }
         } catch (IllegalStateException | UnsupportedOperationException e) {
             threw = true;
         }
-        Asserts.that("未核准时真实 World.step 拒绝运行", threw,
-                "未抛异常，说明占位值被当成真实数值用了");
+        Asserts.that("真实 World.step 连续 5 帧不再抛异常", !threw,
+                "仍有步骤是桩，异常类型见上");
+        Asserts.eq("真实 World 帧计数如实增长", real.frame(), 5);
+        Asserts.that("空地图上玩家受重力真的下落", real.player.y > 0,
+                "y(定点)=" + real.player.y + "，说明垂直物理没接进帧循环");
     }
 
     /**

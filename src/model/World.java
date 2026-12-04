@@ -117,7 +117,11 @@ public class World {
 
     protected void stepScroll() {
         Tuning.requireApproved();
-        throw new UnsupportedOperationException("P1 实现：瓦片缓冲滚动");
+        // 本移植的 TileMap 持有**整关**瓦片数组（见 TileMap 构造），碰撞按世界坐标直接查表，
+        // 因此没有原版 Block_Buffer_1/2 那种「有限缓冲需要逐列填装」的动作。
+        // 原版缓冲滚动只影响「哪些列已载入」，不影响物理结果；
+        // 若后续要做逐字节 RAM 级差分，这里才需要复刻缓冲填装（需 ROM 真值，见 docs/05 §7）。
+        // 当前职责：确认物理已放行，避免静默跳过本步骤。
     }
 
     protected void stepEnemies() {
