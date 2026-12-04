@@ -31,4 +31,59 @@ public interface Enemy {
 
     /** 推进一帧，自己决定怎么动。 */
     void step(World w);
+
+    /** 碰撞盒宽（像素）。 */
+    default int boxWidth() {
+        return 16;
+    }
+
+    /** 碰撞盒高（像素）。随状态变化的敌人（如缩壳的龟）需覆写。 */
+    default int boxHeight() {
+        return 16;
+    }
+
+    /**
+     * 当前是否可被踩。
+     *
+     * <p>默认 {@code true}；刺猬、火棒等不可踩的实现覆写为 {@code false}。
+     * 走默认值而非抽象方法，是为了让「不可踩」成为需要显式声明的例外。
+     */
+    default boolean stompable() {
+        return alive();
+    }
+
+    /**
+     * 被玩家踩到。实现须自行处理「踩扁/缩壳/滑行」等后续状态。
+     *
+     * @param w 用于入队音效/计分事件
+     */
+    default void stomp(World w) {
+        // 默认无反应
+    }
+
+    /**
+     * 本次踩踏是否属于 asm:11347-11374 的「<b>踢壳</b>」分支，而不是 {@code EnemyStomped} 的踩死。
+     *
+     * <p>依据 asm:11347-11358：敌人状态去掉 d7 后 {@code >= $02} 且 ID 不是 Goomba，
+     * 就是「静止的壳」——玩家碰到只是把它踢出去。原版这段给
+     * {@code StompChainCounter + 3} 分（asm:11362-11374），且
+     * <b>不增加连踩计数、不给 -4 反弹速度</b>（走 {@code ExPEC} 直接返回）。
+     *
+     * <p>走默认 {@code false} 是为了让「踢壳」成为需要显式声明的特例：绝大多数敌人
+     * 被踩就是被踩（走 {@code EnemyStomped}）。
+     *
+     * <p><b>必须在 {@link #stomp(World)} 之前调用</b>——踩一下就改状态了。
+     */
+    default boolean stompKicksShell() {
+        return false;
+    }
+
+    /**
+     * 侧向撞击或火球致死。
+     *
+     * @param w 用于入队音效/计分事件
+     */
+    default void kill(World w) {
+        // 默认无反应
+    }
 }

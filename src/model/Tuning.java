@@ -306,7 +306,40 @@ public final class Tuning {
     /** 撞头后的反弹速度。出处 smbdis.asm:11973-11974 {@code lda #$01 / sta Player_Y_Speed}。 */
     public static final int HEAD_BUMP_SPEED = 1;
 
+    // ==================== 敌人 ====================
+
+    /**
+     * 普通敌人（Goomba / Koopa）的向左行走速度。
+     *
+     * <p>出处 smbdis.asm:8164 {@code NormalXSpdData: dc.b $f8, $f4}，正常难度取 {@code $f8}。
+     * 原版为 4.4 定点：高 4 位 {@code $f} 符号扩展成 {@code $ff}（-1 像素），低 4 位
+     * {@code $8} 是亚像素累加量（{@code $80}/帧，每 256 溢出一次），合起来是
+     * <b>每 2 帧左移 1 像素</b> = -0.5 px/帧。本移植水平坐标用 16 单位/像素，故取 -8。
+     */
+    public static final int ENEMY_WALK_SPEED = -8;
+
+    /** 困难模式行走速度，出处同上 {@code $f4}：-0.25 px/帧 → -4。未接困难模式开关，先保留。 */
+    public static final int ENEMY_WALK_SPEED_HARD = -4;
+
+    /**
+     * 敌人每帧的重力增量。出处 smbdis.asm:7601 {@code ldy #$3d}（61）。
+     * 垂直方向是 8.8 定点（256 = 1 像素），故 61/256 ≈ 0.238 px/帧²。
+     */
+    public static final int ENEMY_GRAVITY = 0x3d;
+
+    /** 敌人下落最大速度。出处 smbdis.asm:7645 {@code SetHiMax: lda #$03}。单位像素/帧。 */
+    public static final int ENEMY_MAX_FALL_SPEED = 3;
+
+    /** Goomba 被踩扁后保持「扁」的帧数。原版由 {@code ChkKillGoomba}(asm:9361) 按计时器 ${0x0e} 判定。 */
+    public static final int GOOMBA_FLAT_FRAMES = 0x0e;
+
     // ==================== 放行开关 ====================
+
+    /**
+     * 关卡计时的递减周期，单位帧：每 24 帧游戏内时间减 1。
+     * 出处 smbdis.asm:6464 {@code lda #$18} -> {@code sta GameTimerCtrlTimer}。
+     */
+    public static final int GAME_TIMER_CTRL = 0x18;
 
     /** 物理放行：未核准时抛异常，防止拿占位值跑出看似正常的假轨迹。 */
     public static void requireApproved() {

@@ -27,6 +27,17 @@ public final class SelfTest {
         verticalPhysics();
         tileCollision();
         cameraFollow();
+        areaDecode11();
+        enemyStream11();
+        levelAddressing();
+        levelLoading();
+        flagpole();
+        timerFreeze();
+        injuryInvincibility();
+        stompIgnoresVerticalOffset();
+        stompChainScoring();
+        kickedShellScoring();
+        flagpoleGrabFreezesTimer();
 
         System.exit(Asserts.summary());
     }
@@ -287,6 +298,8 @@ public final class SelfTest {
         }
 
         @Override protected void stepInput(Input in) { order.add("input"); super.stepInput(in); }
+        @Override protected void stepTimers() { order.add("timers"); }
+        @Override protected void stepInjuryBlink() { order.add("injuryBlink"); }
         @Override protected void stepPlayer() { order.add("player"); }
         @Override protected void stepCamera() { order.add("camera"); }
         @Override protected void stepScroll() { order.add("scroll"); }
@@ -295,6 +308,8 @@ public final class SelfTest {
         @Override protected void stepItems() { order.add("items"); }
         @Override protected void stepEntityCollision() { order.add("entityCollision"); }
         @Override protected void stepEvents() { order.add("events"); }
+        @Override protected void stepLevelExit() { order.add("exit"); }
+        @Override protected void stepTimer() { order.add("timer"); }
         @Override protected void stepFrameCount() { order.add("frameCount"); super.stepFrameCount(); }
     }
 
@@ -316,15 +331,22 @@ public final class SelfTest {
         Asserts.eq("第 0 帧帧计数=1", w.frame(), 1);
         Asserts.eq("第 0 帧步骤顺序",
                 String.join(">", w.order),
-                "input>player>camera>scroll>enemies>enemyCollision>"
-                        + "items>entityCollision>events>frameCount");
+                "input>timers>injuryBlink>player>camera>scroll>enemies>enemyCollision>"
+                        + "items>entityCollision>events>exit>timer>frameCount");
 
         w.order.clear();
         w.step(Input.NONE);
         Asserts.eq("第 1 帧帧计数=2", w.frame(), 2);
         Asserts.eq("第 1 帧步骤顺序（无敌人碰撞）",
                 String.join(">", w.order),
-                "input>player>camera>scroll>enemies>items>entityCollision>events>frameCount");
+                "input>timers>injuryBlink>player>camera>scroll>enemies>"
+                        + "items>entityCollision>events>exit>timer>frameCount");
+
+        // 旗杆先于计时器（asm:5334 FlagpoleRoutine 在 5335 RunGameTimer 之前），Bug9 回归。
+        int iExit = w.order.indexOf("exit");
+        int iTimer = w.order.indexOf("timer");
+        Asserts.that("通关判定排在关卡计时之前", iExit >= 0 && iTimer > iExit,
+                "exit=" + iExit + " timer=" + iTimer);
 
         // 隔帧规律：偶数帧判定，奇数帧跳过
         Asserts.that("frame=0 判定敌人碰撞", World.enemyCollisionOnFrame(0),
@@ -794,5 +816,805 @@ public final class SelfTest {
             total += c.advance(nanos);
         }
         return total;
+    }
+
+    /**
+     * 1-1 对象流解码（{@link AreaDecoder}）。
+     *
+     * <p>期望值全部来自 smbdis.asm:4956 {@code L_GroundArea6} 的原始字节，
+     * 并已用 {@code tools/extract_levels.py} 独立解一遍，人工比对经典 1-1 布局
+     *（三个坑、六根管道高度 2/3/4/4/2/2、两组金字塔、8 级楼梯、旗杆列 198）。
+     */
+    private static void areaDecode11() {
+        System.out.println("[AreaDecoder] 1-1 对象流解码");
+
+        Level lv = Levels.world11();
+        TileMap m = lv.tileMap();
+
+        Asserts.eq("瓦片图列数", m.width(), 208);
+        Asserts.eq("瓦片图行数", m.height(), AreaDecoder.ROWS);
+        Asserts.eq("时间上限（GameTimerData 档位 1）", lv.timeLimit(), 400);
+        Asserts.eq("原始对象表段数（关卡+敌人）", lv.rawObjectTable().size(), 2);
+
+        // ---- 基础地形：overworld 地面填第 11/12 行 ----
+        Asserts.eq("第 11 行地形 metatile", m.tileAt(0, 11), 0x54);
+        Asserts.eq("第 12 行地形 metatile", m.tileAt(0, 12), 0x54);
+        Asserts.eq("第 10 行仍为空", m.tileAt(0, 10), 0);
+
+        // ---- 三个坑：Hole_Empty 的 length+1 语义 ----
+        Asserts.eq("坑 1 首列", m.tileAt(69, 11), 0);
+        Asserts.eq("坑 1 末列", m.tileAt(70, 11), 0);
+        Asserts.eq("坑 1 左侧有地面", m.tileAt(68, 11), 0x54);
+        Asserts.eq("坑 1 右侧有地面", m.tileAt(71, 11), 0x54);
+        Asserts.eq("坑 2 三格全空", m.tileAt(86, 11) + m.tileAt(87, 11) + m.tileAt(88, 11), 0);
+        Asserts.eq("坑 2 右侧有地面", m.tileAt(89, 11), 0x54);
+        Asserts.eq("坑 3 两格全空", m.tileAt(153, 12) + m.tileAt(154, 12), 0);
+        Asserts.eq("坑 3 右侧有地面", m.tileAt(155, 12), 0x54);
+
+        // ---- 问号块 / 砖块 ----
+        Asserts.eq("x16 问号块(金币)", m.tileAt(16, 7), 0xc0);
+        Asserts.eq("x20 砖", m.tileAt(20, 7), 0x51);
+        Asserts.eq("x21 问号块(蘑菇)", m.tileAt(21, 7), 0xc1);
+        Asserts.eq("x24 砖（砖行 5 格：20..24）", m.tileAt(24, 7), 0x51);
+        Asserts.eq("x25 砖行之外为空", m.tileAt(25, 7), 0);
+        Asserts.eq("x22 高空问号块在第 3 行", m.tileAt(22, 3), 0xc0);
+        Asserts.eq("x80..87 砖行 8 格", m.tileAt(87, 3), 0x51);
+        Asserts.eq("x88 砖行之外为空", m.tileAt(88, 3), 0);
+
+        // ---- 隐藏块 ----
+        Asserts.eq("x64 隐藏 1-up", m.tileAt(64, 6), 0x60);
+
+        // ---- 管道：宽 2 列，高度 2/3/4/4/2/2 ----
+        Asserts.eq("x28 管道顶（装饰管）", m.tileAt(28, 9), 0x12);
+        Asserts.eq("x28 管道身", m.tileAt(28, 10), 0x14);
+        Asserts.eq("x28 管道上沿为空", m.tileAt(28, 8), 0);
+        Asserts.eq("x29 管道第二列", m.tileAt(29, 9), 0x12);
+        Asserts.eq("x30 管道只有两列宽", m.tileAt(30, 9), 0);
+        Asserts.eq("x38 管道 3 格高", m.tileAt(38, 8), 0x12);
+        Asserts.eq("x46 管道 4 格高", m.tileAt(46, 7), 0x12);
+        Asserts.eq("x57 可进入管道顶", m.tileAt(57, 7), 0x10);
+        Asserts.eq("x179 末段管道 2 格高", m.tileAt(179, 9), 0x12);
+
+        // ---- 金字塔与楼梯（ColumnOfSolidBlocks / StaircaseObject）----
+        Asserts.eq("x134 金字塔首级 1 格", m.tileAt(134, 10), 0x61);
+        Asserts.eq("x134 金字塔首级上沿为空", m.tileAt(134, 9), 0);
+        Asserts.eq("x137 金字塔末级 4 格", m.tileAt(137, 7), 0x61);
+        Asserts.eq("x140 对侧金字塔首级 4 格", m.tileAt(140, 7), 0x61);
+        Asserts.eq("x143 对侧金字塔末级 1 格", m.tileAt(143, 10), 0x61);
+        Asserts.eq("x143 末级上沿为空", m.tileAt(143, 9), 0);
+        Asserts.eq("x181 楼梯首级 1 格", m.tileAt(181, 10), 0x61);
+        Asserts.eq("x189 楼梯末级 8 格", m.tileAt(189, 3), 0x61);
+        Asserts.eq("x190 楼梯之外为空", m.tileAt(190, 3), 0);
+
+        // ---- 旗杆 ----
+        Asserts.eq("x198 旗杆顶球", m.tileAt(198, 0), 0x24);
+        Asserts.eq("x198 旗杆杆身", m.tileAt(198, 9), 0x25);
+        Asserts.eq("x198 旗杆底座", m.tileAt(198, 10), 0x61);
+        Asserts.eq("x199 旗杆只有一列", m.tileAt(199, 0), 0);
+
+        // ---- 城堡（CastleObject，asm:3713；对象在 col=202、b1 低半字节=6）----
+        Asserts.eq("x202 城堡上沿为空（起始行 6）", m.tileAt(202, 5), 0);
+        Asserts.eq("x202 首列整列为空（镜像后取表列 4 = $00）", m.tileAt(202, 6), 0);
+        Asserts.eq("x203 塔顶 $45", m.tileAt(203, 6), 0x45);
+        Asserts.eq("x204 塔顶中列 $45", m.tileAt(204, 6), 0x45);
+        Asserts.eq("x203 左窗 $46（表镜像，右窗在表列 1）", m.tileAt(203, 7), 0x46);
+        Asserts.eq("x205 右窗 $48", m.tileAt(205, 7), 0x48);
+        Asserts.eq("x204 门顶 $4a", m.tileAt(204, 9), 0x4a);
+        Asserts.eq("x204 门底 $4b", m.tileAt(204, 10), 0x4b);
+        Asserts.eq("x206 城堡末列砖墙 $47", m.tileAt(206, 10), 0x47);
+        Asserts.eq("x207 城堡之外为空", m.tileAt(207, 6), 0);
+        Asserts.eq("x205 门口挡路砖 $52", m.tileAt(205, 10), 0x52);
+        Asserts.eq("城堡不盖住第 12 行地面", m.tileAt(204, 11), 0x54);
+        Asserts.that("城堡不算墙", m.collisionAt(204, 8) == TileMap.Collision.PASSABLE, "");
+        Asserts.that("城堡门口砖挡住玩家", m.collisionAt(205, 10) == TileMap.Collision.SOLID, "");
+
+        // ---- 碰撞分类 ----
+        Asserts.that("地面可站", m.collisionAt(0, 11) == TileMap.Collision.SOLID, "");
+        Asserts.that("旗杆不挡人（待抓杆逻辑接管）",
+                m.collisionAt(198, 5) == TileMap.Collision.PASSABLE, "");
+        Asserts.that("实心块可站", m.collisionAt(137, 7) == TileMap.Collision.SOLID, "");
+        Asserts.that("管道可站", m.collisionAt(57, 7) == TileMap.Collision.SOLID, "");
+        Asserts.that("砖块可撞碎", m.collisionAt(20, 7) == TileMap.Collision.BREAKABLE, "");
+        Asserts.that("坑里可穿过", m.collisionAt(69, 11) == TileMap.Collision.PASSABLE, "");
+    }
+
+    /**
+     * 1-1 敌人对象流解码（{@link EnemySpawner}，移植自 smbdis.asm:7887）。
+     *
+     * <p>按原版方式驱动：屏幕右边界逐 16px 右移，每次把空槽填满。原版敌人是边滚边生成的，
+     * 所以只能这样驱动，不能一次性解成静态列表。
+     */
+    private static void enemyStream11() {
+        System.out.println("[EnemySpawner] 1-1 敌人对象流解码");
+
+        byte[] data = Levels.E_GROUND_AREA6;
+        Asserts.eq("敌人流字节数", data.length, 30);
+        Asserts.eq("敌人流终止符", data[data.length - 1] & 0xff, EnemySpawner.TERMINATOR);
+
+        EnemySpawner sp = new EnemySpawner(data, 0); // WorldNumber：1-1 为 0
+        java.util.List<EnemySpawner.Spawn> spawns = new java.util.ArrayList<>();
+        int firstGoombaX = -1;
+
+        // 右边界要推进到超出关卡宽度：1-1 宽 208 列 = 3328px（page 13），
+        // 其敌人流里 $0f 页控制会把 pageLoc 推到 11，末个对象在 ~2832px；
+        // 上限给小了会把对象永远留在「扩展边界之外」，流读不到终止符。
+        for (int world = 0; world <= 16 * 256 && !sp.exhausted(); world += 16) {
+            int rightPage = world / 256;
+            int rightX = world % 256;
+            for (int slot = 0; slot < EnemySpawner.MAX_SLOTS && !sp.exhausted(); slot++) {
+                int before = sp.offset();
+                java.util.List<EnemySpawner.Spawn> got =
+                        sp.next(slot, rightPage, rightX, false, false);
+                if (got.isEmpty() && sp.offset() == before) {
+                    break; // 本帧没有可生成的（对象还在窗口右侧），等右边界继续推进
+                }
+                for (EnemySpawner.Spawn s : got) {
+                    spawns.add(s);
+                    if (firstGoombaX < 0 && s.id == EnemySpawner.GOOMBA) {
+                        firstGoombaX = s.worldX;
+                    }
+                }
+            }
+        }
+
+        Asserts.that("敌人流读到终止符", sp.exhausted(), "offset=" + sp.offset());
+        Asserts.eq("行 $0e 解出的 AreaPointer（1-1 的 bonus 区）", sp.areaPointer(), 0xc2);
+        Asserts.eq("行 $0e 解出的 EntrancePage", sp.entrancePage(), 0);
+        Asserts.that("1-1 至少生成一个敌人", !spawns.isEmpty(), "spawns=" + spawns.size());
+        Asserts.that("首个 Goomba 存在", firstGoombaX >= 0, "firstGoombaX=" + firstGoombaX);
+        // 注意：成组敌人（$37-$3e）的坐标取「生成当帧的屏幕右边界」（asm:8777-8796），
+        // 不是对象标称列，所以这里不钉死具体像素，只把清单打出来供人工比对；
+        // 精确值待有 ROM 基线后由差分测试裁定。
+        System.out.println("    生成 " + spawns.size() + " 个敌人：");
+        for (EnemySpawner.Spawn s : spawns) {
+            System.out.println("      " + s);
+        }
+    }
+
+    /**
+     * 32 关寻址（{@link LevelLoader} → {@link AreaAddress}）。
+     *
+     * <p>期望值直接取自 {@code smbdis.asm:4461} {@code WorldAddrOffsets} 与
+     * {@code smbdis.asm:4467} {@code AreaAddrOffsets} 两张表，不另行推算。
+     */
+    private static void levelAddressing() {
+        System.out.println("[LevelLoader] 32 关寻址");
+
+        // 世界 1/2/4/7 的 area 表占 5 项（index 1 是 pipe intro），其余占 4 项
+        Asserts.eq("world1 的 area 项数", LevelLoader.areaCount(1), 5);
+        Asserts.eq("world4 的 area 项数", LevelLoader.areaCount(4), 5);
+        Asserts.eq("world7 的 area 项数", LevelLoader.areaCount(7), 5);
+        Asserts.eq("world3 的 area 项数", LevelLoader.areaCount(3), 4);
+        Asserts.eq("world8 的 area 项数", LevelLoader.areaCount(8), 4);
+
+        // 5 项的世界：关卡落在序号 0/2/3/4，序号 1（$29 pipe intro）不参与
+        Asserts.eq("1-1 的 area 序号", LevelLoader.areaNumber(1, 1), 0);
+        Asserts.eq("1-2 的 area 序号", LevelLoader.areaNumber(1, 2), 2);
+        Asserts.eq("1-3 的 area 序号", LevelLoader.areaNumber(1, 3), 3);
+        Asserts.eq("1-4 的 area 序号", LevelLoader.areaNumber(1, 4), 4);
+        Asserts.eq("1-1 的 area 编号", LevelLoader.areaPointer(1, 1), 0x25);
+        Asserts.eq("1-2 的 area 编号", LevelLoader.areaPointer(1, 2), 0xc0);
+        Asserts.eq("1-4 的 area 编号", LevelLoader.areaPointer(1, 4), 0x60);
+
+        // 4 项的世界与关卡 1:1 对应
+        Asserts.eq("3-1 的 area 序号", LevelLoader.areaNumber(3, 1), 0);
+        Asserts.eq("3-4 的 area 序号", LevelLoader.areaNumber(3, 4), 3);
+        Asserts.eq("8-4 的 area 编号", LevelLoader.areaPointer(8, 4), 0x65);
+
+        // area 编号 bit6-5 → 背景类型（不是关卡视觉风格 AreaStyle）
+        Asserts.that("1-1 是地上",
+                LevelLoader.backgroundOf(AreaAddress.areaType(0x25)) == Level.Background.OVERWORLD, "");
+        Asserts.that("1-2 是地下",
+                LevelLoader.backgroundOf(AreaAddress.areaType(0xc0)) == Level.Background.UNDERGROUND, "");
+        Asserts.that("2-2 是水下",
+                LevelLoader.backgroundOf(AreaAddress.areaType(0x01)) == Level.Background.UNDERWATER, "");
+        Asserts.that("1-4 是城堡",
+                LevelLoader.backgroundOf(AreaAddress.areaType(0x60)) == Level.Background.CASTLE, "");
+
+        // 越界必须抛，不能静默回退到某个 area
+        Asserts.that("world 越界抛异常", throwsIae(() -> LevelLoader.load(0, 1)), "");
+        Asserts.that("world 越界抛异常（上界）", throwsIae(() -> LevelLoader.load(9, 1)), "");
+        Asserts.that("stage 越界抛异常", throwsIae(() -> LevelLoader.load(1, 0)), "");
+        Asserts.that("stage 越界抛异常（上界）", throwsIae(() -> LevelLoader.load(1, 5)), "");
+    }
+
+    /**
+     * 32 关全部可解码，且 1-1 与手写期数据源逐格一致。
+     *
+     * <p>原版就是「一张 area 表 + 一个对象流解码器」覆盖全 32 关，所以这里逐关解码，
+     * 断言不抛异常、瓦片图非空。
+     */
+    private static void levelLoading() {
+        System.out.println("[LevelLoader] 32 关全部可解码");
+
+        java.util.List<Level> all = LevelLoader.all();
+        Asserts.eq("关卡总数", all.size(), 32);
+
+        StringBuilder widths = new StringBuilder();
+        for (Level l : all) {
+            widths.append(l.id()).append(':').append(l.tileMap().width()).append(' ');
+        }
+        System.out.println("    各关宽度（列）：" + widths);
+
+        int empty = 0;
+        for (Level l : all) {
+            boolean hasTile = false;
+            for (int col = 0; col < l.tileMap().width() && !hasTile; col++) {
+                for (int row = 0; row < l.tileMap().height(); row++) {
+                    if (l.tileMap().tileAt(col, row) != 0) {
+                        hasTile = true;
+                        break;
+                    }
+                }
+            }
+            if (!hasTile) {
+                empty++;
+            }
+        }
+        Asserts.eq("没有整关全空的关卡", empty, 0);
+
+        // 1-1 必须与 Levels.world11()（同一份 L_GroundArea6）逐格一致
+        Level w11 = LevelLoader.load(1, 1);
+        TileMap loaded = w11.tileMap();
+        TileMap hand = Levels.world11().tileMap();
+        Asserts.eq("1-1 宽度与 Levels.world11 一致", loaded.width(), hand.width());
+        int diff = 0;
+        int firstCol = -1;
+        int firstRow = -1;
+        for (int col = 0; col < loaded.width(); col++) {
+            for (int row = 0; row < loaded.height(); row++) {
+                if (loaded.tileAt(col, row) != hand.tileAt(col, row)) {
+                    if (diff == 0) {
+                        firstCol = col;
+                        firstRow = row;
+                    }
+                    diff++;
+                }
+            }
+        }
+        Asserts.that("1-1 逐格与 Levels.world11 一致", diff == 0,
+                "差异 " + diff + " 格，首个 (" + firstCol + "," + firstRow + ")");
+        Asserts.that("1-1 出口是旗杆", w11.exit() == Level.Exit.FLAGPOLE, "");
+        Asserts.eq("1-1 倒计时 400", w11.timeLimit(), 400);
+
+        // 地下关第 11、12 行地形改用地面 metatile $54（smbdis.asm:3253-3262）
+        Level w12 = LevelLoader.load(1, 2);
+        Asserts.that("1-2 是地下背景", w12.background() == Level.Background.UNDERGROUND, "");
+        Asserts.eq("1-2 第 11 行地形为 $54", w12.tileMap().tileAt(2, 11), 0x54);
+        Asserts.eq("1-2 第 12 行地形为 $54", w12.tileMap().tileAt(2, 12), 0x54);
+        // 第 0 列首对象是 row $0e 的 AlterAreaAttributes，第 1 列起换成 TerrainControl=1，
+        // 所以第 0 列还有整墙、第 1 列顶行已空（smbdis.asm:3542-3562）
+        Asserts.eq("1-2 第 0 列顶行仍是墙", w12.tileMap().tileAt(0, 0), 0x52);
+        Asserts.eq("1-2 第 1 列顶行已是空", w12.tileMap().tileAt(1, 0), 0x00);
+
+        Asserts.that("1-4 出口是斧头", LevelLoader.load(1, 4).exit() == Level.Exit.AXE, "");
+        Asserts.that("8-4 是城堡背景",
+                LevelLoader.load(8, 4).background() == Level.Background.CASTLE, "");
+        Asserts.that("2-2 是水下背景",
+                LevelLoader.load(2, 2).background() == Level.Background.UNDERWATER, "");
+    }
+
+    /**
+     * 旗杆通关判定（需求 L-06）。照 asm:12190 {@code RunFR}：玩家右边界越过旗杆列即通关。
+     */
+    private static void flagpole() {
+        System.out.println("[World] 旗杆通关判定");
+
+        Level w11 = LevelLoader.load(1, 1);
+        Asserts.that("1-1 出口是旗杆", w11.exit() == Level.Exit.FLAGPOLE, "");
+
+        // 旗杆球在第 0 行、metatile $24（AreaDecoder#renderFlagpole，asm:3967）
+        int col = -1;
+        for (int tx = 0; tx < w11.tileMap().width(); tx++) {
+            if (w11.tileMap().tileAt(tx, 0) == 0x24) {
+                col = tx;
+                break;
+            }
+        }
+        Asserts.that("1-1 第 0 行能找到旗杆球 $24", col >= 0, "未找到");
+        System.out.println("    旗杆列：" + col);
+
+        // 差 1 像素：右边界 = col*16-1，不该通关
+        World before = new World(w11);
+        before.player.x = Fixed.of(col * 16 - before.player.boxWidth() - 1, 0);
+        before.player.y = Fixed.of(100, 0);
+        before.step(Input.NONE);
+        Asserts.that("差 1 像素未通关", !before.levelComplete, "");
+        Asserts.eq("未通关不计分", before.score, 0);
+
+        // 刚好触到：右边界 = col*16
+        World hit = new World(w11);
+        hit.player.x = Fixed.of(col * 16 - hit.player.boxWidth(), 0);
+        hit.player.y = Fixed.of(100, 0);
+        hit.step(Input.NONE);
+        Asserts.that("右边界触到旗杆列即挂杆", hit.exitPhase == World.ExitPhase.SLIDE, "");
+        Asserts.that("挂杆当帧还不算通关（要滑到杆底）", !hit.levelComplete, "");
+        // 分值按触碰高度分档：y=100 落在 $50..$67 带 → 800 分（asm:12152 FlagpoleYPosData）
+        Asserts.eq("y=100 触碰得 800 分", hit.score, 800);
+        Asserts.that("通关入队 SCORE 事件", hasEventOfType(hit, World.Event.Type.SCORE), "");
+        Asserts.that("通关入队 SOUND 事件", hasEventOfType(hit, World.Event.Type.SOUND), "");
+
+        // 五档分值：照 asm:12152 FlagpoleYPosData 配 asm:6574 FlagpoleScoreMods
+        int[][] bands = {{0x18, 5000}, {0x22, 2000}, {0x50, 800}, {0x68, 400}, {0x90, 100},
+                         {0xa0, 100}};
+        for (int[] b : bands) {
+            World w = new World(w11);
+            w.player.x = Fixed.of(col * 16 - w.player.boxWidth(), 0);
+            w.player.y = Fixed.of(b[0], 0);
+            w.step(Input.NONE);
+            Asserts.eq("y=" + b[0] + " 触碰得 " + b[1] + " 分", w.score, b[1]);
+        }
+
+        // 滑杆演出（asm:5811 FlagpoleSlide）：挂杆后 1 像素/帧下滑，停在 $9e，
+        // 然后强制右行（asm:5826 PlayerEndLevel），走到城堡挡砖即通关。
+        World slide = new World(w11);
+        slide.player.x = Fixed.of(col * 16 - slide.player.boxWidth(), 0);
+        slide.player.y = Fixed.of(0x18, 0);
+        slide.step(Input.NONE);
+        Asserts.that("触杆后进入滑杆阶段", slide.exitPhase == World.ExitPhase.SLIDE, "");
+        int y0 = Fixed.px(slide.player.y);
+        slide.step(Input.NONE);
+        Asserts.eq("滑杆 1 像素/帧", Fixed.px(slide.player.y), y0 + 1);
+        int frames = 0;
+        while (slide.exitPhase == World.ExitPhase.SLIDE && frames < 1000) {
+            slide.step(Input.NONE);
+            frames++;
+        }
+        Asserts.eq("滑到 $9e 停住", Fixed.px(slide.player.y), 0x9e);
+        Asserts.that("滑杆结束转右行", slide.exitPhase == World.ExitPhase.WALK, "");
+
+        int xAtWalk = Fixed.px(slide.player.x);
+        frames = 0;
+        while (slide.exitPhase == World.ExitPhase.WALK && frames < 4000) {
+            slide.step(Input.NONE);
+            frames++;
+        }
+        Asserts.that("右行确实往右走", Fixed.px(slide.player.x) > xAtWalk, "");
+        Asserts.that("走到城堡挡砖即通关", slide.levelComplete, "");
+        Asserts.that("演出结束进入 DONE", slide.exitPhase == World.ExitPhase.DONE, "");
+
+        // 斧头关（1-4 城堡）没有旗杆，不应被旗杆判定误判为通关
+        Level castle = LevelLoader.load(1, 4);
+        Asserts.that("1-4 出口是斧头", castle.exit() == Level.Exit.AXE, "");
+        World cw = new World(castle);
+        cw.player.x = Fixed.of(Math.max(0, castle.tileMap().width() * 16 - 48), 0);
+        cw.player.y = Fixed.of(100, 0);
+        cw.step(Input.NONE);
+        Asserts.that("斧头关没有旗杆，不按旗杆规则通关", !cw.levelComplete, "");
+
+        // 城堡斧头：斧头瓦片 $c5 在第 6 行（AreaDecoder.AXE_ROW/AXE_METATILE）
+        int axeCol = -1;
+        for (int tx = 0; tx < castle.tileMap().width(); tx++) {
+            if (castle.tileMap().tileAt(tx, 6) == 0xc5) {
+                axeCol = tx;
+                break;
+            }
+        }
+        Asserts.that("1-4 第 6 行能找到斧头 $c5", axeCol >= 0, "未找到");
+        System.out.println("    斧头列：" + axeCol);
+
+        // 站在斧头左侧（右边界与斧头左边界相切）：不算重叠，不该通关
+        World near = new World(castle);
+        near.player.x = Fixed.of(axeCol * 16 - near.player.boxWidth(), 0);
+        near.player.y = Fixed.of(6 * 16, 0);
+        near.step(Input.NONE);
+        Asserts.that("与斧头相切不算触发", !near.levelComplete, "");
+
+        // 右边界进入斧头 1 像素：通关
+        World axe = new World(castle);
+        axe.player.x = Fixed.of(axeCol * 16 - axe.player.boxWidth() + 1, 0);
+        axe.player.y = Fixed.of(6 * 16, 0);
+        axe.step(Input.NONE);
+        Asserts.that("碰到斧头即通关", axe.levelComplete, "");
+        Asserts.that("斧头通关入队 SCORE 事件", hasEventOfType(axe, World.Event.Type.SCORE), "");
+        Asserts.that("斧头通关入队 SOUND 事件", hasEventOfType(axe, World.Event.Type.SOUND), "");
+    }
+
+    /**
+     * 计时器与演出互斥，照 asm:6439 {@code RunGameTimer}。
+     *
+     * <p>原版把 {@code GameEngineSubroutine} &lt; 8 作为「这一帧不跑常规逻辑」的判据，
+     * {@code FlagpoleSlide}=4、{@code PlayerEndLevel}=5 都在区间内，所以过关演出期间
+     * 时间是冻住的。这条曾经是反的（演出期间照减），这里锁死修正结果。
+     */
+    private static void timerFreeze() {
+        System.out.println("[World] 计时器门控");
+
+        // 常规状态：每 GAME_TIMER_CTRL(24) 帧减 1
+        Level w11 = LevelLoader.load(1, 1);
+        World normal = new World(w11);
+        Asserts.eq("常规子程序号是 PlayerCtrlRoutine", normal.gameEngineSubroutine,
+                World.SUB_PLAYER_CTRL);
+        int t0 = normal.timeLeft;
+        for (int i = 0; i < Tuning.GAME_TIMER_CTRL * 3; i++) {
+            normal.step(Input.NONE);
+        }
+        Asserts.eq("常规状态 72 帧减 3", normal.timeLeft, t0 - 3);
+
+        // 抓杆后进入演出：计时器冻结
+        int col = -1;
+        for (int tx = 0; tx < w11.tileMap().width(); tx++) {
+            if (w11.tileMap().tileAt(tx, 0) == 0x24) {
+                col = tx;
+                break;
+            }
+        }
+        World show = new World(w11);
+        show.player.x = Fixed.of(col * 16 - show.player.boxWidth(), 0);
+        show.player.y = Fixed.of(0x18, 0);
+        show.step(Input.NONE);
+        Asserts.eq("抓杆后子程序号切到 FlagpoleSlide", show.gameEngineSubroutine,
+                World.SUB_FLAGPOLE_SLIDE);
+        int frozen = show.timeLeft;
+        for (int i = 0; i < 600; i++) {
+            show.step(Input.NONE);
+        }
+        Asserts.eq("演出期间 600 帧计时器不变", show.timeLeft, frozen);
+        Asserts.eq("演出走完后子程序号切到 PlayerEndLevel", show.gameEngineSubroutine,
+                World.SUB_PLAYER_END_LEVEL);
+
+        // 时间到 100 时播一次警告音（asm:6452-6460）。
+        // 原版在递减「之前」比对当前显示，所以 101→100 之后的那一轮才播。
+        World warn = new World(w11);
+        warn.timeLeft = 101;
+        boolean warned = false;
+        for (int i = 0; i < Tuning.GAME_TIMER_CTRL * 2 + 1; i++) {
+            warn.step(Input.NONE);
+            for (World.Event e : warn.events) {
+                if (e.type == World.Event.Type.SOUND && "timewarn".equals(e.detail)) {
+                    warned = true;
+                }
+            }
+        }
+        Asserts.eq("两轮后递减到 99", warn.timeLeft, 99);
+        Asserts.that("倒计时到 100 播警告音", warned, "未播 timewarn");
+    }
+
+    /**
+     * 受伤无敌：{@code InjuryTimer} 必须真的递减到期。
+     *
+     * <p>这是 Bug1 的回归测试——原先只置 {@code Life.INVULNERABLE} 标志而不递减，
+     * 大 Mario 受伤一次就永久免疫碰撞。原版依据：asm:11410 置 8、
+     * asm:11403 非零则不受伤、asm:11391 非零则整段跳过碰撞、asm:790-800 区间计时器每 21 帧减 1。
+     */
+    private static void injuryInvincibility() {
+        System.out.println("[World] 受伤无敌计时");
+
+        Level w11 = LevelLoader.load(1, 1);
+        World w = new World(w11);
+        for (int i = 0; i < 60; i++) {
+            w.step(Input.NONE);
+        }
+        w.player.form = Player.Form.BIG;
+        Asserts.eq("前置：初始无无敌计时", w.player.injuryTimer, 0);
+
+        overlapGoomba(w);
+        for (int i = 0; i < 4 && w.player.injuryTimer == 0; i++) {
+            w.step(Input.NONE);
+            overlapGoomba(w);
+        }
+        Asserts.eq("大 Mario 受伤后降为小形态", w.player.form.name(), Player.Form.SMALL.name());
+        Asserts.eq("无敌计时置 8（asm:11410）", w.player.injuryTimer, World.INJURY_TIMER_INIT);
+        Asserts.eq("主计时控制置 $ff（asm:11419）", w.timerControl, 0xff);
+        Asserts.eq("子程序号切到 PlayerInjuryBlink（asm:11415）",
+                w.gameEngineSubroutine, World.SUB_PLAYER_INJURY_BLINK);
+        Asserts.eq("玩家状态置上升（asm:11416）", w.player.playerState, Player.STATE_JUMP);
+
+        // 前 16 帧操作冻结，且所有计时器停摆（asm:5747-5748 / 786-789）。
+        int tAfterInjury = w.timeLeft;
+        int frozenFrames = 0;
+        for (int i = 0; i < 16; i++) {
+            if (w.blinkFreezesControl()) {
+                frozenFrames++;
+            }
+            w.step(Input.NONE);
+        }
+        Asserts.eq("闪烁前 16 帧冻结操作", frozenFrames, 16);
+        Asserts.that("冻结结束后不再冻结操作", !w.blinkFreezesControl(), "仍在冻结");
+        Asserts.eq("受伤期间游戏计时不动", w.timeLeft, tAfterInjury);
+
+        // 主计时控制从 $ff 减到 $c8 恰好 55 帧，届时收尾回常规控制（asm:5749-5777）。
+        int untilBlinkEnd = 0;
+        while (w.gameEngineSubroutine == World.SUB_PLAYER_INJURY_BLINK && untilBlinkEnd < 200) {
+            w.step(Input.NONE);
+            untilBlinkEnd++;
+        }
+        Asserts.eq("闪烁收尾在第 39 帧后（共 55 帧到 $c8）", untilBlinkEnd, 55 - 16);
+        Asserts.eq("收尾后主计时控制归零", w.timerControl, 0);
+        Asserts.eq("收尾后回到常规控制", w.gameEngineSubroutine, World.SUB_PLAYER_CTRL);
+
+        // 无敌窗口内不应再受伤。
+        overlapGoomba(w);
+        w.step(Input.NONE);
+        overlapGoomba(w);
+        w.step(Input.NONE);
+        Asserts.eq("无敌窗口内仍存活", w.player.life.name(), Player.Life.ALIVE.name());
+        Asserts.that("无敌窗口内计时仍在走", w.player.injuryTimer > 0, "计时已归零");
+
+        // 无敌计时必须最终归零：每次减 1 间隔 21 帧，8 个单位 → 148..168 帧（此处已走过 2 帧）。
+        int untilImmune = 0;
+        while (w.player.injuryTimer != 0 && untilImmune < 400) {
+            w.step(Input.NONE);
+            overlapGoomba(w);
+            untilImmune++;
+        }
+        Asserts.eq("无敌计时最终归零", w.player.injuryTimer, 0);
+        Asserts.that("归零耗时在 21×(8-1)+1..21×8 帧内",
+                untilImmune + 2 >= 21 * (World.INJURY_TIMER_INIT - 1) + 1
+                        && untilImmune + 2 <= 21 * World.INJURY_TIMER_INIT,
+                "实际 " + untilImmune + " 帧");
+
+        // 无敌结束后碰撞必须恢复：小 Mario 再挨一下就死。
+        for (int i = 0; i < 4 && w.player.life == Player.Life.ALIVE; i++) {
+            overlapGoomba(w);
+            w.step(Input.NONE);
+        }
+        Asserts.eq("无敌结束后碰敌即死（碰撞已恢复）", w.player.life.name(), Player.Life.DYING.name());
+    }
+
+    /**
+     * 抓杆那一帧不得被扣时间（Bug9 行为面回归）。
+     *
+     * <p>原版 asm:5334 {@code FlagpoleRoutine} 先于 asm:5335 {@code RunGameTimer}；
+     * 顺序反了的话，抓杆帧会先扣一格时间，若正好扣到 0，同一帧就判死——
+     * 玩家明明抓住旗杆却被判掉命。顺序本身由 {@link #frameOrder()} 断言。
+     */
+    private static void flagpoleGrabFreezesTimer() {
+        System.out.println("[World] 抓杆帧不扣时间");
+
+        Level w11 = LevelLoader.load(1, 1);
+        int col = -1;
+        for (int tx = 0; tx < w11.tileMap().width(); tx++) {
+            if (w11.tileMap().tileAt(tx, 0) == 0x24) {
+                col = tx;
+                break;
+            }
+        }
+        World w = new World(w11);
+        w.player.x = Fixed.of(col * 16 - w.player.boxWidth(), 0);
+        w.player.y = Fixed.of(0x18, 0);
+        w.timeLeft = 1;
+        int before = w.timeLeft;
+        w.step(Input.NONE);
+        Asserts.eq("抓杆后子程序号切到 FlagpoleSlide", w.gameEngineSubroutine,
+                World.SUB_FLAGPOLE_SLIDE);
+        Asserts.eq("抓杆那一帧时间未被扣", w.timeLeft, before);
+        Asserts.eq("抓杆那一帧不判死", w.player.life.name(), Player.Life.ALIVE.name());
+    }
+
+    /**
+     * 踩踏判定只看「是否在下落」，不看像素容差（Bug6 回归）。
+     *
+     * <p>原版 asm:11379-11380 是 {@code lda Player_Y_Speed / bmi ChkInj / bne EnemyStomped}，
+     * 位置完全不参与。原先这里自创了「脚底超出敌人头顶 8px 以内」的容差，
+     * 于是下落中深撞进敌人身体会被误判成受伤。
+     */
+    private static void stompIgnoresVerticalOffset() {
+        System.out.println("[World] 踩踏判定不看垂直容差");
+
+        Level w11 = LevelLoader.load(1, 1);
+
+        // 正向：下落 + 深度重叠 → 仍算踩踏
+        World w = new World(w11);
+        for (int i = 0; i < 60; i++) {
+            w.step(Input.NONE);
+        }
+        while (w.frame() % 2 != 0) {          // 对齐到「解算碰撞」的偶数帧
+            w.step(Input.NONE);
+        }
+        w.player.y = Fixed.of(Fixed.px(w.player.y) - 40, 0);
+        w.player.vy = 2;
+        w.player.vyFraction = 0;
+        w.enemies.clear();
+        Goomba g = new Goomba(w.player.x, Fixed.px(w.player.y));
+        w.enemies.add(g);
+        int overlap = Fixed.px(w.player.y) + w.player.boxHeight() - Fixed.px(g.y());
+        Asserts.that("前置：包围盒深度重叠（超过旧的 8px 容差）", overlap > 8, "重叠仅 " + overlap + "px");
+        w.step(Input.NONE);
+        Asserts.that("下落中深度重叠判踩踏", g.flattened(), "Goomba 未被踩扁");
+        Asserts.eq("踩踏后玩家未受伤", w.player.life.name(), Player.Life.ALIVE.name());
+        Asserts.eq("踩踏反弹速度 -4（asm:11512 SBnce，非 11478 的 -3）",
+                w.player.vy, World.STOMP_BOUNCE_SPEED);
+        Asserts.eq("STOMP_BOUNCE_SPEED 就是 -4", World.STOMP_BOUNCE_SPEED, -4);
+
+        // 反向：上升中同样重叠 → 受伤（asm:11379 bmi 分支）
+        World w2 = new World(w11);
+        for (int i = 0; i < 60; i++) {
+            w2.step(Input.NONE);
+        }
+        while (w2.frame() % 2 != 0) {
+            w2.step(Input.NONE);
+        }
+        w2.player.form = Player.Form.BIG;
+        w2.player.y = Fixed.of(Fixed.px(w2.player.y) - 40, 0);
+        w2.player.vy = -2;
+        w2.player.vyFraction = 0;
+        w2.enemies.clear();
+        Goomba g2 = new Goomba(w2.player.x, Fixed.px(w2.player.y));
+        w2.enemies.add(g2);
+        w2.step(Input.NONE);
+        Asserts.that("上升中重叠不判踩踏", !g2.flattened(), "Goomba 被误踩");
+        Asserts.eq("上升中重叠玩家受伤", w2.player.form.name(), Player.Form.SMALL.name());
+    }
+
+    /**
+     * 踢壳计分（asm:11347-11374 {@code HandlePECollisions} 的踢壳分支）。
+     *
+     * <p>与踩死敌人在同一个碰撞函数里，但是两条完全不同的路：
+     * <ul>
+     *   <li>点数控制码 = {@code StompChainCounter + 3}（asm:11367-11369）；</li>
+     *   <li><b>不增加</b>连踩计数、<b>不增加</b>连踩计时（踢完就 {@code ExPEC}/{@code rts}）；</li>
+     *   <li><b>不给</b>玩家 -4 反弹——原版这条分支根本不碰 {@code Player_Y_Speed}。</li>
+     * </ul>
+     *
+     * <p>而且踢壳<b>与玩家是否在下落无关</b>：原版踢壳判定（asm:11347）排在
+     * {@code ChkForPlayerInjury}（asm:11377）之前，玩家站着碰到壳也会踢出去。
+     */
+    private static void kickedShellScoring() {
+        System.out.println("[World] 踢壳计分");
+
+        Level w11 = LevelLoader.load(1, 1);
+        World w = new World(w11);
+        for (int i = 0; i < 60; i++) {
+            w.step(Input.NONE);
+        }
+        while (!World.enemyCollisionOnFrame(w.frame())) {
+            w.step(Input.NONE);
+        }
+        int landY = Fixed.px(w.player.y);
+
+        // 先踩一次，把行走的龟打成静止的壳
+        w.enemies.clear();
+        Koopa k = new Koopa(w.player.x, landY - 32);
+        w.enemies.add(k);
+        w.player.y = Fixed.of(landY - 32, 0);
+        w.player.vy = 2;
+        w.player.vyFraction = 0;
+        w.step(Input.NONE);
+        Asserts.eq("前置：踩一次后变成静止的壳", k.state().name(), Koopa.State.SHELL.name());
+
+        // 再碰一次：这次是踢壳，且玩家垂直速度为 0（不下落）也照样踢
+        while (!World.enemyCollisionOnFrame(w.frame())) {
+            w.step(Input.NONE);
+        }
+        int chainBefore = w.stompChainCounter;
+        int floateyBefore = w.floateyNums.size();
+        w.player.y = k.y();
+        w.player.vy = 0;
+        w.player.vyFraction = 0;
+        w.step(Input.NONE);
+
+        Asserts.eq("踢壳后变成滑行壳", k.state().name(), Koopa.State.SLIDING.name());
+        Asserts.eq("踢壳不增加连踩计数", w.stompChainCounter, chainBefore);
+        Asserts.eq("踢壳新增一个浮空数字", w.floateyNums.size(), floateyBefore + 1);
+        Asserts.eq("踢壳点数控制码 = 连踩计数 + 3",
+                w.floateyNums.get(floateyBefore).control, chainBefore + 3);
+        Asserts.that("踢壳不给 -4 反弹（asm:11374 直接 rts）",
+                w.player.vy != World.STOMP_BOUNCE_SPEED, "vy=" + w.player.vy);
+        Asserts.eq("踢壳后玩家未受伤", w.player.life.name(), Player.Life.ALIVE.name());
+
+        // 反向：踩「滑行中」的壳不算踢壳，走 EnemyStomped（asm:11352 asl 取 d7 为进位）
+        while (!World.enemyCollisionOnFrame(w.frame())) {
+            w.step(Input.NONE);
+        }
+        int chainBefore2 = w.stompChainCounter;
+        w.player.y = Fixed.of(Fixed.px(k.y()) - 16, 0);
+        w.player.vy = 2;
+        w.player.vyFraction = 0;
+        w.step(Input.NONE);
+        Asserts.eq("踩滑行壳 → 停成静止的壳", k.state().name(), Koopa.State.SHELL.name());
+        Asserts.eq("踩滑行壳累加连踩计数", w.stompChainCounter, chainBefore2 + 1);
+        Asserts.eq("踩滑行壳给 -4 反弹", w.player.vy, World.STOMP_BOUNCE_SPEED);
+    }
+
+    /**
+     * 在玩家身上叠一只 Goomba，制造必然碰撞。
+     *
+     * <p>两者 y 相同、玩家垂直速度为 0 → 原版不判踩踏（asm:11379-11380 要求速度为正），
+     * 因此只会判成受伤。
+     */
+    private static void overlapGoomba(World w) {
+        w.enemies.clear();
+        w.enemies.add(new Goomba(w.player.x, Fixed.px(w.player.y)));
+    }
+
+    /** 本帧是否入队过某类事件。 */
+    private static boolean hasEventOfType(World w, World.Event.Type type) {
+        for (World.Event e : w.events) {
+            if (e.type == type) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * 踩敌计分（需求 S-03、asm:11440 {@code EnemyStomped} → 11500 {@code HandleStompedShellE}）。
+     *
+     * <p>原版不在敌人身上加分，而是在碰撞处理里按连踩计数结算：
+     * 点数控制码 = {@code StompChainCounter + StompTimer}，随后 {@code StompTimer} 自增
+     * （asm:11503-11508）。控制码经 {@link World#FLOATEY_POINTS} 换成分值，
+     * 浮空数字存活 5 帧后才真正落账（asm:1284 {@code FloateyNumbersRoutine}）。
+     */
+    private static void stompChainScoring() {
+        System.out.println("[World] 踩敌连击计分");
+
+        Level w11 = LevelLoader.load(1, 1);
+        World w = new World(w11);
+        for (int i = 0; i < 60; i++) {
+            w.step(Input.NONE);
+        }
+        int landY = Fixed.px(w.player.y);
+        Asserts.eq("前置：连踩计数从 0 开始", w.stompChainCounter, 0);
+
+        int[] expect = {100, 200, 400};
+        for (int k = 0; k < expect.length; k++) {
+            // 隔帧解算：等到本帧会判敌人碰撞
+            while (!World.enemyCollisionOnFrame(w.frame())) {
+                w.step(Input.NONE);
+            }
+            // 悬在敌人正上方下落：既不落地（落地会清零连踩计数），又满足 vy>0
+            w.player.y = Fixed.of(landY - 32, 0);
+            w.player.vy = 2;
+            w.player.vyFraction = 0;
+            Goomba g = new Goomba(w.player.x, landY - 32);
+            w.enemies.clear();
+            w.enemies.add(g);
+
+            int scoreBefore = w.score;
+            w.step(Input.NONE);
+            Asserts.that("第 " + (k + 1) + " 只被踩扁", g.flattened(), "未被踩");
+
+            // 前几次的浮空数字还在屏上（显示 43 帧），所以看最新那个
+            FloateyNum latest = w.floateyNums.get(w.floateyNums.size() - 1);
+            Asserts.eq("第 " + (k + 1) + " 次踩敌新增一个浮空数字",
+                    w.floateyNums.size(), k + 1);
+            Asserts.eq("第 " + (k + 1) + " 次点数控制码 = 连踩计数", latest.control, k + 1);
+            Asserts.eq("第 " + (k + 1) + " 次浮空数字文字", latest.text(),
+                    Integer.toString(expect[k]));
+
+            // 清掉被踩扁的敌人：踩踏后玩家被弹回原位，会和扁敌的包围盒重叠，
+            // 而本节只验证连击计分，不验证「扁敌是否还伤人」，故移除以免互相干扰。
+            w.enemies.clear();
+
+            // 浮空数字出现 5 帧后才落账（asm:1289-1313），当帧不能加分
+            Asserts.eq("踩中当帧不加分", w.score, scoreBefore);
+            for (int i = 0; i < 5; i++) {
+                w.step(Input.NONE);
+            }
+            Asserts.eq("5 帧后得 " + expect[k] + " 分", w.score - scoreBefore, expect[k]);
+        }
+
+        // 落地清零连踩计数（asm:12021 LandPlyr）
+        Asserts.that("连踩计数已累加到 3", w.stompChainCounter >= 3,
+                "actual=" + w.stompChainCounter);
+        // 踩完被弹起，要等它落回地面；落地那一帧清计数
+        for (int i = 0; i < 120 && !w.player.landedThisFrame; i++) {
+            w.step(Input.NONE);
+        }
+        Asserts.that("后置：玩家已落地", w.player.landedThisFrame, "120 帧内没落地");
+        Asserts.eq("落地后连踩计数清零", w.stompChainCounter, 0);
+
+        // 控制码上限 $0b；$0b 不加分而是加命（asm:1310-1313）
+        World oneUp = new World(w11);
+        int livesBefore = oneUp.lives;
+        oneUp.makeFloateyNum(0x20, 0, 0);
+        Asserts.eq("超出上限的控制码被夹到 $0b", oneUp.floateyNums.get(0).control, 0x0b);
+        Asserts.eq("控制码 $0b 显示为 1UP", oneUp.floateyNums.get(0).text(), "1UP");
+        for (int i = 0; i < 6; i++) {
+            oneUp.step(Input.NONE);
+        }
+        Asserts.eq("控制码 $0b 加到命数而非分数", oneUp.lives, livesBefore + 1);
+        Asserts.eq("控制码 $0b 不加分", oneUp.score, 0);
+    }
+
+    /** 期望抛 {@link IllegalArgumentException}。 */
+    private static boolean throwsIae(Runnable r) {
+        try {
+            r.run();
+            return false;
+        } catch (IllegalArgumentException e) {
+            return true;
+        }
     }
 }

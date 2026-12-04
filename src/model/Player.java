@@ -16,7 +16,7 @@ public final class Player {
     public enum Phys { GROUND, JUMP, FALL, SKID, CROUCH, CLIMB, SWIM, DEAD }
 
     /** 生命/表现层状态。 */
-    public enum Life { ALIVE, DYING, TRANSFORMING, INVULNERABLE }
+    public enum Life { ALIVE, DYING, TRANSFORMING }
 
     // ---- 位置与速度：全部定点（1/16 像素） ----
 
@@ -88,6 +88,14 @@ public final class Player {
     public static final int STATE_FALL = 2;
     public static final int STATE_CLIMB = 3;
 
+    /**
+     * 玩家 y 的高位上限，照 asm:6447 {@code cmp #$02}。
+     *
+     * <p>原版 y 由 8 位低位与高位 {@code Player_Y_HighPos} 拼成，高位到 2 即
+     * y ≥ 512 像素，此时已掉出屏幕下沿。
+     */
+    public static final int Y_HIGH_POS_LIMIT = 2 * 256;
+
     /** 朝向：+1 右 / -1 左（渲染用；原版 PlayerFacingDir 是 1/2/3，见 {@link #facingDir}）。 */
     public int facing = 1;
 
@@ -123,8 +131,27 @@ public final class Player {
     public Phys phys = Phys.FALL;
     public Life life = Life.ALIVE;
 
-    /** 通用计时器（无敌、变身冻结等，语义随 life 变化）。 */
+    /** 通用计时器（变身冻结等，语义随 life 变化）。 */
     public int timer;
+
+    /**
+     * 本帧是否刚落地（asm:12006 {@code LandPlyr}）。
+     *
+     * <p>World 用它清零连踩计数（asm:12021），所以必须在 {@link #step} 开头复位，
+     * 否则标记会一直挂着，连踩链永远接不起来。
+     */
+    public boolean landedThisFrame;
+
+    /**
+     * 受伤后的无敌计时，照 asm:100 的 {@code InjuryTimer = $079e}。
+     *
+     * <p>它不是帧计数：原版 {@code DecTimers}(asm:790-800) 只有当下标超过 {@code $14}
+     * 的「区间计时器」到点时才递减，周期 21 帧，因此每减 1 约 21 帧。
+     * 受伤时置 {@link World#INJURY_TIMER_INIT}（8），归零前玩家不再受伤（asm:11391）。
+     *
+     * <p>渲染层据此让玩家隔帧闪烁（asm:14437）。
+     */
+    public int injuryTimer;
 
     /** 是否着地。等价原版 {@code Player_State == 0}，故不设独立字段，避免两个真相。 */
     public boolean onGround() {
@@ -170,6 +197,8 @@ public final class Player {
      */
     public void step(Input in, Input prev, World w) {
         Tuning.requireApproved();
+
+        landedThisFrame = false;
 
         // --- 以下为 P1 起逐步填充的实现骨架，全部依赖 Tuning 中待核准的常量 ---
 
@@ -619,6 +648,12 @@ public final class Player {
      * <p>只有「头顶有实心块」且「正在上升」才生效；一旦撞到就立刻把垂直速度
      * 置正（{@link Tuning#HEAD_BUMP_SPEED}），即停止上升。
      */
+    /** 本帧头顶撞到的方块列（-1 表示未撞）。由 World 消费后清零。 */
+    public int headBumpTx = -1;
+
+    /** 本帧头顶撞到的方块行（-1 表示未撞）。 */
+    public int headBumpTy = -1;
+
     private void checkHead(TileMap map, int adder) {
         int sizeIdx = form == Form.SMALL ? 0 : 1;
         if (Fixed.px(y) < Tuning.PLAYER_BG_UPPER_EXTENT[sizeIdx]) {
@@ -633,6 +668,11 @@ public final class Player {
         vy = Tuning.HEAD_BUMP_SPEED;
         vyFraction = 0;
         collisionBits |= COLLIDE_HEAD;
+        // 记录撞中的方块，供 World 做「击碎/出物」（asm:11953 DoHeadCheck）。
+        int hx = Fixed.px(x) + Tuning.BLOCK_BUFFER_X_ADDER[adder];
+        int hy = Fixed.px(y) + Tuning.BLOCK_BUFFER_Y_ADDER[adder];
+        headBumpTx = hx >> 4;
+        headBumpTy = (hy - Tuning.STATUS_BAR_HEIGHT) >> 4;
     }
 
     /**
@@ -684,6 +724,8 @@ public final class Player {
         // 正常落地时本来就是对齐的（身高 16/32 且地面按瓦片对齐），
         // 这一步只在「半嵌进地面」时起作用；不吸附会下一帧脚部探测落空而反复抖动。
         y = (Fixed.px(y) & 0xF0) << 4;
+        // asm:12021：落地清零连踩计数，World 在 stepPlayer 末尾读这个标记。
+        landedThisFrame = true;
         vy = 0;
         vyFraction = 0;
         yDummy = 0;
