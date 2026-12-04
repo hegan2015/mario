@@ -53,10 +53,50 @@ public final class Camera {
      */
     public void update(Player p, TileMap map, int frame) {
         Tuning.requireApproved();
-        throw new UnsupportedOperationException("P1 实现：摄像机跟随与锁屏");
+        if (scrollLockType == ScrollLock.FORCED) {
+            return;                                   // asm:5385 ScrollLock 非零，全程禁滚
+        }
+        int screenX = Fixed.px(p.x) - leftBound;
+        int amount = scrollAmount(p, screenX);
+        if (amount <= 0) {
+            return;
+        }
+        int next = leftBound + amount;
+        if (scrollLockType == ScrollLock.BOUNDARY) {
+            next = Math.min(next, boundaryStop);      // 滚到关卡记录的位置就停
+        }
+        if (next > leftBound) {
+            leftBound = next;                         // asm:5411 摄像机永不回退
+        }
+    }
+
+    /**
+     * asm:5388-5403 算本帧滚动量，0 表示不滚。
+     *
+     * <p>顺序要害：先判「玩家在屏幕哪一侧」，再按位移量递减——
+     * 位移 $01 时原样用，$02 及以上才减 1（{@code dey / iny / cpy #$02 / bcc}）。
+     */
+    private int scrollAmount(Player p, int screenX) {
+        if (screenX < Tuning.SCROLL_NEAR_LEFT) {
+            return 0;                                 // 玩家还在屏幕左侧，不滚
+        }
+        if (p.sideCollisionTimer != 0) {
+            return 0;                                 // 顶墙计时器未到期，防抖动
+        }
+        int raw = p.xScroll;
+        if (raw <= 0) {
+            return 0;                                 // 向左或零位移，不滚
+        }
+        int amount = raw == 1 ? 1 : raw - 1;
+        return screenX >= Tuning.SCROLL_MID ? raw : amount;
     }
 
     /** 仅用于测试与关卡加载。 */
+    /** 设定 BOUNDARY 锁的停止位置（由关卡数据填入）。 */
+    void setBoundaryStop(int px) {
+        this.boundaryStop = px;
+    }
+
     void setLeftBound(int px) {
         this.leftBound = px;
     }

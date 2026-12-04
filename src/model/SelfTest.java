@@ -26,6 +26,7 @@ public final class SelfTest {
         horizontalPhysics();
         verticalPhysics();
         tileCollision();
+        cameraFollow();
 
         System.exit(Asserts.summary());
     }
@@ -711,6 +712,61 @@ public final class SelfTest {
         p7.resolveCollisions(new TileMap(16, 13));
         Asserts.eq("空地图：不会落地", p7.playerState, Player.STATE_FALL);
         Asserts.eq("空地图：速度不变", p7.vy, 2);
+    }
+
+    /** 摄像机跟随与锁屏（asm:5379 ScrollHandler）。 */
+    private static void cameraFollow() {
+        System.out.println("[Camera] 跟随与锁屏（ScrollHandler）");
+
+        Camera c1 = new Camera(Camera.ScrollLock.NONE);
+        Player p1 = smallPlayer(40, 100);
+        p1.xScroll = 3;
+        c1.update(p1, null, 0);
+        Asserts.eq("玩家在 80px 内不滚", c1.leftBound(), 0);
+
+        Camera c2 = new Camera(Camera.ScrollLock.NONE);
+        Player p2 = smallPlayer(100, 100);
+        p2.xScroll = 3;
+        c2.update(p2, null, 0);
+        Asserts.eq("位移 3 递减为 2 像素", c2.leftBound(), 2);
+
+        Camera c3 = new Camera(Camera.ScrollLock.NONE);
+        Player p3 = smallPlayer(100, 100);
+        p3.xScroll = 1;
+        c3.update(p3, null, 0);
+        Asserts.eq("位移 1 不递减", c3.leftBound(), 1);
+
+        Camera c4 = new Camera(Camera.ScrollLock.NONE);
+        Player p4 = smallPlayer(100, 100);
+        p4.xScroll = -2;
+        c4.update(p4, null, 0);
+        Asserts.eq("向左位移不滚（永不回退）", c4.leftBound(), 0);
+
+        Camera c5 = new Camera(Camera.ScrollLock.NONE);
+        Player p5 = smallPlayer(100, 100);
+        p5.xScroll = 3;
+        p5.sideCollisionTimer = 5;
+        c5.update(p5, null, 0);
+        Asserts.eq("侧面碰撞计时器未到期不滚", c5.leftBound(), 0);
+
+        Camera c6 = new Camera(Camera.ScrollLock.FORCED);
+        Player p6 = smallPlayer(200, 100);
+        p6.xScroll = 4;
+        c6.update(p6, null, 0);
+        Asserts.eq("FORCED 锁屏不滚", c6.leftBound(), 0);
+
+        Camera c7 = new Camera(Camera.ScrollLock.BOUNDARY);
+        Player p7 = smallPlayer(300, 100);
+        p7.xScroll = 3;
+        c7.setBoundaryStop(1);
+        c7.update(p7, null, 0);
+        Asserts.eq("BOUNDARY 停在停止点", c7.leftBound(), 1);
+
+        Camera c8 = new Camera(Camera.ScrollLock.NONE);
+        Player p8 = smallPlayer(150, 100);
+        p8.xScroll = 3;
+        c8.update(p8, null, 0);
+        Asserts.eq("越过 112px 用原位移全速", c8.leftBound(), 3);
     }
 
     /** 造一个小 Mario，像素坐标由参数给。 */

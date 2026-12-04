@@ -291,6 +291,18 @@ public final class Tuning {
     /** 侧面碰撞后锁定的计时器值。出处 smbdis.asm:12336 {@code ldy #$10 / sty SideCollisionTimer}。 */
     public static final int SIDE_COLLISION_TIMER = 0x10;
 
+    /**
+     * 摄像机开始跟随的「玩家屏幕位置」门限，单位像素。
+     * 出处 smbdis.asm:5398 {@code cmp #$50}（80px）：玩家在屏幕左侧 80px 内不滚动。
+     */
+    public static final int SCROLL_NEAR_LEFT = 0x50;
+
+    /**
+     * 摄像机全速跟随的「玩家屏幕位置」门限，单位像素。
+     * 出处 smbdis.asm:5399 {@code cmp #$70}（112px）：超过此值不再递减滚动量。
+     */
+    public static final int SCROLL_MID = 0x70;
+
     /** 撞头后的反弹速度。出处 smbdis.asm:11973-11974 {@code lda #$01 / sta Player_Y_Speed}。 */
     public static final int HEAD_BUMP_SPEED = 1;
 

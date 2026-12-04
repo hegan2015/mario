@@ -104,6 +104,9 @@ public final class Player {
     /** 本帧算出的动画计时设置（原版 {@code PlayerAnimTimerSet}），由加速度下标决定。 */
     public int animTimerSet;
 
+    /** 原版 {@code Player_X_Scroll}：本帧水平位移量，供 ScrollHandler 用作滚动量。 */
+    public int xScroll;
+
     /**
      * 原版 {@code Player_CollisionBits}：位=1 表示该侧未被挡住。
      * 初值 {@link Tuning#COLLISION_BITS_FREE}，由碰撞解算清位。
@@ -311,7 +314,8 @@ public final class Player {
             imposeFriction(lr);
         }
 
-        movePlayerHorizontally();
+        // asm:5911 / 5952：位移量存为 Player_X_Scroll，供 ScrollHandler 用作滚动量
+        xScroll = movePlayerHorizontally();
 
         // 渲染层只认 ±1；朝向 3（左右同按）按向右处理
         facing = facingDir == 2 ? -1 : 1;
