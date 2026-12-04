@@ -4,6 +4,7 @@
 #   ./run.sh               编译并启动游戏（1-1 关卡数据与物理真实，图块为手绘占位）
 #   ./run.sh --test        跑全部无头自测（model + probe + ui + audio），退出码即结论
 #   ./run.sh --probe       跑差分比对器自测（probe 层）
+#   ./run.sh --diff A.csv B.csv   比对两份帧表（基准 vs 本作），分叉时退出码 1
 #   ./run.sh --music       单独试听地面关 BGM
 #   ./run.sh --clean       清理 out/
 #   ./run.sh --help        本说明
@@ -61,7 +62,7 @@ set -- "${REST[@]:-}"
 
 case "$1" in
   --help | -h)
-    sed -n '2,16p' "$0"
+    sed -n '2,17p' "$0"
     ;;
   --clean)
     rm -rf "$OUT"
@@ -83,6 +84,13 @@ case "$1" in
     build
     run_probe_tests
     ;;
+  --diff)
+    # 用法：./run.sh --diff 基准.csv 本作.csv
+    # 退出码：0 一致 / 1 分叉 / 2 用法或读文件失败
+    shift
+    build
+    java -cp "$OUT" probe.DiffCli "$@"
+    ;;
   --music)
     build
     exec java ${JVM_ARGS[@]+"${JVM_ARGS[@]}"} -cp "$OUT" audio.MusicDemo
@@ -92,7 +100,7 @@ case "$1" in
     exec java ${JVM_ARGS[@]+"${JVM_ARGS[@]}"} -cp "$OUT" ui.MarioGame
     ;;
   *)
-    echo "未知参数：$1（可用：--test / --probe / --music / --clean / --help）" >&2
+    echo "未知参数：$1（可用：--test / --probe / --diff / --music / --clean / --help）" >&2
     exit 2
     ;;
 esac

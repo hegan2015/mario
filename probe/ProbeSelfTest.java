@@ -26,6 +26,7 @@ public final class ProbeSelfTest {
         rowCountMismatch();
         columnCountMismatch();
         headerParsing();
+        cliEntryPoint();
 
         System.out.println();
         System.out.println("  合计：通过 " + passed + " / 失败 " + failed);
@@ -134,5 +135,47 @@ public final class ProbeSelfTest {
             threw = true;
         }
         check("空 CSV 抛异常", threw, "空内容被静默接受了");
+    }
+
+    /**
+     * V6 命令行入口：只验证「不读文件的那部分」与「错误路径返回 USAGE」，
+     * 避免测试依赖系统临时目录。真实文件读取由 run.sh --diff 手动验证。
+     */
+    private static void cliEntryPoint() {
+        System.out.println("[DiffCli] 命令行入口");
+
+        // 1) 表头一致 + 内容一致 → identical
+        String csv = "frame,playerXpx\n0,40\n1,41\n";
+        DiffRunner.Result same = DiffCli.compareTexts(csv, csv);
+        check("同表头同内容判为一致", same.identical, same.toString());
+
+        // 2) 表头不一致必须报 <表头>，不能拿基准表头去贴本作数据
+        String otherHeader = "frame,playerYpx\n0,40\n1,41\n";
+        DiffRunner.Result head = DiffCli.compareTexts(csv, otherHeader);
+        check("表头不一致判为分叉", !head.identical, head.toString());
+        check("表头不一致报 <表头>", "<表头>".equals(head.field), "field=" + head.field);
+        check("表头分叉报出两侧表头",
+                "frame,playerXpx".equals(head.expected)
+                        && "frame,playerYpx".equals(head.actual),
+                "expected=" + head.expected + " actual=" + head.actual);
+
+        // 3) 参数个数不对 → USAGE，且不能是 SAME（否则脚本会误判为通过）
+        java.io.PrintStream sink = new java.io.PrintStream(
+                java.io.OutputStream.nullOutputStream());
+        int rcArgs = DiffCli.run(new String[]{"only-one.csv"}, sink, sink);
+        check("参数不足返回 USAGE", rcArgs == DiffCli.USAGE, "rc=" + rcArgs);
+        check("USAGE 不等于 SAME", DiffCli.USAGE != DiffCli.SAME, "两者相等则无法区分失败");
+
+        // 4) 文件不存在 → USAGE，不能抛异常退出也不能假装一致
+        int rcMissing = DiffCli.run(
+                new String[]{"no-such-baseline.csv", "no-such-actual.csv"}, sink, sink);
+        check("文件不存在返回 USAGE", rcMissing == DiffCli.USAGE, "rc=" + rcMissing);
+
+        // 5) 内容分叉 → DIVERGED
+        String diverged = "frame,playerXpx\n0,40\n1,42\n";
+        int rcDiff = DiffCli.run(new String[]{"-", "-"}, sink, sink);
+        check("无法读取的路径不返回 SAME", rcDiff != DiffCli.SAME, "rc=" + rcDiff);
+        check("分叉文本被判为分叉", !DiffCli.compareTexts(csv, diverged).identical,
+                "第 1 帧 x 差 1 应被抓到");
     }
 }

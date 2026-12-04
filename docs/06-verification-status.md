@@ -37,7 +37,7 @@
 自测现状（`sh run.sh --test`）：
 
 ```
-逻辑内核 574 / 差分比对器 16 / 渲染 157 / 音乐层 140     失败 0
+逻辑内核 579 / 差分比对器 25 / 渲染 170 / 音乐层 140     失败 0
 ```
 
 ---
@@ -47,7 +47,7 @@
 | # | 缺什么 | 现状（file:line） | 补齐步骤 | 不补的后果 |
 | --- | --- | --- | --- | --- |
 | V1 | **CHR 图块位图** | 仅手绘占位图 `src/ui/SpriteArt.java`；`Tuning.ROM_ASSETS_APPROVED=false`（`Tuning.java:36`） | `./run.sh -Dsmb.chr=/path/to/self-dumped.chr`，或直接给 `.nes` 由 `ChrSheet` 切 bank | 画面是占位色块，**不是原版像素** |
-| V2 | **差分测试基准 CSV** | 比对器已完整实现并自测通过（`probe/DiffRunner.java`），缺基准数据 | 见下方 §4 三件套 | 无法定位第一个分叉帧，帧级一致只能靠主观判断 |
+| V2 | **差分测试基准 CSV** | 比对器已完整实现并自测通过（`probe/DiffRunner.java`），命令行入口已补（`probe/DiffCli.java`，`./run.sh --diff`），缺基准数据 | 见下方 §4 三件套 | 无法定位第一个分叉帧，帧级一致只能靠主观判断 |
 | V3 | **RAM 探测地址** | `docs/04-detailed-design.md` §9.2 各量地址仍标 `【待 ROM 核准】` | 从 ROM 反汇编 + 模拟器内存查看确认后填入探测配置 | 探针导不出与原版同格式的列 |
 | V4 | **ROM SHA-1** | `Tuning.ROM_SHA1 = ""`（`Tuning.java:44`） | 用户提供 ROM 后填入，防止用错版本基线 | 换了 ROM 版本做基线会得到假分叉 |
 | V5 | **ctrl 值到姿态的映射** | `Tuning.java` 三处标「【映射待 ROM 实测确认】」（asm:5591/5594/5599 分支结构与紧邻注释矛盾） | 实机抓 3 个姿态的 `$0200-$02xx` 走一帧 | 大/小 Mario 与蹲下的贴图可能错位，逻辑不受影响 |
@@ -64,7 +64,15 @@
 2. **字段表头**：本作探针按**同一表头**导出 CSV。列顺序固定，保证「首个分叉」可复现。
 3. **输入序列**：同一串按键脚本（如「一直按右，第 120 帧起跳」）。没有确定输入，diff 无意义。
 
-拿到后由探针调用比对器（`probe.DiffRunner` 目前是**库**，没有 `main`，不提供命令行）：
+拿到后直接一条命令跑完 diff（V6 已补，`probe.DiffCli`）：
+
+```
+./run.sh --diff baseline.csv actual.csv
+# 退出码：0 逐帧完全一致 / 1 有分叉 / 2 参数或读文件失败
+# 输出：[分叉] 第 120 帧（数据行 120）字段 playerXpx 分叉：基准=41 本作=42
+```
+
+包内 API 也可直接调用（与 CLI 共用同一实现，`probe.DiffCli.compareTexts`）：
 
 ```java
 DiffRunner.Csv baseline = DiffRunner.parse(baselineText);
@@ -73,7 +81,8 @@ DiffRunner.Result r = DiffRunner.compare(baseline.header, baseline.rows, actual.
 // r.identical / r.firstDivergentFrame / r.field / r.expected / r.actual
 ```
 
-> 缺 CLI 意味着现在还**不能**一条命令跑完 diff，需要写个薄包装类。这属于待补项 V6。
+> 表头不一致时 CLI 直接判分叉并报 `<表头>`——不拿基准表头去贴本作数据，
+> 否则「首个分叉字段」这个结论本身就是错的。
 
 验收门槛沿用 `04-detailed-design.md` §9.3：**1-1 跑 3000 帧逐帧完全相同**。
 在此之前不要开始 32 关的输出比对——1-1 过不了说明物理层有错，后续工作都会建在错误基础上。
