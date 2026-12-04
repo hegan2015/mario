@@ -39,6 +39,13 @@ public final class MarioGame extends JPanel {
     private final Renderer renderer;
     private World world;
 
+    /**
+     * 背景音乐。地面关 33 段循环（asm:15984-15993）。
+     *
+     * <p>播放器在独立 daemon 线程出音；没有声卡时自己打印一行并停下，不影响游戏。
+     */
+    private final audio.MusicPlayer music = audio.MusicPlayer.groundLoop();
+
     /** 键盘采样结果，由 UI 线程写、逻辑线程读。 */
     private volatile boolean left, right, up, down, run, jump;
 
@@ -113,7 +120,12 @@ public final class MarioGame extends JPanel {
         switch (code) {
             case KeyEvent.VK_LEFT -> left = pressed;
             case KeyEvent.VK_RIGHT -> right = pressed;
-            case KeyEvent.VK_UP -> up = pressed;
+            // 上方向键同时算跳跃。原版上键用于进水管，但玩家到这里会下意识按上，
+            // 之前按上不跳——顶不到蘑菇、撞水管就以为"走不了了"。两键并存。
+            case KeyEvent.VK_UP -> {
+                up = pressed;
+                jump = pressed;
+            }
             case KeyEvent.VK_DOWN -> down = pressed;
             case KeyEvent.VK_SHIFT -> run = pressed;
             // Z 或空格为跳跃
@@ -125,7 +137,13 @@ public final class MarioGame extends JPanel {
     /** 启动定时器。逻辑步长由 {@link FrameClock} 保证恒为 1/60。 */
     public void start() {
         // 16ms 定时器 = 约 60Hz；即便实际频率偏差，FrameClock 也会把逻辑步长拉回 1/60
+        music.start();
         new Timer(16, e -> tick()).start();
+    }
+
+    /** 停止背景音乐（窗口关闭时调用，否则 daemon 线程退出前仍占着声卡）。 */
+    public void stopMusic() {
+        music.stop();
     }
 
     private void tick() {
@@ -206,10 +224,16 @@ public final class MarioGame extends JPanel {
 
     public static void main(String[] args) {
         javax.swing.SwingUtilities.invokeLater(() -> {
-            JFrame f = new JFrame("Super Mario Bros · 帧级复刻（P0 骨架）");
+            JFrame f = new JFrame("SMB · ←→移动  Z/空格/↑跳跃  Shift跑  音乐:地面关");
             MarioGame game = new MarioGame();
             f.setContentPane(game);
             f.setDefaultCloseOperation(JFrame.EXIT_ON_CLOSE);
+            f.addWindowListener(new java.awt.event.WindowAdapter() {
+                @Override
+                public void windowClosing(java.awt.event.WindowEvent e) {
+                    game.stopMusic();
+                }
+            });
             f.pack();
             f.setResizable(false);
             f.setLocationRelativeTo(null);
