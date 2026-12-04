@@ -40,6 +40,7 @@ public final class SelfTest {
         kickedShellScoring();
         flagpoleGrabFreezesTimer();
         deathLifecycle();
+        gameOverAndLives();
         powerUpItems();
         flagRaiseAndNextArea();
 
@@ -1828,6 +1829,54 @@ public final class SelfTest {
         w2.step(Input.NONE);
         Asserts.that("掉出屏幕下沿判死", w2.player.life == Player.Life.DYING,
                 "life=" + w2.player.life);
+    }
+
+    /**
+     * 命数与 Game Over：初始命数、死亡扣命到负数、以及 Game Over 后世界必须停住。
+     *
+     * <p><b>为什么是 2 而不是 3</b>：asm:2722-2723 把 {@code NumberofLives} 置
+     * {@code $02}，显示时再 {@code adc #$01}（asm:1724-1726）——屏幕上是「×3」，
+     * 内存里是 2。掉命走 {@code dec} + {@code bpl}（asm:2913-2917），
+     * 所以 2→1→0 都还能继续，0→-1 才 Game Over，正好死三次。
+     * 早先直接把内存值写成 3，玩家实际有 4 条命，用户实测「命数不对」。
+     *
+     * <p><b>为什么 Game Over 后要冻结</b>：旧实现在命数见底后只是置
+     * {@code gameOver}，{@code step()} 照常往下走，Mario 无限往屏幕外掉、
+     * 计时器继续跳（实测 300 帧内 y 从 1026 掉到 2296）。原版此时进
+     * {@code GameOverMode}（asm:2947），游戏本身不再推进。
+     */
+    private static void gameOverAndLives() {
+        System.out.println("[World] 命数与 Game Over");
+
+        World w = new World(LevelLoader.load(1, 1));
+        Asserts.eq("初始命数内存值为 2（显示 ×3）", w.lives, 2);
+        Asserts.that("开局不是 Game Over", !w.gameOver, "gameOver=" + w.gameOver);
+
+        // 逐次走真实掉坑判死路径，数到第几次才 Game Over
+        int deaths = 0;
+        for (int round = 0; round < 5 && !w.gameOver; round++) {
+            int before = w.lives;
+            w.player.y = Fixed.of(600, 0);
+            w.player.life = Player.Life.ALIVE;
+            for (int i = 0; i < 900 && w.lives == before && !w.gameOver; i++) {
+                w.step(Input.NONE);
+            }
+            if (w.lives != before || w.gameOver) {
+                deaths++;
+            }
+        }
+        Asserts.eq("死三次才 Game Over（不是四次）", deaths, 3);
+        Asserts.eq("Game Over 时命数为 -1", w.lives, -1);
+        Asserts.that("Game Over 标志已置", w.gameOver, "gameOver=" + w.gameOver);
+
+        // Game Over 后世界必须停住：帧数与玩家位置都不再变
+        int f0 = w.frame();
+        int y0 = w.player.y;
+        for (int i = 0; i < 300; i++) {
+            w.step(Input.NONE);
+        }
+        Asserts.eq("Game Over 后帧计数停住", w.frame(), f0);
+        Asserts.eq("Game Over 后玩家不再下落", w.player.y, y0);
     }
 
     /**

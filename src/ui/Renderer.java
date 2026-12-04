@@ -70,6 +70,7 @@ public final class Renderer {
         drawFloateyNums(img, world);
         drawHud(img, world);
         drawVictoryMessage(img, victoryMsg);
+        drawGameOver(img, world);
         return img;
     }
 
@@ -112,6 +113,40 @@ public final class Renderer {
             for (int k = 0; k < s.length(); k++) {
                 font.draw(img, s.charAt(k), (col + k) * GLYPH_W, py, 0xFFFFFFFF);
             }
+        }
+    }
+
+    /**
+     * Game Over 遮罩：asm:1660 {@code OnePlayerGameOver} 画的是 {@code "GAME OVER"}。
+     *
+     * <p>只在「命数扣成负数」时出现；{@link World#gameComplete}（打通 8 世界）那条路径
+     * 由通关文案接管，不该盖成 Game Over。
+     */
+    private void drawGameOver(BufferedImage img, World world) {
+        if (!world.gameOver || world.gameComplete) {
+            return;
+        }
+        // 原版 GameOverMode 先关屏幕输出再打字幕（asm:2960 inc DisableScreenFlag）；
+        // 这里用半透明黑压暗场景，保留一点背景，能看出「游戏停住了」而不是渲染坏了。
+        java.awt.Graphics2D g = img.createGraphics();
+        try {
+            g.setColor(new java.awt.Color(0, 0, 0, 160));
+            g.fillRect(0, PLAYFIELD_TOP, SCREEN_W, SCREEN_H - PLAYFIELD_TOP);
+        } finally {
+            g.dispose();
+        }
+        drawCenteredText(img, "GAME OVER", VICTORY_TOP_ROW + 3);
+        drawCenteredText(img, "PRESS ENTER", VICTORY_TOP_ROW + 6);
+    }
+
+    /** 在游戏区第 {@code row} 行居中画一行字（列宽按 8px 固定字距算）。 */
+    private void drawCenteredText(BufferedImage img, String s, int row) {
+        Font font = Hud.defaultFont();
+        int cols = SCREEN_W / GLYPH_W;
+        int col = Math.max(0, (cols - s.length()) / 2);
+        int py = PLAYFIELD_TOP + row * GLYPH_W;
+        for (int k = 0; k < s.length(); k++) {
+            font.draw(img, s.charAt(k), (col + k) * GLYPH_W, py, 0xFFFFFFFF);
         }
     }
 

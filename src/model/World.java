@@ -56,8 +56,16 @@ public class World {
     /** 分数（HUD，需求 S-02）。 */
     public int score;
 
-    /** 剩余命数（HUD，需求 S-03）。 */
-    public int lives = 3;
+    /**
+     * 剩余命数（HUD，需求 S-03）。
+     *
+     * <p><b>初值是 2，不是 3</b>：asm:2722-2723 {@code lda #$02 / sta NumberofLives}
+     * 给的是 2，显示时 asm:1724-1726 会 {@code adc #$01} 加一再画，
+     * 所以画面上是「3 条命」。扣命走 {@code dec} + {@code bpl}（asm:2913-2914），
+     * 也就是 2→1→0→-1，<b>负数才 Game Over</b>，正好死 3 次结束。
+     * 这里若直接写 3，就会变成死 4 次才结束。
+     */
+    public int lives = 2;
 
     /**
      * 连踩计数 = 原版 {@code StompChainCounter}（{@code $0484}）。
@@ -408,6 +416,14 @@ public class World {
      * @param in 本帧输入，本帧内不可变
      */
     public void step(Input in) {
+        // 0. Game Over 之后世界必须停住。
+        //    原版走 GameOverMode（asm:2947）把 OperMode 切走，游戏核心子程序不再被调用；
+        //    这里若不拦，玩家会带着“已结束”的状态继续下落（实测 y 会一路涨到屏幕外），
+        //    计时器也还在掉，画面看起来像卡死。重开由 UI 层按下 Start 键触发。
+        if (gameOver) {
+            stepInput(in);
+            return;
+        }
         // 1. 读输入
         stepInput(in);
         // 1.5 计时器递减（主计时控制 + 区间计时器，asm:786-800）

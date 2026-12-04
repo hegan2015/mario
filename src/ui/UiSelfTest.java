@@ -1,5 +1,6 @@
 package ui;
 
+import java.awt.event.KeyEvent;
 import java.awt.image.BufferedImage;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -52,6 +53,8 @@ public final class UiSelfTest {
         metatileGraphics();
         floateyNumsDrawn();
         victoryMessageDrawn();
+        gameOverOverlayDrawn();
+        restartAfterGameOver();
         statusBarIsBlack();
         enemiesAndItemsDrawn();
         chrLoadDecoding();
@@ -1250,5 +1253,113 @@ public final class UiSelfTest {
             }
         }
         return sb.toString();
+    }
+
+    /**
+     * Game Over 覆盖层：asm:1660 {@code OnePlayerGameOver} 画的是 "GAME OVER"。
+     *
+     * <p>为什么断言「压暗层不出状态栏」而不是比对整图：原版 GameOverMode 先关屏幕输出
+     * （asm:2960 {@code inc DisableScreenFlag}），本移植用半透明黑压暗战场保留背景，
+     * 但状态栏必须留在最上层不被压暗，否则分数/时间看不清。
+     *
+     * <p>为什么「纯白像素」能证明文字画上了：压暗层用 alpha 混合，之后战场里任何
+     * 纯白像素只可能来自随后画的白字，云朵等白色图块都被压成灰。
+     */
+    private static void gameOverOverlayDrawn() {
+        System.out.println("[GameOver] 覆盖层");
+        Renderer r = new Renderer(ChrSheet.placeholder(256));
+        World w = new World(level(Level.Background.OVERWORLD));
+        BufferedImage normal = r.render(w, -1);
+
+        // 1) 正常游戏不画遮罩
+        check("正常游戏不显示 GAME OVER", w.gameOver == false && w.gameComplete == false,
+                "标志位应都为 false");
+
+        // 2) 置 gameOver 后必须压暗战场并写出两行字
+        w.gameOver = true;
+        BufferedImage over = r.render(w, -1);
+        int[] box = diffBox(normal, over);
+        check("Game Over 改变了画面", box != null, "画面与正常状态完全相同");
+        if (box != null) {
+            check("压暗层不越过状态栏下沿", box[1] == Renderer.PLAYFIELD_TOP, "y0=" + box[1]);
+        }
+        // GAME OVER 在 VICTORY_TOP_ROW+3，PRESS ENTER 在 +6，各占一行 8px
+        int rowA = Renderer.PLAYFIELD_TOP + (7) * 8;
+        int rowB = Renderer.PLAYFIELD_TOP + (10) * 8;
+        check("GAME OVER 文字画上了", hasPureWhite(over, rowA, rowA + 8),
+                "第 " + (rowA / 8) + " 行没有白字");
+        check("PRESS ENTER 提示画上了", hasPureWhite(over, rowB, rowB + 8),
+                "第 " + (rowB / 8) + " 行没有白字");
+
+        // 3) 通关（gameComplete）时不该显示 GAME OVER，那条路径归通关文案
+        w.gameComplete = true;
+        int[] done = diffBox(normal, r.render(w, -1));
+        check("通关时不显示 GAME OVER", done == null, "通关画面被 GAME OVER 污染了");
+    }
+
+    /**
+     * 掉光命后必须能重开一局。
+     *
+     * <p>回归的是「Game Over 后世界继续跑」：早先 {@code gameOver} 只在 World 里置位，
+     * 既没人读、也没停世界推进，画面表现为 Mario 一直往下掉、时间继续走，且无法重开。
+     */
+    private static void restartAfterGameOver() {
+        System.out.println("[GameOver] 重开一局");
+        MarioGame g = new MarioGame();
+        World w = g.currentWorld();
+        check("开局命数内存值为 2（显示 ×3）", w.lives == 2, "lives=" + w.lives);
+
+        // 用真实掉坑路径把命数磨到 0，再死一次进 Game Over
+        w.lives = 0;
+        w.player.life = Player.Life.ALIVE;
+        w.player.y = Fixed.of(600, 0);
+        for (int i = 0; i < 2000 && !w.gameOver; i++) {
+            w.step(Input.NONE);
+        }
+        check("掉光命后进入 Game Over", w.gameOver, "命数耗尽却没有 gameOver");
+
+        int frozen = w.frame();
+        for (int i = 0; i < 120; i++) {
+            w.step(Input.NONE);
+        }
+        check("Game Over 后世界不再推进", w.frame() == frozen, "frame " + frozen + " -> " + w.frame());
+
+        g.restartGame();
+        World n = g.currentWorld();
+        check("重开换成了新 World", n != w, "还是同一个 World 实例");
+        check("重开后命数回到 2", n.lives == 2, "lives=" + n.lives);
+        check("重开后已清除 Game Over", !n.gameOver, "还停在 game over");
+        check("重开后从第 0 帧开始", n.frame() == 0, "frame=" + n.frame());
+        check("重开后回到出生点 x=40", Fixed.px(n.player.x) == 0x28, "x=" + Fixed.px(n.player.x));
+
+        // 真实链路：玩家按回车 → tick → 重开。直接调 restartGame() 只证明方法本身能重建，
+        // 用户报的「无法重新开始」坏在没人触发它，所以这条必须按键驱动一遍。
+        MarioGame g2 = new MarioGame();
+        World over = g2.currentWorld();
+        over.gameOver = true;
+        over.gameComplete = false;
+        g2.tick();
+        check("没按回车时不会自己重开", g2.currentWorld() == over, "还没按键就换了 World");
+
+        g2.setKey(KeyEvent.VK_ENTER, true);
+        g2.tick();
+        World r = g2.currentWorld();
+        check("按回车后重开", r != over, "按了回车还是同一个 World");
+        check("重开后回到可玩状态", !r.gameOver && r.lives == 2, "gameOver=" + r.gameOver);
+
+        g2.tick();
+        check("按住回车不会连着重开", g2.currentWorld() == r, "按住回车又重建了 World");
+    }
+
+    /** 指定行带里有没有纯白像素：遮罩把底下压暗后，纯白只可能来自后画的文字。 */
+    private static boolean hasPureWhite(BufferedImage img, int y0, int y1) {
+        for (int y = y0; y < y1; y++) {
+            for (int x = 0; x < img.getWidth(); x++) {
+                if (img.getRGB(x, y) == 0xffffffff) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 }

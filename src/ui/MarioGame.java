@@ -58,8 +58,14 @@ public final class MarioGame extends JPanel {
     /** 键盘采样结果，由 UI 线程写、逻辑线程读。 */
     private volatile boolean left, right, up, down, run, jump;
 
+    /** 「确认」键（回车），只用于 Game Over 后重开，不参与物理。 */
+    private volatile boolean confirm;
+
     /** 上一次定时器回调的时间戳（纳秒）。 */
     private long lastTickNanos = System.nanoTime();
+
+    /** 上一帧是否按着「确认键」（Game Over 后重开用，取按下沿避免连发）。 */
+    private boolean prevConfirm;
 
     /** 若逻辑曾抛出未核准异常，记下消息，用于在画面上显示。 */
     private volatile String blockedReason;
@@ -173,7 +179,11 @@ public final class MarioGame extends JPanel {
         });
     }
 
-    private void setKey(int code, boolean pressed) {
+    /**
+     * 按键状态注入。包内可见是为了让 {@link UiSelfTest} 能模拟「按键 → tick → 重开」
+     * 的完整链路；只放宽可见性，不改行为。
+     */
+    void setKey(int code, boolean pressed) {
         switch (code) {
             case KeyEvent.VK_LEFT -> left = pressed;
             case KeyEvent.VK_RIGHT -> right = pressed;
@@ -187,6 +197,8 @@ public final class MarioGame extends JPanel {
             case KeyEvent.VK_SHIFT -> run = pressed;
             // Z 或空格为跳跃
             case KeyEvent.VK_Z, KeyEvent.VK_SPACE -> jump = pressed;
+            // Game Over 后按回车重开（对应原版 GameOverMode 等 Start 键，asm:2978）
+            case KeyEvent.VK_ENTER -> confirm = pressed;
             default -> { }
         }
     }
@@ -203,10 +215,53 @@ public final class MarioGame extends JPanel {
         music.stop();
     }
 
-    private void tick() {
+    /** 当前局面（包内可见，供 UiSelfTest 验证重开是否真的换了实例）。 */
+    World currentWorld() {
+        return world;
+    }
+
+    /**
+     * Game Over 后从头重开一局。
+     *
+     * <p>对应 asm:2985 {@code TerminateGame} → 回标题画面那一步（本移植没有标题画面，
+     * 直接重进 World 1-1）。重建 World 而不是就地复位，是因为 World 里还有敌人队列、
+     * 瓦片改动、事件历史等一堆状态，逐字段复位容易漏；换新对象最省事也最难写错。
+     *
+     * <p>三处必须一起重置，否则会串台：
+     * <ul>
+     *   <li>{@code eventCursor} 归零——新 World 的事件表是空的，游标留着会指向越界下标；</li>
+     *   <li>{@code victoryMessageNo} 清掉——上一局的通关文案不该带到新一局；</li>
+     *   <li>换曲并重启音乐线程——旧曲目的位置不能沿用到新关。</li>
+     * </ul>
+     */
+    void restartGame() {
+        world = new World(LevelLoader.load(1, 1));
+        eventCursor = 0;
+        victoryMessageNo = -1;
+        clock.reset();
+        music.stop();
+        music = audio.MusicPlayer.forSong(areaSongOf(world.level));
+        music.start();
+        repaint();
+    }
+
+    /** 一帧推进。包内可见供 {@link UiSelfTest} 驱动「按键 → tick → 重开」链路。 */
+    void tick() {
         long now = System.nanoTime();
         long elapsed = now - lastTickNanos;
         lastTickNanos = now;
+
+        // Game Over 之后 World 自己停住（见 World#step），这里只等一次回车再重开。
+        // gameComplete（打通 8 世界）不算——那条路径停在通关画面上，不重开。
+        if (world.gameOver && !world.gameComplete) {
+            if (confirm && !prevConfirm) {
+                restartGame();
+            }
+            prevConfirm = confirm;
+            repaint();
+            return;
+        }
+        prevConfirm = confirm;
 
         int steps = clock.advance(elapsed);
         Input in = new Input(left, right, up, down, run, jump);
