@@ -48,6 +48,9 @@ public final class UiSelfTest {
         metatileGraphics();
         floateyNumsDrawn();
         statusBarIsBlack();
+        chrLoadDecoding();
+        chrBytesParsing();
+        realChrChangesScreen();
 
         System.out.println();
         System.out.println("  合计：通过 " + passed + " / 失败 " + failed);
@@ -60,6 +63,411 @@ public final class UiSelfTest {
      * <p>它用默认字体画数字，位置按世界坐标减摄像机得到；这条断言同时覆盖
      * 「数字有字模」与「画在敌人位置附近」两件事。
      */
+    /**
+     * ChrSheet.load 的 2bpp 解码正确性。
+     *
+     * <p>为什么必须单测：CHR 到位后整屏画面都由这段解码决定，位平面顺序或位序
+     * 弄反都不会报错，只会让砖块变成别的东西——肉眼极难归因。
+     *
+     * <p>NES 图块格式：16 字节 = 8 行 x 2 位平面，且每字节<b>最高位</b>对应最左像素。
+     * 颜色号 = bit1<<1 | bit0。
+     */
+    private static void chrLoadDecoding() {
+        System.out.println("[UI] CHR 2bpp 解码");
+
+        byte[] blank = new byte[16];
+        ChrSheet a = ChrSheet.load(blank);
+        check("load 后标记为已加载", a.isLoaded(), "isLoaded 应为 true");
+        check("图块数 = 字节数/16", a.tileCount() == 1, "count=" + a.tileCount());
+        int[] px = a.tileIndices(0);
+        boolean allZero = px.length == 64;
+        for (int v : px) {
+            if (v != 0) {
+                allZero = false;
+            }
+        }
+        check("全零图块解出 64 个槽 0", allZero, "len=" + px.length);
+
+        byte[] plane0 = new byte[16];
+        java.util.Arrays.fill(plane0, 0, 8, (byte) 0xFF);
+        int[] c1 = ChrSheet.load(plane0).tileIndices(0);
+        boolean ok1 = true;
+        for (int v : c1) {
+            if (v != 1) {
+                ok1 = false;
+            }
+        }
+        check("仅位平面0置位 -> 颜色1", ok1, "got[0]=" + c1[0]);
+
+        byte[] plane1 = new byte[16];
+        java.util.Arrays.fill(plane1, 8, 16, (byte) 0xFF);
+        int[] c2 = ChrSheet.load(plane1).tileIndices(0);
+        boolean ok2 = true;
+        for (int v : c2) {
+            if (v != 2) {
+                ok2 = false;
+            }
+        }
+        check("仅位平面1置位 -> 颜色2", ok2, "got[0]=" + c2[0]);
+
+        byte[] both = new byte[16];
+        java.util.Arrays.fill(both, (byte) 0xFF);
+        int[] c3 = ChrSheet.load(both).tileIndices(0);
+        boolean ok3 = true;
+        for (int v : c3) {
+            if (v != 3) {
+                ok3 = false;
+            }
+        }
+        check("两平面均置位 -> 颜色3", ok3, "got[0]=" + c3[0]);
+
+        byte[] leftmost = new byte[16];
+        leftmost[0] = (byte) 0x80;
+        int[] lx = ChrSheet.load(leftmost).tileIndices(0);
+        check("最高位对应最左像素", lx[0] == 1 && lx[1] == 0, "lx0=" + lx[0] + " lx1=" + lx[1]);
+
+        byte[] rightmost = new byte[16];
+        rightmost[0] = (byte) 0x01;
+        int[] rx = ChrSheet.load(rightmost).tileIndices(0);
+        check("最低位对应最右像素", rx[7] == 1 && rx[6] == 0, "rx7=" + rx[7] + " rx6=" + rx[6]);
+
+        byte[] row3 = new byte[16];
+        row3[3] = (byte) 0xFF;
+        int[] r3 = ChrSheet.load(row3).tileIndices(0);
+        boolean okRow = true;
+        for (int y = 0; y < 8; y++) {
+            for (int x = 0; x < 8; x++) {
+                if (r3[y * 8 + x] != (y == 3 ? 1 : 0)) {
+                    okRow = false;
+                }
+            }
+        }
+        check("行优先且行偏移正确", okRow, "应只有第3行为1");
+
+        byte[] two = new byte[32];
+        two[16] = (byte) 0xFF;
+        ChrSheet ts = ChrSheet.load(two);
+        check("tileCount 随字节数增长", ts.tileCount() == 2, "count=" + ts.tileCount());
+        check("tile0 不受 tile1 影响", ts.tileIndices(0)[0] == 0, "tile0[0]=" + ts.tileIndices(0)[0]);
+        check("tile1 首行解出颜色1", ts.tileIndices(1)[0] == 1, "tile1[0]=" + ts.tileIndices(1)[0]);
+
+        check("空数据抛异常", throwsAny(() -> ChrSheet.load(new byte[0])), "应拒绝空 CHR");
+        byte[] noChr = null;
+        check("null 抛异常", throwsAny(() -> ChrSheet.load(noChr)), "应拒绝 null");
+        check("长度非16倍数抛异常", throwsAny(() -> ChrSheet.load(new byte[20])), "20 字节应视为截断");
+
+        ChrSheet ph = ChrSheet.placeholder(256);
+        check("placeholder 仍为未加载", !ph.isLoaded(), "placeholder 不应谎称已加载");
+        int[] t0 = ph.tileIndices(0);
+        int[] t1 = ph.tileIndices(1);
+        boolean differs = false;
+        for (int i = 0; i < 64; i++) {
+            if (t0[i] != t1[i]) {
+                differs = true;
+            }
+        }
+        check("placeholder 图块仍有差异（手绘路径未失效）", differs, "点阵相同说明接入出错");
+    }
+
+    /**
+     * {@link ChrSheet#fromBytes} 的镜像解析：iNES 头、PRG 跳过、trainer、异常路径。
+     *
+     * <p>用纯函数而不是读文件，是为了让这段逻辑进 {@code --test}：真实 CHR 不在仓库里，
+     * 只有字节级用例才能保证改坏时立刻失败，而不是等用户拿自己的 dump 来踩。
+     */
+    private static void chrBytesParsing() {
+        System.out.println("[UI] CHR 镜像解析");
+
+        // 纯 CHR 转储（无头）：整段即图块
+        byte[] pure = new byte[8192];
+        pure[0] = (byte) 0x80;
+        ChrSheet p = ChrSheet.fromBytes(pure, "pure.chr");
+        check("纯CHR 图块数 512", p.tileCount() == 512, "count=" + p.tileCount());
+        check("纯CHR tile0 首像素=1", p.tileIndices(0)[0] == 1, "px=" + p.tileIndices(0)[0]);
+
+        // 合法 iNES：头(16) + PRG(2页) + CHR(1页)，PRG 必须被跳过
+        byte[] nes = mirror(2, 1, false, 0x80);
+        ChrSheet n = ChrSheet.fromBytes(nes, "smb.nes");
+        check("iNES 跳过 PRG 后图块数 512", n.tileCount() == 512, "count=" + n.tileCount());
+        check("iNES tile0 首像素=1（头+PRG 已跳过）", n.tileIndices(0)[0] == 1,
+                "px=" + n.tileIndices(0)[0]);
+
+        // 带 trainer：CHR 起始后移 512 字节，不跳会导致整屏图块错位且不报错
+        byte[] tr = mirror(2, 1, true, 0x80);
+        ChrSheet t = ChrSheet.fromBytes(tr, "trainer.nes");
+        check("trainer 存在时仍取到正确 tile0", t.tileIndices(0)[0] == 1,
+                "px=" + t.tileIndices(0)[0]);
+
+        // 图块号 0x00 与 0xFF 在两种镜像下都应解出同一图案，证明偏移对齐
+        byte[] nesFF = mirror(2, 1, false, 0xFF);
+        byte[] trFF = mirror(2, 1, true, 0xFF);
+        int[] a1 = ChrSheet.fromBytes(nesFF, "a").tileIndices(0);
+        int[] a2 = ChrSheet.fromBytes(trFF, "b").tileIndices(0);
+        boolean same = true;
+        for (int i = 0; i < 64; i++) {
+            if (a1[i] != a2[i]) {
+                same = false;
+            }
+        }
+        check("有/无 trainer 解出的 tile0 完全一致", same, "偏移未对齐");
+
+        // 异常路径：静默回退会让用户以为用上了真图块，必须抛
+        check("null 抛异常", throwsAny(() -> ChrSheet.fromBytes(null, "x")), "应拒绝 null");
+        check("空数组抛异常", throwsAny(() -> ChrSheet.fromBytes(new byte[0], "x")), "应拒绝空");
+        check("CHR 声明 0 页抛异常",
+                throwsAny(() -> ChrSheet.fromBytes(mirror(2, 0, false, 0), "x")), "0 页取不到图块");
+        byte[] cut = new byte[16 + 4096];
+        cut[0] = 'N';
+        cut[1] = 'E';
+        cut[2] = 'S';
+        cut[3] = 0x1A;
+        cut[4] = 2;
+        cut[5] = 1;
+        check("镜像过短（无 CHR 段）抛异常", throwsAny(() -> ChrSheet.fromBytes(cut, "cut")),
+                "截断镜像应报错而非错位");
+        byte[] badMagic = new byte[20];
+        badMagic[0] = 'N';
+        badMagic[1] = 'E';
+        badMagic[2] = 'Z';
+        badMagic[3] = 0x1A;
+        check("非法 magic 按纯 CHR 处理，长度非16倍数抛异常",
+                throwsAny(() -> ChrSheet.fromBytes(badMagic, "bad")),
+                "非 NES magic 不得按镜像解析");
+    }
+
+    /** 造一个 iNES 镜像：头 + PRG(prgPages*16K) + 可选 trainer + CHR，CHR 首字节为 first。 */
+    private static byte[] mirror(int prgPages, int chrPages, boolean trainer, int first) {
+        int prgLen = prgPages * 16 * 1024;
+        int trainerLen = trainer ? 512 : 0;
+        int chrLen = Math.max(0, chrPages) * 8 * 1024;
+        byte[] raw = new byte[16 + prgLen + trainerLen + chrLen];
+        raw[0] = 'N';
+        raw[1] = 'E';
+        raw[2] = 'S';
+        raw[3] = 0x1A;
+        raw[4] = (byte) prgPages;
+        raw[5] = (byte) chrPages;
+        if (trainer) {
+            raw[6] = 0x04;                       // flags6 bit2 = 512B trainer
+        }
+        if (chrLen > 0) {
+            raw[16 + prgLen + trainerLen] = (byte) first;
+        }
+        return raw;
+    }
+
+    /** 执行动作，返回是否抛出运行时异常。 */
+    private static boolean throwsAny(Runnable r) {
+        try {
+            r.run();
+            return false;
+        } catch (RuntimeException ex) {
+            return true;
+        }
+    }
+
+    /**
+     * 换上真实 CHR 后画面必须<b>真的</b>改变，且只改游戏区。
+     *
+     * <p>为什么这条必须存在：前面两个测试只验证 ChrSheet 自己的解码，若 Renderer
+     * 根本没走 CHR 路径（例如某处仍直接调 TileArt），解码测试照样全绿，而用户拿自己的
+     * dump 启动后画面毫无变化——正是用户反馈的"图形太糊"无法解决的根因。
+     *
+     * <p>合成 CHR 用代码现场构造（对角线 + 每块末行变色），不含任何版权像素，
+     * 因此可以入库；同时它让"位序正确"这件事在画面上也可被肉眼核对。
+     *
+     * <p>顺带锁死两件事：
+     * <ul>
+     *   <li>渲染不得改动逻辑状态（用同一 World 渲染两次比对轨迹）；</li>
+     *   <li>CHR 块数必须容得下 metatile 引用的全部 tile 号，否则运行期越界抛异常。</li>
+     * </ul>
+     */
+    private static void realChrChangesScreen() {
+        System.out.println("[Renderer] 真 CHR 端到端");
+
+        // 合成 CHR：512 块（= 8KB 一页），tile0 首行整亮，其余块画主对角线
+        byte[] synth = syntheticChr(512);
+        ChrSheet chr = ChrSheet.fromBytes(synth, "synth");
+        check("合成 CHR 被识别为已加载", chr.isLoaded(), "isLoaded=false");
+        check("合成 CHR 图块数", chr.tileCount() == 512, "count=" + chr.tileCount());
+
+        World w = new World(model.LevelLoader.load(1, 1));
+        Input run = new Input(false, true, false, false, false, false);
+        for (int i = 0; i < 60; i++) {
+            w.step(run);
+        }
+        // 记录状态，验证渲染不改动逻辑
+        int xBefore = w.player.x;
+        int yBefore = w.player.y;
+        int camBefore = w.camera.leftBound();
+
+        BufferedImage hand = new Renderer(ChrSheet.placeholder(256)).render(w);
+        BufferedImage real = new Renderer(chr).render(w);
+        check("渲染未改动玩家位置", w.player.x == xBefore && w.player.y == yBefore,
+                "x " + xBefore + "->" + w.player.x);
+        check("渲染未改动摄像机", w.camera.leftBound() == camBefore,
+                camBefore + "->" + w.camera.leftBound());
+
+        int diff = countDiff(hand, real, Renderer.STATUS_BAR_H);   // 只数游戏区
+        check("换上真 CHR 后游戏区画面确实改变", diff > 0,
+                "差异像素=" + diff + "，说明渲染没走 CHR 路径");
+        // 状态栏带：HUD 在 drawTiles 之后画、且背景先铺黑底，因此图块表换成
+        // 什么都不画时状态栏外观不变（这里 placeholder 与合成 CHR 都只影响瓦片）。
+        int hudDiff = countBandDiff(hand, real, 0, Renderer.STATUS_BAR_H);   // 只数状态栏带
+        check("状态栏不受瓦片影响（HUD 走内置字模）", hudDiff == 0,
+                "状态栏差异=" + hudDiff);
+        check("状态栏仍有 HUD 字迹", hasInkInBand(real, 0, Renderer.STATUS_BAR_H),
+                "换图块表后 HUD 消失说明绘制顺序被改坏");
+
+        // 「换 CHR 画面变了」不能靠像素差异比例判定：1-1 开头大半是天空（两种图块表
+        // 下同色），且合成图块多数像素与手绘重合，比例随画面内容浮动、不是性质。
+        // 换成立即失效的确定性质：满铺瓦片 + <b>每像素同色</b>的图块时，游戏区必须
+        // 只剩一种颜色；而手绘表因为有砖缝/高光，必然多于一种。
+        World solid = new World(filledLevel());
+        ChrSheet opaque = ChrSheet.fromBytes(opaqueChr(512), "opaque");
+        BufferedImage handAll = new Renderer(ChrSheet.placeholder(256)).render(solid);
+        BufferedImage realAll = new Renderer(opaque).render(solid);
+
+        int colorsReal = distinctColors(realAll, Renderer.STATUS_BAR_H);
+        int colorsHand = distinctColors(handAll, Renderer.STATUS_BAR_H);
+        check("不透明图块下游戏区只剩一种颜色", colorsReal == 1, "颜色数=" + colorsReal);
+        check("手绘表同位置有多种颜色（砖缝等细节）", colorsHand > 1, "颜色数=" + colorsHand);
+        check("两者颜色集合不同 → 瓦片确实由 CHR 供图", colorsReal != colorsHand,
+                "real=" + colorsReal + " hand=" + colorsHand);
+        // 覆盖必须完整：游戏区不得残留天空色
+        int sky = NesPalette.argb(0x22);
+        check("不透明图块覆盖全部瓦片位（无天空残留）",
+                !containsColor(realAll, Renderer.STATUS_BAR_H, sky), "游戏区仍有天空色");
+
+        // metatile 引用的 tile 号必须落在 CHR 范围内，否则 drawMetatile 运行期越界抛异常。
+        // 用同一份枚举结果同时卡两个下限，避免「测试自己数一遍、代码另数一遍」的偏差。
+        int[] range = metatileTileRange();
+        int maxTile = range[1];
+        check("tile 号最大值 < 256（placeholder 容得下）", maxTile < 256, "max=" + maxTile);
+        check("tile 号最大值 < 真 CHR 块数", maxTile < chr.tileCount(),
+                "max=" + maxTile + " tiles=" + chr.tileCount());
+        check("tile 号最小值 >= 0（否则索引无意义）", range[0] >= 0, "min=" + range[0]);
+
+        // CHR 给少了必须抛异常，而不是静默画 0 —— 后者会让用户只看到「莫名缺块」
+        ChrSheet tiny = ChrSheet.fromBytes(syntheticChr(128), "tiny");
+        final int over = maxTile;
+        check("CHR 不足时越界 tile 抛异常而非静默画 0",
+                throwsAny(() -> tiny.tileIndices(over)),
+                "over=" + over + " tiles=" + tiny.tileCount());
+        // 而足够时不得抛（否则上面那条 pass 是假 pass）
+        check("CHR 足够时同一 tile 可正常读取",
+                !throwsAny(() -> chr.tileIndices(over)), "tile " + over + " 读不到");
+    }
+
+    /** 造一块合成 CHR：tile0 首行整亮，其余每块画主对角线，末行叠 bit1 使左下变颜色 3。 */
+    private static byte[] syntheticChr(int tiles) {
+        byte[] c = new byte[tiles * ChrSheet.TILE_BYTES];
+        for (int t = 0; t < tiles; t++) {
+            int b = t * ChrSheet.TILE_BYTES;
+            for (int y = 0; y < ChrSheet.TILE_SIZE; y++) {
+                int bit = 0x80 >> y;            // 最高位 = 最左像素
+                c[b + y] |= (byte) bit;         // 位平面 0
+                if (y == ChrSheet.TILE_SIZE - 1) {
+                    c[b + ChrSheet.TILE_SIZE + y] |= (byte) bit;  // 位平面 1 -> 颜色 3
+                }
+            }
+        }
+        c[0] = (byte) 0xFF;
+        return c;
+    }
+
+    /** 游戏区（fromY 起）出现的不同 ARGB 数量。 */
+    private static int distinctColors(BufferedImage img, int fromY) {
+        java.util.Set<Integer> seen = new java.util.HashSet<>();
+        for (int y = fromY; y < img.getHeight(); y++) {
+            for (int x = 0; x < img.getWidth(); x++) {
+                seen.add(img.getRGB(x, y));
+            }
+        }
+        return seen.size();
+    }
+
+    /** 游戏区（fromY 起）是否出现过该颜色。 */
+    private static boolean containsColor(BufferedImage img, int fromY, int argb) {
+        for (int y = fromY; y < img.getHeight(); y++) {
+            for (int x = 0; x < img.getWidth(); x++) {
+                if (img.getRGB(x, y) == argb) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /** 全不透明 CHR：每块 64 个像素都置两个位平面 → 颜色 3，画面应整片同色。 */
+    private static byte[] opaqueChr(int tiles) {
+        byte[] c = new byte[tiles * ChrSheet.TILE_BYTES];
+        for (int i = 0; i < c.length; i++) {
+            c[i] = (byte) 0xFF;
+        }
+        return c;
+    }
+
+    /** 该纵向带内有没有 HUD 白字笔迹。 */
+    private static boolean hasInkInBand(BufferedImage img, int fromY, int toY) {
+        for (int y = fromY; y < toY; y++) {
+            for (int x = 0; x < img.getWidth(); x++) {
+                if (img.getRGB(x, y) == HUD_INK) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /** 统计 y 在 [fromY, toY) 带内的差异像素。 */
+    private static int countBandDiff(BufferedImage a, BufferedImage b, int fromY, int toY) {
+        int n = 0;
+        for (int y = fromY; y < toY; y++) {
+            for (int x = 0; x < a.getWidth(); x++) {
+                if (a.getRGB(x, y) != b.getRGB(x, y)) {
+                    n++;
+                }
+            }
+        }
+        return n;
+    }
+
+    /** 统计从 fromY 到底部的差异像素。 */
+    private static int countDiff(BufferedImage a, BufferedImage b, int fromY) {
+        int n = 0;
+        for (int y = fromY; y < a.getHeight(); y++) {
+            for (int x = 0; x < a.getWidth(); x++) {
+                if (a.getRGB(x, y) != b.getRGB(x, y)) {
+                    n++;
+                }
+            }
+        }
+        return n;
+    }
+
+    /** metatile 表里出现的 tile 号范围，返回 {min, max}；无定义时返回 {-1, -1}。 */
+    private static int[] metatileTileRange() {
+        int min = Integer.MAX_VALUE;
+        int max = -1;
+        for (int mt = 0; mt < 256; mt++) {
+            int[] t;
+            try {
+                t = MetatileGraphics.tiles(mt);
+            } catch (RuntimeException ex) {
+                continue;                       // 该组无定义
+            }
+            for (int v : t) {
+                if (v < min) { min = v; }
+                if (v > max) { max = v; }
+            }
+        }
+        if (min == Integer.MAX_VALUE) {
+            min = -1;
+        }
+        return new int[] {min, max};
+    }
+
     private static void floateyNumsDrawn() {
         System.out.println("[Renderer] 浮空数字");
         Renderer r = new Renderer(ChrSheet.placeholder(256));
@@ -99,6 +507,21 @@ public final class UiSelfTest {
     private static void check(String label, boolean cond, String detail) {
         if (cond) ok(label); else bad(label, detail);
     }
+
+    /** 整张铺满同一个实心 metatile 的关卡，用于判定瓦片渲染是否真的走了 CHR。 */
+    private static Level filledLevel() {
+        TileMap map = new TileMap(32, 15);
+        for (int ty = 0; ty < 15; ty++) {
+            for (int tx = 0; tx < 32; tx++) {
+                map.setTile(tx, ty, GROUND_MT, TileMap.Collision.SOLID);
+            }
+        }
+        return new Level(1, 1, Level.Background.OVERWORLD, Camera.ScrollLock.NONE,
+                Level.Exit.FLAGPOLE, false, 0, java.util.List.<byte[]>of(), map);
+    }
+
+    /** 一个非 0 的地面 metatile 号（$00 是空洞，会被 drawTiles 跳过）。 */
+    private static final int GROUND_MT = 0b00_000010;
 
     private static Level level(Level.Background bg) {
         return new Level(1, 1, bg, Camera.ScrollLock.NONE,

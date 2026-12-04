@@ -1,14 +1,19 @@
 #!/usr/bin/env bash
 # 超级马里奥兄弟 · 帧级复刻
 #
-#   ./run.sh            编译并启动游戏（真实 1-1 关卡，图块仍是占位方块）
-#   ./run.sh --test     跑全部无头自测（model + probe + ui + audio），退出码即结论
-#   ./run.sh --probe    跑差分比对器自测（probe 层）
-#   ./run.sh --music    试听地面关 BGM（音乐尚未接进游戏，单独入口）
-#   ./run.sh --clean    清理 out/
+#   ./run.sh               编译并启动游戏（1-1 关卡数据与物理真实，图块为手绘占位）
+#   ./run.sh --test        跑全部无头自测（model + probe + ui + audio），退出码即结论
+#   ./run.sh --probe       跑差分比对器自测（probe 层）
+#   ./run.sh --music       单独试听地面关 BGM
+#   ./run.sh --clean       清理 out/
+#   ./run.sh --help        本说明
 #
-# 说明：物理常量与关卡数据已按 smbdis.asm 核准，逻辑真实推进。
-# 图块（CHR）与 HUD 字模仍待 ROM 资产，见 docs/01-requirements.md §7。
+# 用自有 CHR dump 替换手绘图块（仓库不分发任何版权像素，需自行从卡带导出）：
+#   ./run.sh -Dsmb.chr=/path/to/self-dumped.nes
+#   ./run.sh -Dsmb.chr=/path/to/self-dumped.chr
+# 读不到会打印原因并退回手绘，不会静默冒充原版画面。
+#
+# 以 -D/-X 开头的参数原样透传给 JVM，其余参数按子命令解析。
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -43,7 +48,21 @@ run_audio_tests() {
   java -cp "$OUT" audio.AudioSelfTest
 }
 
-case "${1:-}" in
+JVM_ARGS=()
+REST=()
+for a in "$@"; do
+  case "$a" in
+    -D* | -X*) JVM_ARGS+=("$a") ;;
+    *) REST+=("$a") ;;
+  esac
+done
+set -- "${REST[@]:-}"
+[ $# -gt 0 ] || set -- ""
+
+case "$1" in
+  --help | -h)
+    sed -n '2,16p' "$0"
+    ;;
   --clean)
     rm -rf "$OUT"
     echo "已清理 $OUT"
@@ -66,14 +85,14 @@ case "${1:-}" in
     ;;
   --music)
     build
-    exec java -cp "$OUT" audio.MusicDemo
+    exec java ${JVM_ARGS[@]+"${JVM_ARGS[@]}"} -cp "$OUT" audio.MusicDemo
     ;;
   "")
     build
-    exec java -cp "$OUT" ui.MarioGame
+    exec java ${JVM_ARGS[@]+"${JVM_ARGS[@]}"} -cp "$OUT" ui.MarioGame
     ;;
   *)
-    echo "未知参数：$1（可用：--test / --probe / --music / --clean）" >&2
+    echo "未知参数：$1（可用：--test / --probe / --music / --clean / --help）" >&2
     exit 2
     ;;
 esac

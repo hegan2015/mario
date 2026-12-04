@@ -28,8 +28,8 @@ import model.World;
  * <p>画面构成（不隐瞒）：图块与角色是 {@link TileArt} / {@link SpriteArt} 手绘的点阵，
  * 颜色取自 {@link NesPalette} 的真实调色板，<b>不是</b> ROM 的 CHR 图块——CHR 属于版权数据，
  * 本仓库不打包也不下载。HUD 用的是 {@link BitmapFont} 内置点阵（有真实字形，非色带）。
- * 若日后拿到合法的自有 CHR dump，把 {@code new Renderer(ChrSheet.placeholder(256))}
- * 换成 {@code ChrSheet.load(...)} 即可，渲染管线零改动。
+ * 真实像素只需用户提供自己 dump 的 CHR，无需改代码：
+ * {@code ./run.sh -Dsmb.chr=/path/to/self-dumped.chr}（见 docs/01-requirements.md §0 决策 D3，仓库不分发）。
  */
 public final class MarioGame extends JPanel {
 
@@ -40,9 +40,9 @@ public final class MarioGame extends JPanel {
     private World world;
 
     /**
-     * 背景音乐。地面关 33 段循环（asm:15984-15993）。
+     * 背景音乐。地面关 33 段循环（{@code asm:15984-15993}）。
      *
-     * <p>播放器在独立 daemon 线程出音；没有声卡时自己打印一行并停下，不影响游戏。
+     * <p>播放器在独立 daemon 线程里出音；没有声卡时会自动打印一行并停下，不影响游戏。
      */
     private final audio.MusicPlayer music = audio.MusicPlayer.groundLoop();
 
@@ -99,11 +99,43 @@ public final class MarioGame extends JPanel {
     }
 
     public MarioGame() {
+        this(resolveChrSheet());
+    }
+
+    /**
+     * 用指定的图块表建游戏。
+     *
+     * @param chr 已加载的真实 CHR，或 {@link ChrSheet#placeholder} 的手绘占位表
+     */
+    public MarioGame(ChrSheet chr) {
         setPreferredSize(new Dimension(Renderer.SCREEN_W * scale, Renderer.SCREEN_H * scale));
         setFocusable(true);
-        this.renderer = new Renderer(ChrSheet.placeholder(256));
+        this.renderer = new Renderer(chr);
         this.world = new World(LevelLoader.load(1, 1));
         installKeyBindings();
+    }
+
+    /**
+     * 决定用真实 CHR 还是手绘占位表。
+     *
+     * <p>只读用户自己指定的路径（{@code -Dsmb.chr=<路径>}），仓库不含任何版权像素。
+     * 读不到或读失败就退回手绘并<b>打印原因</b>——不静默降级，否则用户会以为
+     * 已经用上了真图块。
+     */
+    private static ChrSheet resolveChrSheet() {
+        String path = System.getProperty("smb.chr");
+        if (path == null || path.trim().isEmpty()) {
+            System.out.println("[CHR] 未指定 -Dsmb.chr，使用手绘占位图块（非原版像素）");
+            return ChrSheet.placeholder(256);
+        }
+        try {
+            ChrSheet chr = ChrSheet.fromFile(java.nio.file.Paths.get(path.trim()));
+            System.out.println("[CHR] 已加载自有 dump：" + chr.tileCount() + " 个图块");
+            return chr;
+        } catch (Exception e) {
+            System.out.println("[CHR] 读取失败，退回手绘占位图块：" + e.getMessage());
+            return ChrSheet.placeholder(256);
+        }
     }
 
     private void installKeyBindings() {
@@ -120,8 +152,8 @@ public final class MarioGame extends JPanel {
         switch (code) {
             case KeyEvent.VK_LEFT -> left = pressed;
             case KeyEvent.VK_RIGHT -> right = pressed;
-            // 上方向键同时算跳跃。原版上键用于进水管，但玩家到这里会下意识按上，
-            // 之前按上不跳——顶不到蘑菇、撞水管就以为"走不了了"。两键并存。
+            // 上方向键同时算跳跃：原版跳跃是 A 键、上键只用于进水管，但玩家到这里
+            // 会下意识按上，之前按上不跳 → 撞到水管就以为「走不了了」。两键并存。
             case KeyEvent.VK_UP -> {
                 up = pressed;
                 jump = pressed;
@@ -141,7 +173,7 @@ public final class MarioGame extends JPanel {
         new Timer(16, e -> tick()).start();
     }
 
-    /** 停止背景音乐（窗口关闭时调用，否则 daemon 线程退出前仍占着声卡）。 */
+    /** 停止背景音乐（窗口关闭时调用，否则 daemon 线程会在退出前继续占着声卡）。 */
     public void stopMusic() {
         music.stop();
     }

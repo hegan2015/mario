@@ -1,5 +1,9 @@
 package ui;
 
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+
 import java.awt.image.BufferedImage;
 
 /**
@@ -8,9 +12,12 @@ import java.awt.image.BufferedImage;
  * <p>NES 的图形数据以 8×8 图块（tile）为单位存在 CHR ROM / CHR RAM 里。
  * 每个图块是 2bpp 平面格式：16 字节 = 两张 8 字节位平面。
  *
- * <p><b>P0 阶段无 CHR 数据</b>（需求 R7.2：图块需从 ROM 提取，无 ROM 不可得）。
- * 因此本类只实现「给定索引 → 返回占位图案」的结构骨架，
- * 真实的 2bpp 解码留到 P1，由 {@code tools/extract_chr.py} 产出数据后填充。
+ * <p>两条数据通路：
+ * <ul>
+ *   <li>{@link #load} —— 真实 CHR 字节（2bpp 平面格式），像素级准确；</li>
+ *   <li>{@link #placeholder} —— 无 CHR 时走 {@link TileArt} 手绘近似。</li>
+ * </ul>
+ * 选哪条由调用方在构造时定，本类运行时不再切换，避免两套真相。
  *
  * <p>为什么现在就要有 CHR 解码的骨架：渲染管线若等到有图块才搭，
  * 版面/HUD/滚动这些与图块无关的部分就无法提前对齐，会拖慢后续所有验证。
@@ -46,12 +53,21 @@ public final class ChrSheet {
     /** 是否已加载真实 CHR 数据。false 时绘制占位棋盘格，便于肉眼分辨「没有图块」。 */
     private final boolean loaded;
 
-    private ChrSheet(int tileCount, boolean loaded) {
+    /**
+     * 原始 CHR 字节，未加载真图块时为 null。
+     *
+     * <p>长度必须是 16 的整数倍（每 tile 16 字节），否则 {@link #load} 直接拒绝，
+     * 免得把截断的数据当成合法图块画出一堆看不懂的碎块。
+     */
+    private final byte[] chr;
+
+    private ChrSheet(int tileCount, boolean loaded, byte[] chr) {
         this.paletteIndices = new int[tileCount][];
         for (int q = 0; q < 4; q++) {
             this.quadIndices[q] = new int[tileCount][];
         }
         this.loaded = loaded;
+        this.chr = chr;
     }
 
     /**
@@ -76,7 +92,128 @@ public final class ChrSheet {
      * @param tileCount 图块数量，占位用 256（一个 pattern table）
      */
     public static ChrSheet placeholder(int tileCount) {
-        return new ChrSheet(tileCount, false);
+        return new ChrSheet(tileCount, false, null);
+    }
+
+    /**
+     * 用真实 CHR 字节建表。
+     *
+     * <p>NES 的图块是 <b>2bpp 平面格式</b>，不是逐像素索引：每个 8×8 图块占 16 字节，
+     * 前 8 字节是位平面 0（颜色的 bit0）、后 8 字节是位平面 1（颜色的 bit1）。
+     * 每字节 8 位对应一行，<b>最高位是最左像素</b>。所以某像素的颜色号是
+     * {@code ((plane1 >> (7-x)) & 1) * 2 | ((plane0 >> (7-x)) & 1)}。
+     *
+     * <p>返回值不含颜色，只含 0-3 的调色板槽位——取色交给 {@link #color}，
+     * 这样同一份 CHR 能配地面/地下/城堡三套子调色板（原版行为）。
+     *
+     * @param chr CHR 数据，长度须为 16 的整数倍；4096 字节 = 256 块（一个 pattern
+     *            table），8192 字节 = 512 块（背景表 + 精灵表，SMB1 即此规模）
+     * @throws IllegalArgumentException 长度为 0 或不是 16 的整数倍
+     */
+    public static ChrSheet load(byte[] chr) {
+        if (chr == null || chr.length == 0) {
+            throw new IllegalArgumentException("CHR 数据为空，应改用 placeholder()");
+        }
+        if (chr.length % TILE_BYTES != 0) {
+            throw new IllegalArgumentException("CHR 长度 " + chr.length
+                    + " 不是 " + TILE_BYTES + " 的整数倍，疑似截断");
+        }
+        return new ChrSheet(chr.length / TILE_BYTES, true, chr);
+    }
+
+    /**
+     * 从本地文件读入 CHR 并加载。
+     *
+     * <p>存在的理由：真实图块只能由<b>用户自己</b>从自己持有的卡带 dump 出来，
+     * 仓库不收录、不下载、不分发任何版权像素数据（见 docs/01-requirements.md §0 决策 D3 与 §7 R7.1）。本方法只是把
+     * 用户自备的文件接进渲染管线，不携带任何内容。
+     *
+     * <p>支持的形态：纯 CHR ROM 转储，或 {@code .nes} 镜像尾部的 8KB/16KB CHR
+     * （按 iNES 头的 CHR 页数截取）。PRG 部分被忽略，不做任何拷贝。
+     *
+     * @param path 用户本地文件路径
+     * @return 已加载的 ChrSheet
+     * @throws IOException 文件不存在或读失败
+     */
+    public static ChrSheet fromFile(Path path) throws IOException {
+        try {
+            return fromBytes(Files.readAllBytes(path), path.toString());
+        } catch (IllegalArgumentException e) {
+            throw new IOException(path + "：" + e.getMessage(), e);
+        }
+    }
+
+    /**
+     * 从内存字节加载，自动识别 iNES 镜像与纯 CHR 转储。
+     *
+     * <p>拆成纯函数（不碰文件）是为了能被无头自测逐字节覆盖：真实 dump 不在仓库里，
+     * 若解析逻辑只能靠读文件验证，就等于没有回归保护。
+     *
+     * <p>iNES 布局：16 字节头 + PRG（byte4 页 × 16KB）+ 可选 512 字节 trainer
+     * + CHR（byte5 页 × 8KB）。PRG 属代码，不拷贝不保留，只截 CHR 段。
+     * trainer 由 flags6 的 bit2 声明，存在时会把 CHR 整体后移 512 字节——
+     * 不处理它不会报错，只会让每个图块都偏移半屏像素，因此必须按声明跳。
+     *
+     * @param raw  原始字节（完整镜像或纯 CHR）
+     * @param name 出错信息里显示的名字
+     */
+    public static ChrSheet fromBytes(byte[] raw, String name) {
+        if (raw == null || raw.length == 0) {
+            throw new IllegalArgumentException("CHR 数据为空，应改用 placeholder()");
+        }
+        boolean isNes = raw.length >= 16 && raw[0] == 'N' && raw[1] == 'E'
+                && raw[2] == 'S' && raw[3] == 0x1A;
+        if (!isNes) {
+            return load(raw);
+        }
+        int chrPages = raw[5] & 0xff;
+        if (chrPages <= 0) {
+            throw new IllegalArgumentException(name + " 的 iNES 头声明 CHR 为 0 页，取不到图块");
+        }
+        int off = 16 + (raw[4] & 0xff) * 16 * 1024;   // 跳过 PRG
+        if ((raw[6] & 0x04) != 0) {
+            off += 512;                               // flags6 bit2：存在 512B trainer
+        }
+        if (off >= raw.length) {
+            throw new IllegalArgumentException(name + " 声明了 PRG 但镜像里没有 CHR 数据");
+        }
+        int chrLen = chrPages * 8 * 1024;
+        if (off + chrLen > raw.length) {
+            chrLen = raw.length - off;
+            chrLen -= chrLen % TILE_BYTES;            // 尾部截断不可用，向下取整
+        }
+        if (chrLen <= 0) {
+            throw new IllegalArgumentException(name + " 内取不到可用的 CHR 数据（镜像过短）");
+        }
+        byte[] chr = new byte[chrLen];
+        System.arraycopy(raw, off, chr, 0, chrLen);
+        return load(chr);
+    }
+
+    /**
+     * 解出一个图块的 64 个调色板槽位（行优先）。
+     *
+     * @param index 图块号，超出范围直接抛异常（越界说明 table 尺寸选错，不能静默画 0）
+     */
+    public int[] decodeTile(int index) {
+        if (chr == null) {
+            throw new IllegalStateException("未加载真实 CHR，当前是占位图块表");
+        }
+        int base = index * TILE_BYTES;
+        if (base < 0 || base + TILE_BYTES > chr.length) {
+            throw new IllegalArgumentException("图块号 " + index + " 越出 CHR 范围，"
+                    + "可用 0.." + (tileCount() - 1));
+        }
+        int[] px = new int[TILE_SIZE * TILE_SIZE];
+        for (int y = 0; y < TILE_SIZE; y++) {
+            int lo = chr[base + y] & 0xFF;        // 位平面 0 = 颜色 bit0
+            int hi = chr[base + TILE_SIZE + y] & 0xFF; // 位平面 1 = 颜色 bit1
+            for (int x = 0; x < TILE_SIZE; x++) {
+                int bit = 7 - x;                  // 最高位是最左像素
+                px[y * TILE_SIZE + x] = ((hi >> bit) & 1) * 2 | ((lo >> bit) & 1);
+            }
+        }
+        return px;
     }
 
     public boolean isLoaded() {
@@ -92,7 +229,7 @@ public final class ChrSheet {
      *
      * <p>无 ROM 时走 {@link TileArt} 的手绘图案：砖块画砖缝、地面画石块、水管画
      * 管身高光、金币画椭圆——原来的占位实现是棋盘格/纯色，导致各类图块在画面上
-     * 无法区分。真实 CHR 到位后改 {@link #load} 即可，本层不再参与。
+     * 无法区分。传入 {@link #load} 的 CHR 后本层自动让位。
      */
     public int[] tileIndices(int index) {
         return tileIndices(index, 0);
@@ -104,7 +241,7 @@ public final class ChrSheet {
         if (cached != null) {
             return cached;
         }
-        int[] px = TileArt.pattern(index, quad);
+        int[] px = (chr != null) ? decodeTile(index) : TileArt.pattern(index, quad);
         quadIndices[quad][index] = px;
         if (quad == 0) {
             paletteIndices[index] = px;          // 兼容「只取一块图案」的旧调用
