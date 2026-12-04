@@ -37,14 +37,30 @@ public final class Level {
     /** 时间限制（倒计时初值）。【待 ROM 核准】 */
     private final int timeLimit;
 
+    /**
+     * 玩家进入方式控制 = 原版 {@code PlayerEntranceCtrl}（$0710），取自关卡头第 0 字节 d5-d3
+     * （asm:4411-4417 {@code and #%00111000 / lsr ×3}）。它决定出生高度，见
+     * {@code PlayerStarting_Y_Pos}（asm:2823-2825）与 asm:2851-2860 的查表逻辑。
+     */
+    private final int playerEntrance;
+
     /** 原始对象表（未展开），关卡数据的一手形态。 */
     private final List<byte[]> rawObjectTable;
 
     private final TileMap tileMap;
 
+    /** 兼容旧调用：进入方式取 0。仅用于手工构造的测试关卡，真实关卡走下面带 playerEntrance 的重载。 */
     public Level(int world, int stage, Background background,
                  Camera.ScrollLock scrollLockType, Exit exit, boolean forceScroll,
                  int timeLimit, List<byte[]> rawObjectTable, TileMap tileMap) {
+        this(world, stage, background, scrollLockType, exit, forceScroll,
+                timeLimit, 0, rawObjectTable, tileMap);
+    }
+
+    public Level(int world, int stage, Background background,
+                 Camera.ScrollLock scrollLockType, Exit exit, boolean forceScroll,
+                 int timeLimit, int playerEntrance,
+                 List<byte[]> rawObjectTable, TileMap tileMap) {
         this.world = world;
         this.stage = stage;
         this.background = background;
@@ -52,6 +68,7 @@ public final class Level {
         this.exit = exit;
         this.forceScroll = forceScroll;
         this.timeLimit = timeLimit;
+        this.playerEntrance = playerEntrance;
         this.rawObjectTable = List.copyOf(rawObjectTable);
         this.tileMap = tileMap;
     }
@@ -69,6 +86,9 @@ public final class Level {
     public boolean forceScroll() { return forceScroll; }
 
     public int timeLimit() { return timeLimit; }
+
+    /** 玩家进入方式控制（原版 {@code PlayerEntranceCtrl}），决定出生高度。 */
+    public int playerEntrance() { return playerEntrance; }
 
     public List<byte[]> rawObjectTable() { return rawObjectTable; }
 
