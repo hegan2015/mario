@@ -140,6 +140,25 @@ public final class Player {
     /** 本帧加速度加数（16 位，已含滑行翻倍）。 */
     int frictionAdder;
 
+    // ---- 碰撞（原版 SideCollisionTimer） ----
+
+    /** 原版 {@code SideCollisionTimer}：侧面碰撞后短暂锁定。 */
+    public int sideCollisionTimer;
+
+    /** 右被挡（原版位 0）。 */
+    public static final int COLLIDE_RIGHT = 0x01;
+    /** 左被挡（原版位 1）。 */
+    public static final int COLLIDE_LEFT = 0x02;
+    /** 顶部被挡（撞头）。 */
+    public static final int COLLIDE_HEAD = 0x04;
+    /** 底部被挡（落地）。 */
+    public static final int COLLIDE_FEET = 0x08;
+
+    /** 原版 {@code Player_MovingDir} 取值：1 = 向右。 */
+    public static final int MOVING_RIGHT = 1;
+    /** 原版 {@code Player_MovingDir} 取值：2 = 向左。 */
+    public static final int MOVING_LEFT = 2;
+
     /**
      * 单帧推进。顺序见 04-detailed-design.md §2.4：
      * 先水平后垂直，各自独立解算。逻辑层不接受 dt（固定 1/60）。
@@ -545,14 +564,209 @@ public final class Player {
         // 故对玩家恒不执行，不实现。
     }
 
-    private void resolveCollisions(TileMap map) {
-        // 【待 ROM 核准】实现在 P1：先水平后垂直，单向平台用上一帧位置判定
-        throw new UnsupportedOperationException("P1 实现：碰撞解算");
+    /**
+     * 玩家 × 背景碰撞，照 smbdis.asm:11903 {@code PlayerBGCollision}。
+     *
+     * <p>三段顺序不可调换：头部 → 脚部 → 侧面。原版就是这个顺序，
+     * 且侧面判定要用到脚部判定后的位置。
+     *
+     * <p><b>坐标约定</b>：{@link TileMap} 第 0 行 = 世界 y
+     * {@link Tuning#STATUS_BAR_HEIGHT}（状态栏不计入地块），故换算时要减掉。
+     */
+    void resolveCollisions(TileMap map) {
+        // asm:11931-11936 ChkCollSize：先定块缓冲偏移。
+        // 指令语义（注释与指令矛盾，以指令为准）：蹲下或大 Mario → 组 2；
+        // 小 Mario → 组 0；小 Mario 且游泳 → 组 1。
+        int group;
+        if (crouching || form != Form.SMALL) {
+            group = 2;
+        } else {
+            group = swimming ? 1 : 0;
+        }
+        int adder = Tuning.BLOCK_BUFFER_ADDER[group];
+
+        // asm:11911-11925：先「假设悬空」，再由脚部碰撞改回地面。
+        // 这一步必须在探测之前——否则走出平台边缘后 playerState 停在 GROUND，
+        // 永远不再改回 FALL，玩家就会悬空滑行。
+        if (playerState == STATE_GROUND || playerState == STATE_CLIMB) {
+            playerState = STATE_FALL;
+        }
+
+        // asm:11927-11930：本帧碰撞位置位，供 ImposeFriction 判断「顶墙不加速」。
+        collisionBits = 0xff;
+
+        checkHead(map, adder);
+        checkFeet(map, adder);
+        checkSides(map, adder);
     }
 
+    /** 探测一个块缓冲点，返回该处瓦片；越界视为可穿透。 */
+    private TileMap.Collision probe(TileMap map, int index) {
+        int px = Fixed.px(x) + Tuning.BLOCK_BUFFER_X_ADDER[index];
+        int py = Fixed.px(y) + Tuning.BLOCK_BUFFER_Y_ADDER[index];
+        int tx = px >> 4;
+        int ty = (py - Tuning.STATUS_BAR_HEIGHT) >> 4;
+        return map.collisionAt(tx, ty);
+    }
+
+    /**
+     * 头部碰撞，照 asm:11947-11976。
+     *
+     * <p>只有「头顶有实心块」且「正在上升」才生效；一旦撞到就立刻把垂直速度
+     * 置正（{@link Tuning#HEAD_BUMP_SPEED}），即停止上升。
+     */
+    private void checkHead(TileMap map, int adder) {
+        int sizeIdx = form == Form.SMALL ? 0 : 1;
+        if (Fixed.px(y) < Tuning.PLAYER_BG_UPPER_EXTENT[sizeIdx]) {
+            return;      // asm:11947：太高（在状态栏内），不判头
+        }
+        if (probe(map, adder) == TileMap.Collision.PASSABLE) {
+            return;
+        }
+        if (vy >= 0) {
+            return;      // asm:11953-11954：没在上升，撞头无意义
+        }
+        vy = Tuning.HEAD_BUMP_SPEED;
+        vyFraction = 0;
+        collisionBits |= COLLIDE_HEAD;
+    }
+
+    /**
+     * 脚部碰撞，照 asm:11977-12012 {@code DoFootCheck}。
+     *
+     * <p>探测点是 <b>两个</b>：{@code adder+1}（左脚）与 {@code adder+2}（右脚）。
+     * 任一为实心即算踩到，但接着还要看 {@code Player_Y_Position} 的低 4 位：
+     * 小于 5 算正常落地（{@code LandPlyr}），否则算「贴住瓦片侧面」而走
+     * {@code ImpedePlayerMove} 把人推开——这条区分是原版特有的，
+     * 丢了会出现「贴着墙也能站住」或者「落在方块边缘反而被弹开」。
+     */
+    private void checkFeet(TileMap map, int adder) {
+        int py = Fixed.px(y);
+        if (py >= 0xcf) {
+            return;      // asm:11979：已经掉出屏幕下方，不判脚
+        }
+        TileMap.Collision leftFoot = probe(map, adder + 1);
+        TileMap.Collision rightFoot = probe(map, adder + 2);
+        boolean leftSolid = standsOn(leftFoot);
+        boolean rightSolid = standsOn(rightFoot);
+        if (!leftSolid && !rightSolid) {
+            return;
+        }
+        if (vy < 0) {
+            return;      // asm:11998：还在上升，不判脚
+        }
+        if ((py & 0x0f) < 5) {
+            land();      // asm:12008 LandPlyr
+            return;
+        }
+        // asm:12010-12012：不是落在方块顶面，而是贴住侧面 → 推开
+        impedePlayerMove();
+    }
+
+    /** 该瓦片能不能站：实心与单向平台都能，可破坏块在未击碎前也算实心。 */
+    private static boolean standsOn(TileMap.Collision c) {
+        return c == TileMap.Collision.SOLID || c == TileMap.Collision.ONEWAY
+                || c == TileMap.Collision.BREAKABLE;
+    }
+
+    /**
+     * 落地收尾，照 asm:12006-12010 {@code LandPlyr}。
+     *
+     * <p>{@code & #$f0} 把玩家对齐到瓦片边界，这一步不能省：
+     * 不吸附的话玩家会半嵌进地面，下一帧脚部探测落空，于是开始反复抖动。
+     */
+    private void land() {
+        // asm:12008-12010：{@code and #$f0} 把 y 吸附到瓦片边界。
+        // 正常落地时本来就是对齐的（身高 16/32 且地面按瓦片对齐），
+        // 这一步只在「半嵌进地面」时起作用；不吸附会下一帧脚部探测落空而反复抖动。
+        y = (Fixed.px(y) & 0xF0) << 4;
+        vy = 0;
+        vyFraction = 0;
+        yDummy = 0;
+        playerState = STATE_GROUND;
+        collisionBits |= COLLIDE_FEET;
+    }
+
+    /**
+     * 侧面碰撞，照 asm:12020-12062。
+     *
+     * <p>对左右两侧各探测两个高度，任一命中就 {@link #impedePlayerMove()}。
+     * 原版左右各探两次（上/下两个高度），只探一次会在台阶边缘漏判。
+     */
+    private void checkSides(TileMap map, int adder) {
+        int py = Fixed.px(y);
+        if (py < 0x20 || py >= 0xe4) {
+            return;      // asm:12034-12038：在状态栏或屏幕底部之外，不判侧面
+        }
+        for (int i = 3; i <= 6; i++) {
+            TileMap.Collision c = probe(map, adder + i);
+            if (c == TileMap.Collision.PASSABLE || c == TileMap.Collision.ONEWAY) {
+                continue;      // 单向平台不挡侧面，否则会撞在平台边缘过不去
+            }
+            impedePlayerMove();
+            return;
+        }
+    }
+
+    /**
+     * 挡住水平移动，照 smbdis.asm:12319 {@code ImpedePlayerMove}。
+     *
+     * <p>三步：速度清零、往反方向推 1 像素、记碰撞位。
+     * 「推 1 像素」不是修饰——不推的话玩家会嵌进墙里，下一帧仍判命中，
+     * 于是永远卡死；推出来才能下一帧自然脱离。
+     */
+    private void impedePlayerMove() {
+        // asm:12321-12332：按运动方向决定往哪边推。
+        int push;
+        if (movingDir == MOVING_RIGHT) {
+            if (vx < 0) {
+                return;      // 已经在往左走，这是背面，不挡
+            }
+            push = -1;
+        } else {
+            if (vx > 0) {
+                return;
+            }
+            push = 1;
+        }
+
+        sideCollisionTimer = Tuning.SIDE_COLLISION_TIMER;
+        vx = 0;
+        xMoveForce = 0;
+        x += push * Fixed.PIXEL;
+        xSpeedAbs = 0;
+        collisionBits |= (push < 0 ? COLLIDE_RIGHT : COLLIDE_LEFT);
+    }
+
+    /**
+     * 状态转移，照 smbdis.asm:11911-11925 与 asm:12008。
+     *
+     * <p>原版把「置为下落」放在碰撞<b>之前</b>（每次物理前先假设悬空，
+     * 由脚部碰撞再改回地面），这样才不会出现「站着不动就一直算地面」。
+     */
+    /**
+     * 把原版 {@code Player_State} 映射到本项目的 {@link Phys}。
+     *
+     * <p><b>这里不再改 {@code playerState}</b>：「假设悬空」那一步已经提前到
+     * {@link #resolveCollisions} 开头（照 asm:11911-11925），落地由
+     * {@link #land()} 置回 {@code STATE_GROUND}。若在这里再判一次「不是地面就算下落」，
+     * 会把跳跃上升态误降级成下落，跳起来就不受上升力控制了。
+     */
     private void updateState() {
-        // 【待 ROM 核准】状态转移表见 04-detailed-design.md §2.1
-        throw new UnsupportedOperationException("P1 实现：状态转移");
+        switch (playerState) {
+            case STATE_GROUND:
+                phys = Phys.GROUND;
+                break;
+            case STATE_JUMP:
+                phys = Phys.JUMP;
+                break;
+            case STATE_CLIMB:
+                phys = Phys.CLIMB;
+                break;
+            default:
+                phys = Phys.FALL;
+                break;
+        }
     }
 
     /**

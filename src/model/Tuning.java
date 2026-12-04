@@ -255,6 +255,45 @@ public final class Tuning {
      */
     public static final int[] BLOCK_BUFFER_ADDER = {0x00, 0x07, 0x0e};
 
+    /**
+     * 块缓冲探测点的水平偏移（像素），下标 = BLOCK_BUFFER_ADDER 值 + 探测序位。
+     * 出处 smbdis.asm:13031 {@code BlockBuffer_X_Adder}。
+     *
+     * <p>玩家用到三组下标：头部 {@code adder}、脚部 {@code adder+1}、
+     * 侧面 {@code adder+3..adder+6}（见 asm:11939、11980、12035-12060 的实际流程）。
+     */
+    public static final int[] BLOCK_BUFFER_X_ADDER = {
+        0x08, 0x03, 0x0c, 0x02, 0x02, 0x0d, 0x0d, 0x08,
+        0x03, 0x0c, 0x02, 0x02, 0x0d, 0x0d, 0x08, 0x03,
+        0x0c, 0x02, 0x02, 0x0d, 0x0d, 0x08, 0x00, 0x10,
+        0x04, 0x14, 0x04, 0x04
+    };
+
+    /**
+     * 块缓冲探测点的垂直偏移（像素），与 {@link #BLOCK_BUFFER_X_ADDER} 同下标。
+     * 出处 smbdis.asm:13036 {@code BlockBuffer_Y_Adder}。
+     */
+    public static final int[] BLOCK_BUFFER_Y_ADDER = {
+        0x04, 0x20, 0x20, 0x08, 0x18, 0x08, 0x18, 0x02,
+        0x20, 0x20, 0x08, 0x18, 0x08, 0x18, 0x12, 0x20,
+        0x20, 0x18, 0x18, 0x18, 0x18, 0x18, 0x14, 0x14,
+        0x06, 0x06, 0x08, 0x10
+    };
+
+    /**
+     * 状态栏高度（像素）。块缓冲行 0 对应世界 y=32，判定依据是
+     * asm:13082-13085 {@code and #%11110000 / sec / sbc #$20}。
+     *
+     * <p>故 {@code TileMap} 的第 0 行代表世界 y=32，共 13 行（13×16=208=240-32）。
+     */
+    public static final int STATUS_BAR_HEIGHT = 0x20;
+
+    /** 侧面碰撞后锁定的计时器值。出处 smbdis.asm:12336 {@code ldy #$10 / sty SideCollisionTimer}。 */
+    public static final int SIDE_COLLISION_TIMER = 0x10;
+
+    /** 撞头后的反弹速度。出处 smbdis.asm:11973-11974 {@code lda #$01 / sta Player_Y_Speed}。 */
+    public static final int HEAD_BUMP_SPEED = 1;
+
     // ==================== 放行开关 ====================
 
     /** 物理放行：未核准时抛异常，防止拿占位值跑出看似正常的假轨迹。 */

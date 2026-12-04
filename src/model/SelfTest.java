@@ -25,6 +25,7 @@ public final class SelfTest {
         frameClock();
         horizontalPhysics();
         verticalPhysics();
+        tileCollision();
 
         System.exit(Asserts.summary());
     }
@@ -620,6 +621,108 @@ public final class SelfTest {
         return p;
     }
 
+
+    /**
+     * 瓦片碰撞（smbdis.asm:11903 PlayerBGCollision）。
+     *
+     * <p>几何全部按探测表算死，用例里的坐标准是<b>手算</b>出来的：
+     * 小 Mario 用组 0，脚部探测在 {@code Y+0x20}、侧面在 {@code Y+0x08/0x18}、
+     * 头部在 {@code Y+0x04}；行号换算要减掉 {@link Tuning#STATUS_BAR_HEIGHT}。
+     */
+    private static void tileCollision() {
+        System.out.println("[Player] 瓦片碰撞（PlayerBGCollision/ImpedePlayerMove）");
+
+        // ---- 落地：脚部探测命中实心，且 Y 低 4 位 < 5 → LandPlyr ----
+        // y=100 → 脚探 y=132 → 行 (132-32)/16=6；左脚列 (100+3)/16=6，右脚列 (100+12)/16=7
+        TileMap floor = new TileMap(16, 13);
+        floor.setTile(6, 6, 1, TileMap.Collision.SOLID);
+        floor.setTile(7, 6, 1, TileMap.Collision.SOLID);
+        Player p1 = smallPlayer(100, 100);
+        p1.vy = 2;
+        p1.playerState = Player.STATE_FALL;
+        p1.resolveCollisions(floor);
+        Asserts.eq("落地：状态转为地面", p1.playerState, Player.STATE_GROUND);
+        Asserts.eq("落地：vy 清零", p1.vy, 0);
+        Asserts.eq("落地：vy 小数清零", p1.vyFraction, 0);
+        Asserts.eq("落地：Y 吸附到瓦片边界(=96px)", Fixed.px(p1.y), 96);
+        Asserts.that("落地：记录脚部碰撞位",
+                (p1.collisionBits & Player.COLLIDE_FEET) != 0, "位未置起");
+
+        // ---- 走出平台边缘必须转为下落 ----
+        // 此用例专门盯一个已修过的 bug：若「假设悬空」不放在探测之前，
+        // playerState 会永远停在 GROUND，玩家就悬空滑行。
+        TileMap ledge = new TileMap(16, 13);
+        ledge.setTile(6, 6, 1, TileMap.Collision.SOLID);
+        ledge.setTile(7, 6, 1, TileMap.Collision.SOLID);
+        Player p2 = smallPlayer(140, 100);      // 脚探列 (140+3)/16=8、(140+12)/16=9，脚下无块
+        p2.playerState = Player.STATE_GROUND;
+        p2.vy = 2;
+        p2.resolveCollisions(ledge);
+        Asserts.eq("走出平台边缘：不再算地面", p2.playerState, Player.STATE_FALL);
+        Asserts.that("走出平台边缘：未被吸附", Fixed.px(p2.y) == 100, "y=" + Fixed.px(p2.y));
+
+        // ---- 撞头：正在上升且头顶实心 ----
+        // y=105 → 头探 y=109 → 行 (109-32)/16=4，列 (100+8)/16=6
+        // 侧面探在行 5/6，脚探在行 6，故只放 (6,4) 一块，避免串扰
+        TileMap ceiling = new TileMap(16, 13);
+        ceiling.setTile(6, 4, 1, TileMap.Collision.SOLID);
+        Player p3 = smallPlayer(100, 105);
+        p3.vy = -2;
+        p3.playerState = Player.STATE_JUMP;
+        p3.resolveCollisions(ceiling);
+        Asserts.eq("撞头：vy 置为 HEAD_BUMP_SPEED", p3.vy, Tuning.HEAD_BUMP_SPEED);
+        Asserts.that("撞头：记录头部碰撞位",
+                (p3.collisionBits & Player.COLLIDE_HEAD) != 0, "位未置起");
+        Asserts.that("撞头：状态未被误降级", p3.playerState == Player.STATE_JUMP,
+                "state=" + p3.playerState);
+
+        // ---- 撞墙：侧面命中实心 → 清零速度并推回 1 像素 ----
+        // 侧面探列：(100+2)/16=6、(100+13)/16=7；行 4/5 分别对应 Y+8=108、Y+24=124
+        TileMap wall = new TileMap(16, 13);
+        wall.setTile(7, 4, 1, TileMap.Collision.SOLID);
+        wall.setTile(7, 5, 1, TileMap.Collision.SOLID);
+        Player p4 = smallPlayer(100, 100);
+        p4.movingDir = Player.MOVING_RIGHT;
+        p4.vx = 24;
+        p4.resolveCollisions(wall);
+        Asserts.eq("撞墙：水平速度清零", p4.vx, 0);
+        Asserts.eq("撞墙：向左推回 1 像素", Fixed.px(p4.x), 99);
+        Asserts.that("撞墙：记录右侧碰撞位",
+                (p4.collisionBits & Player.COLLIDE_RIGHT) != 0, "位未置起");
+
+        // ---- 单向平台：只有下落时挡，上升时穿过 ----
+        TileMap oneway = new TileMap(16, 13);
+        oneway.setTile(6, 6, 1, TileMap.Collision.ONEWAY);
+        oneway.setTile(7, 6, 1, TileMap.Collision.ONEWAY);
+        Player p5 = smallPlayer(100, 100);
+        p5.vy = -2;                              // 上升中
+        p5.resolveCollisions(oneway);
+        Asserts.that("单向平台：上升时穿过", p5.playerState != Player.STATE_GROUND,
+                "state=" + p5.playerState);
+        Player p6 = smallPlayer(100, 100);
+        p6.vy = 2;                               // 下落中
+        p6.resolveCollisions(oneway);
+        Asserts.eq("单向平台：下落时站住", p6.playerState, Player.STATE_GROUND);
+
+        // ---- 空地图：不该产生任何碰撞位 ----
+        Player p7 = smallPlayer(100, 100);
+        p7.vy = 2;
+        p7.playerState = Player.STATE_FALL;
+        p7.resolveCollisions(new TileMap(16, 13));
+        Asserts.eq("空地图：不会落地", p7.playerState, Player.STATE_FALL);
+        Asserts.eq("空地图：速度不变", p7.vy, 2);
+    }
+
+    /** 造一个小 Mario，像素坐标由参数给。 */
+    private static Player smallPlayer(int px, int py) {
+        Player p = new Player();
+        p.form = Player.Form.SMALL;
+        p.x = Fixed.of(px, 0);
+        p.y = Fixed.of(py, 0);
+        p.vx = 0;
+        p.vy = 0;
+        return p;
+    }
 
     /** 让累加器跑 {@code calls} 次，每次喂 {@code nanos}，返回逻辑总步数。 */
     private static int runFor(FrameClock c, int calls, long nanos) {
