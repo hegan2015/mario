@@ -47,6 +47,7 @@ public final class UiSelfTest {
         fontAbstraction();
         metatileGraphics();
         floateyNumsDrawn();
+        statusBarIsBlack();
 
         System.out.println();
         System.out.println("  合计：通过 " + passed + " / 失败 " + failed);
@@ -111,6 +112,57 @@ public final class UiSelfTest {
         BufferedImage img = r.render(new World(level(Level.Background.OVERWORLD)));
         check("宽度为 256", img.getWidth() == 256, "w=" + img.getWidth());
         check("高度为 240", img.getHeight() == 240, "h=" + img.getHeight());
+    }
+
+    /**
+     * 状态栏必须是黑底（HUD 不能压在天空蓝上）。
+     *
+     * <p>依据 asm:1643 把 nametable 0 属性表整片刷成调色板组 2，而组 2 的颜色 0
+     * 是 $0f 黑；属性表以 32x32 像素为一块，所以顶部 32px 全黑、32px 以下才是天空。
+     *
+     * <p>取样用最右侧空白列（x=255），避开 HUD 字形，验证的是纯背景。
+     */
+    private static void statusBarIsBlack() {
+        System.out.println("[Renderer] 状态栏黑底");
+        Renderer r = new Renderer(ChrSheet.placeholder(256));
+        BufferedImage img = r.render(new World(level(Level.Background.OVERWORLD)));
+
+        int black = NesPalette.argb(0x0f);
+        int sky = NesPalette.argb(0x22);
+
+        // 期望值必须是字面量 32，不能引用 Renderer.STATUS_BAR_H：
+        // 拿被测常量当期望值，常量改成 0 时循环一次都不跑，断言会空转通过。
+        final int barH = 32;
+
+        boolean topAllBlack = true;
+        for (int y = 0; y < barH; y++) {
+            if (img.getRGB(255, y) != black) {
+                topAllBlack = false;
+            }
+        }
+        check("顶部 32 行为黑底", topAllBlack,
+                "首个非黑出现在 y=" + firstNotColor(img, 255, black, barH));
+        check("黑底即 $0f", black == 0xFF000000, "argb=" + Integer.toHexString(black));
+
+        // 第 32 行起必须换成天空色，不能整屏都黑
+        check("32 行起恢复天空色", img.getRGB(255, barH) == sky,
+                "y=32 取色=" + Integer.toHexString(img.getRGB(255, barH)));
+        check("画面中部仍为天空色", img.getRGB(255, 200) == sky,
+                "y=200 取色=" + Integer.toHexString(img.getRGB(255, 200)));
+        // 再往下一行若仍黑，说明整屏刷黑盖住了游戏区
+        check("黑底不蔓延到 32 行以下", img.getRGB(255, barH + 1) != black,
+                "y=33 仍是黑底");
+        check("HUD 白字在黑底上可见", HUD_INK != black, "字色与底色相同");
+    }
+
+    /** 返回该列上第一个不是 want 颜色的 y（失败信息定位用），全对则返回 -1。 */
+    private static int firstNotColor(BufferedImage img, int x, int want, int toY) {
+        for (int y = 0; y < toY; y++) {
+            if (img.getRGB(x, y) != want) {
+                return y;
+            }
+        }
+        return -1;
     }
 
     private static void backgroundByType() {

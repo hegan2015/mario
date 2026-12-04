@@ -72,6 +72,9 @@ public final class Renderer {
         }
     }
 
+    /** 状态栏占用的高度（像素）。原版属性表以 32x32 为一块，故顶部 32px 整块换色。 */
+    static final int STATUS_BAR_H = 32;
+
     private void drawBackground(BufferedImage img, Level level) {
         // 背景色照 asm:1427 BackgroundColors：
         //   水面 $22 / 地面 $22 / 地下 $0f / 城堡 $0f
@@ -83,9 +86,18 @@ public final class Renderer {
             case CASTLE -> 0x0f;         // 城堡关纯黑 $0f
         };
         int sky = NesPalette.argb(nesIndex);
+
+        // 状态栏区域必须是黑底，不能沿用天空蓝。
+        // 证据：asm:1643 `dc.b $23, $c0, $7f, $aa` 把 nametable 0 的属性表整片刷成
+        // 调色板组 2；GroundPaletteData 的组 2（asm:2252）= $0f,$30,$21,$0f，
+        // 其颜色 0 = $0f 黑。属性表以 32x32 像素为一块，所以顶部 32px 整块是黑的。
+        // 之前整屏刷天空色，导致 HUD 白字直接叠在蓝天上，与原版不符。
+        int bar = NesPalette.argb(0x0f);
+
         for (int y = 0; y < SCREEN_H; y++) {
+            int c = y < STATUS_BAR_H ? bar : sky;
             for (int x = 0; x < SCREEN_W; x++) {
-                img.setRGB(x, y, sky);
+                img.setRGB(x, y, c);
             }
         }
     }
