@@ -4,6 +4,7 @@ import java.awt.image.BufferedImage;
 
 import model.Camera;
 import model.Fixed;
+import model.FloateyNum;
 import model.Level;
 import model.Player;
 import model.Tuning;
@@ -25,6 +26,9 @@ public final class Renderer {
     public static final int SCREEN_W = Tuning.SCREEN_W;
     public static final int SCREEN_H = Tuning.SCREEN_H;
 
+    /** 一个字形占的像素宽：原版 8×8 点阵，与状态栏一致。 */
+    private static final int GLYPH_W = 8;
+
     private final ChrSheet chr;
 
     public Renderer(ChrSheet chr) {
@@ -40,19 +44,45 @@ public final class Renderer {
         BufferedImage img = new BufferedImage(SCREEN_W, SCREEN_H, BufferedImage.TYPE_INT_ARGB);
         drawBackground(img, world.level);
         drawTiles(img, world);
-        drawPlayer(img, world.player);
+        drawPlayer(img, world);
+        drawFloateyNums(img, world);
         drawHud(img, world);
         return img;
     }
 
+    /**
+     * 踩敌浮空数字，照 asm:1340-1357 {@code FloateyNumbersRoutine} 的绘制部分。
+     *
+     * <p>原版用 {@code FloateyNumTileData} 里的固定 tile 对，这里先用默认字体画字符——
+     * 与状态栏同一条退路：字形来源换成 CHR 时，这行代码不用改。
+     */
+    private void drawFloateyNums(BufferedImage img, World world) {
+        Font font = Hud.defaultFont();
+        // leftBound() 已经是像素，不要再过 Fixed.px()——那是定点数转换，会再除 16。
+        int left = world.camera.leftBound();
+        for (FloateyNum f : world.floateyNums) {
+            if (!f.visible()) {
+                continue;
+            }
+            String s = f.text();
+            int px = f.x - left;
+            for (int i = 0; i < s.length(); i++) {
+                font.draw(img, s.charAt(i), px + i * GLYPH_W, f.y, 0xFFFFFFFF);
+            }
+        }
+    }
+
     private void drawBackground(BufferedImage img, Level level) {
-        // 背景色由关卡类型决定（地上/地下/水下/城堡）。P0 用纯色占位。
-        int sky = switch (level.background()) {
-            case OVERWORLD -> 0xFF5C94FC;
-            case UNDERGROUND -> 0xFF000000;
-            case UNDERWATER -> 0xFF2038EC;
-            case CASTLE -> 0xFF000000;
+        // 背景色照 asm:1427 BackgroundColors：
+        //   水面 $22 / 地面 $22 / 地下 $0f / 城堡 $0f
+        // 这是 $3F00 通用背景色，硬件会把它用于所有子调色板的颜色 0。
+        int nesIndex = switch (level.background()) {
+            case OVERWORLD -> 0x22;      // 地面关天空蓝 $22
+            case UNDERWATER -> 0x22;     // 水下关同为 $22
+            case UNDERGROUND -> 0x0f;    // 地下关纯黑 $0f
+            case CASTLE -> 0x0f;         // 城堡关纯黑 $0f
         };
+        int sky = NesPalette.argb(nesIndex);
         for (int y = 0; y < SCREEN_H; y++) {
             for (int x = 0; x < SCREEN_W; x++) {
                 img.setRGB(x, y, sky);
@@ -71,43 +101,61 @@ public final class Renderer {
 
         for (int ty = 0; ty < rows; ty++) {
             for (int tx = 0; tx < cols; tx++) {
-                int worldTileX = Fixed.px(leftPx) / tile + tx;
-                int index = world.tileMap.tileAt(worldTileX, ty);
-                if (index == 0) {
-                    continue; // 0 表示空，跳过
+                int worldTileX = leftPx / tile + tx;
+                int mt = world.tileMap.tileAt(worldTileX, ty);
+                if (mt == 0) {
+                    continue; // $00 是空洞 metatile（asm:3909 附近），跳过
                 }
-                int dx = tx * tile - (Fixed.px(leftPx) % tile);
-                chr.drawTileAt(img, index, dx, ty * tile, tile);
+                int dx = tx * tile - (leftPx % tile);
+                // metatile 号 → 2×2 个 tile 号 + 调色板组，全部来自 asm（MetatileGraphics）
+                chr.drawMetatile(img, mt, dx, ty * tile, tile);
             }
         }
     }
 
-    private void drawPlayer(BufferedImage img, Player p) {
-        // P0 用 12×16 占位方块代表玩家；真实精灵需 CHR 数据
-        int px = Fixed.px(p.x);
-        int py = Fixed.px(p.y);
-        int w = 12;
-        int h = 16;
-        int color = switch (p.form) {
-            case SMALL -> 0xFFE45C10;
-            case BIG -> 0xFF00A800;
-            case FIRE -> 0xFFF83800;
+    private void drawPlayer(BufferedImage img, World world) {
+        Player p = world.player;
+        // asm:14437-14441：无敌计时未归零时隔帧不画，形成闪烁。
+        if (p.injuryTimer != 0 && (world.frame() & 1) != 0) {
+            return;
+        }
+        // 精灵点阵在 CHR ROM 里不存在，这里按经典轮廓自绘（见 SpriteArt）。
+        // 必须减去摄像机左边界：player.x 是世界坐标，不是屏幕坐标。
+        // 漏掉这一项会让玩家永远钉在画面最左边（滚动后直接飘出屏幕）。
+        int px = Fixed.px(p.x) - world.camera.leftBound();
+        boolean big = p.form != Player.Form.SMALL;
+        String[] rows = SpriteArt.rows(big);
+        // 玩家 y 是「脚底」所在的屏幕 y：World 会把玩家稳定停在地面表面上
+        // （1-1 实测 y=176，而地块第 11 行正好画在 y=176）。所以精灵要向上画，
+        // 若按 y 往下画，Mario 会陷进地里半个身子。
+        int py = Fixed.px(p.y) - rows.length;
+        // 精灵配色取自关卡精灵子调色板，不是自创 RGB。asm:2257 起的地面关表里
+        // 子调色板 4 为 {$0f,$16,$27,$18}：$16 红、$27 橙棕，正是小/大 Mario 的红帽红衫；
+        // 子调色板 6 为 {$0f,$16,$30,$27}：红 + 白，是火焰 Mario 的白背带裤。
+        // （子调色板 5 是 {$0f,$1a,$30,$27} 绿+白，属敌人，Mario 不能用它。）
+        int spritePalette = switch (p.form) {
+            case SMALL, BIG -> 4;
+            case FIRE -> 6;
         };
-        for (int y = py; y < py + h; y++) {
-            for (int x = px; x < px + w; x++) {
-                if (x < 0 || y < 0 || x >= SCREEN_W || y >= SCREEN_H) {
+        for (int y = 0; y < rows.length; y++) {
+            String row = rows[y];
+            for (int x = 0; x < row.length(); x++) {
+                int idx = SpriteArt.indexOf(row.charAt(x));
+                if (idx == 0) {
+                    continue;                    // 透明像素
+                }
+                int tx = px + x;
+                int ty = py + y;
+                if (tx < 0 || ty < 0 || tx >= SCREEN_W || ty >= SCREEN_H) {
                     continue;
                 }
-                img.setRGB(x, y, color);
+                img.setRGB(tx, ty, NesPalette.color(chr.paletteTable(), spritePalette, idx));
             }
         }
     }
 
     private void drawHud(BufferedImage img, World world) {
-        // HUD 占位：顶部一条色带。真实 HUD 需字模（CHR 数据）。
-        for (int x = 0; x < SCREEN_W; x++) {
-            img.setRGB(x, 0, 0xFF000000);
-            img.setRGB(x, 1, 0xFF000000);
-        }
+        // 布局照 asm:1638 TopStatusBarLine / asm:2520 StatusBarData，见 {@link Hud}。
+        Hud.draw(img, world);
     }
 }

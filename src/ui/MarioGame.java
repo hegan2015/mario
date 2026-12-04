@@ -2,6 +2,8 @@ package ui;
 
 import java.awt.Dimension;
 import java.awt.Graphics;
+import java.awt.Graphics2D;
+import java.awt.RenderingHints;
 import java.awt.event.KeyAdapter;
 import java.awt.event.KeyEvent;
 import java.awt.image.BufferedImage;
@@ -10,24 +12,24 @@ import javax.swing.JFrame;
 import javax.swing.JPanel;
 import javax.swing.Timer;
 
-import model.Camera;
 import model.FrameClock;
 import model.Input;
-import model.Level;
-import model.TileMap;
+import model.LevelLoader;
 import model.Tuning;
 import model.World;
 
 /**
  * 桌面入口：窗口 + 定时器 + 补帧 + 渲染（02-architecture.md §3）。
  *
- * <p><b>本类在 P0 阶段的诚实状态：</b>窗口、键盘采样、{@link FrameClock} 补帧、
- * {@link Renderer} 渲染都已接好，但 {@link World#step} 因数值未从 ROM 核准而
- * 主动抛 {@link IllegalStateException}。所以画面会明确显示「数值未核准」，
- * 而不是拿占位值跑出一条假的游戏画面。
+ * <p><b>当前诚实状态：</b>窗口、键盘采样、{@link FrameClock} 补帧、{@link Renderer}
+ * 渲染都已接好，{@link World#step} 也按已核准的物理常量真实推进——关卡来自
+ * {@link LevelLoader#load(int, int)} 解码的真实 1-1 数据（需求 L-02）。
  *
- * <p>这不是没做完，是刻意设计：需求 R7.3 明确「没有 ROM 就填数值等于编造」。
- * 与其给人一个能玩但物理全错的假货，不如让缺失立刻可见。
+ * <p>画面构成（不隐瞒）：图块与角色是 {@link TileArt} / {@link SpriteArt} 手绘的点阵，
+ * 颜色取自 {@link NesPalette} 的真实调色板，<b>不是</b> ROM 的 CHR 图块——CHR 属于版权数据，
+ * 本仓库不打包也不下载。HUD 用的是 {@link BitmapFont} 内置点阵（有真实字形，非色带）。
+ * 若日后拿到合法的自有 CHR dump，把 {@code new Renderer(ChrSheet.placeholder(256))}
+ * 换成 {@code ChrSheet.load(...)} 即可，渲染管线零改动。
  */
 public final class MarioGame extends JPanel {
 
@@ -46,23 +48,55 @@ public final class MarioGame extends JPanel {
     /** 若逻辑曾抛出未核准异常，记下消息，用于在画面上显示。 */
     private volatile String blockedReason;
 
-    public MarioGame() {
-        setPreferredSize(new Dimension(Renderer.SCREEN_W, Renderer.SCREEN_H));
-        setFocusable(true);
-        this.renderer = new Renderer(ChrSheet.placeholder(256));
-        this.world = new World(placeholderLevel());
-        installKeyBindings();
-    }
+    /**
+     * 显示放大倍数。
+     *
+     * <p><b>为什么要放大</b>：游戏逻辑分辨率固定为 NES 原生的 256×240（需求 P-02），
+     * 直接按原尺寸开窗，在 Retina 屏上只占 128×120 个逻辑点，小得看不清。
+     * 放大只发生在显示层：{@link Renderer} 仍然渲染 256×240，逻辑坐标、像素单位、
+     * 碰撞检测都不受影响——这是「按原分辨率模拟、按整数倍显示」的标准做法。
+     */
+    private final int scale = pickScale();
+
+    /** 256×240 的离屏画面：先按原生分辨率画满，再整体放大，保证像素边缘锐利。 */
+    private final BufferedImage canvas =
+            new BufferedImage(Renderer.SCREEN_W, Renderer.SCREEN_H, BufferedImage.TYPE_INT_ARGB);
 
     /**
-     * P0 占位关卡：空白瓦片地图，仅用于让渲染管线有东西可画。
-     * 真实关卡必须由 {@code tools/extract_levels.py} 从 ROM 提取（需求 L-02）。
+     * 取放大倍数：优先 {@code -Dmario.scale=N}，否则按屏幕可用高度自动选整数倍。
+     *
+     * <p>无头环境（{@code UiSelfTest} 会构造本类）拿不到屏幕尺寸，回退到 3——
+     * 自测只调用 {@code advanceWorld}，不依赖这个值。
      */
-    private static Level placeholderLevel() {
-        TileMap map = new TileMap(32, 15);
-        return new Level(1, 1, Level.Background.OVERWORLD,
-                Camera.ScrollLock.NONE, Level.Exit.FLAGPOLE, false,
-                0, java.util.List.<byte[]>of(), map);
+    private static int pickScale() {
+        String prop = System.getProperty("mario.scale");
+        if (prop != null) {
+            try {
+                int s = Integer.parseInt(prop.trim());
+                if (s >= 1 && s <= 8) {
+                    return s;
+                }
+            } catch (NumberFormatException ignored) {
+                // 落到自动探测
+            }
+        }
+        try {
+            java.awt.Rectangle usable = java.awt.GraphicsEnvironment
+                    .getLocalGraphicsEnvironment().getMaximumWindowBounds();
+            int byH = usable.height / Renderer.SCREEN_H;
+            int byW = usable.width / Renderer.SCREEN_W;
+            return Math.max(1, Math.min(4, Math.min(byW, byH)));
+        } catch (Exception e) {
+            return 3;                      // 无头：给个合法值即可
+        }
+    }
+
+    public MarioGame() {
+        setPreferredSize(new Dimension(Renderer.SCREEN_W * scale, Renderer.SCREEN_H * scale));
+        setFocusable(true);
+        this.renderer = new Renderer(ChrSheet.placeholder(256));
+        this.world = new World(LevelLoader.load(1, 1));
+        installKeyBindings();
     }
 
     private void installKeyBindings() {
@@ -138,22 +172,35 @@ public final class MarioGame extends JPanel {
     protected void paintComponent(Graphics g) {
         super.paintComponent(g);
 
-        BufferedImage img = renderer.render(world);
-        g.drawImage(img, 0, 0, null);
-
-        String reason = blockedReason;
-        if (reason == null) {
-            // 世界从未成功推进过：说明数值未核准
-            if (!Tuning.PHYSICS_READY) {
+        // 先在 256×240 的离屏画布上按原生分辨率画完整一帧（含覆盖文字），
+        // 再整体整数倍放大——这样文字和像素画同样锐利，不会出现「字很小、画面很大」。
+        Graphics2D bg = canvas.createGraphics();
+        try {
+            bg.drawImage(renderer.render(world), 0, 0, null);
+            String reason = blockedReason;
+            if (reason == null && !Tuning.PHYSICS_READY) {
+                // 世界从未成功推进过：说明数值未核准
                 reason = "Tuning 数值未从 ROM 核准，物理逻辑未启用（需求 R7.3）";
             }
+            if (reason != null) {
+                bg.setColor(java.awt.Color.BLACK);
+                bg.fillRect(0, 100, Renderer.SCREEN_W, 40);
+                bg.setColor(java.awt.Color.WHITE);
+                bg.drawString("P0 骨架 · 逻辑未启用", 8, 118);
+                bg.drawString("原因：数值待 ROM 核准", 8, 134);
+            }
+        } finally {
+            bg.dispose();
         }
-        if (reason != null) {
-            g.setColor(java.awt.Color.BLACK);
-            g.fillRect(0, 100, Renderer.SCREEN_W, 40);
-            g.setColor(java.awt.Color.WHITE);
-            g.drawString("P0 骨架 · 逻辑未启用", 8, 118);
-            g.drawString("原因：数值待 ROM 核准", 8, 134);
+
+        Graphics2D g2 = (Graphics2D) g.create();
+        try {
+            // 最近邻放大：像素风必须保持硬边，双线性会把图块糊成色块
+            g2.setRenderingHint(RenderingHints.KEY_INTERPOLATION,
+                    RenderingHints.VALUE_INTERPOLATION_NEAREST_NEIGHBOR);
+            g2.drawImage(canvas, 0, 0, getWidth(), getHeight(), null);
+        } finally {
+            g2.dispose();
         }
     }
 
