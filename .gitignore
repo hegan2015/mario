@@ -4,6 +4,10 @@ tools/rom/
 *.nes
 *.NES
 
+# 反汇编参考：SMBDIS.ASM 是 ROM 的完整反汇编，属任天堂代码的衍生作品，
+# 公开仓库不得分发。本地自用可自行下载到 tools/ref/（见 docs/05 §0）。
+tools/ref/
+
 # 编译产物
 out/
 

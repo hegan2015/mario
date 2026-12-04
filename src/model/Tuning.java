@@ -3,20 +3,21 @@ package model;
 /**
  * 全部可调数值的<b>唯一</b>出处（02-architecture.md §2、04-detailed-design.md 开篇铁律）。
  *
- * <p><b>本类的当前状态：结构已建，数值全部未填。</b>
- * 阶段 P0 只做骨架，按需求 R7.3「没有 ROM 就填数值等于编造」，
- * 所有物理常量保持占位值 {@link #PENDING}，并附 {@code 【待 ROM 核准】} 标记。
+ * <p><b>数值来源变更（重要）</b>：
+ * 原计划依赖用户提供 ROM 逐条核准。现改用<b>公开反汇编</b>
+ * {@code SMBDIS.ASM}（doppelganger 版，源自 nesdev 社区逆向工程），
+ * 已存档于 {@code tools/ref/smbdis.asm}，完整说明见 {@code docs/05-physics-reference.md}。
+ * 下面每个常量的注释都给出反汇编行号，可逐条回查。
  *
- * <p><b>防误用保护：</b>未核准时调用 {@link #requireApproved()} 会抛异常。
- * 这样即使有人写了物理代码，跑起来也会立刻炸掉，而不是拿 0 当真实值
- * 跑出一条看似正常、实则全错的轨迹。
+ * <p><b>精度陷阱（必须遵守）</b>：原版水平与垂直用的亚像素精度<b>不同</b>——
+ * <ul>
+ *   <li>水平：速度是 4.4 定点，即 1 像素 = 16 单位（见 smbdis.asm:7537 MovePlayerHorizontally）</li>
+ *   <li>垂直：速度是 8.8 定点，即 1 像素 = 256 单位（见 smbdis.asm:7667 ImposeGravitySprObj）</li>
+ * </ul>
+ * 把两者当成同一精度，轨迹会在几十帧内明显分叉。
  *
- * <p>核准流程（拿到 ROM 后）：
- * <ol>
- *   <li>对 ROM 做 SHA-1，写入 {@code tools/rom.sha1}，同时回填 {@link #ROM_SHA1}；</li>
- *   <li>逐个常量从反汇编核准，填入值，把注释里的地址补全；</li>
- *   <li>全部填完后把 {@link #ROM_APPROVED} 置 true —— 这是唯一放行开关。</li>
- * </ol>
+ * <p><b>仍缺的部分</b>：CHR 图块、关卡对象表、音乐数据<b>不在反汇编内</b>
+ * （反汇编需外挂 CHR 与 iNES 头才能汇编），这些仍必须从 ROM 提取。
  */
 public final class Tuning {
 
@@ -24,135 +25,202 @@ public final class Tuning {
 
     // ==================== 元信息 ====================
 
-    /**
-     * 是否已从 ROM 核准全部数值。P0 阶段恒为 false。
-     * <p>这是防线：false 时任何物理运算都不许进行。
-     */
-    public static final boolean ROM_APPROVED = false;
+    /** 物理常量是否可用：已按公开反汇编逐条填入并标注行号，故放行。 */
+    public static final boolean PHYSICS_READY = true;
 
-    /** 基线 ROM（NES PRG0）的 SHA-1。【待 ROM 核准】填 40 位十六进制。 */
+    /**
+     * 美术/关卡/音频是否可用：三者都只能从 ROM 本体提取。
+     * 反汇编里没有 CHR 图形位图、没有关卡对象表字节、没有 APU 音乐数据，
+     * 因此此项仍为 false，直到用户提供 ROM。
+     */
+    public static final boolean ROM_ASSETS_APPROVED = false;
+
+    /** 数值来源标识。ROM 本体仍未校验（需用户提供 ROM 做逐帧基线）。 */
+    public static final String SOURCE = "SMBDIS.ASM (doppelganger), tools/ref/smbdis.asm";
+
+    /** ROM 本体 SHA-1；未提供 ROM 时为空。差分测试基线仍需此值。 */
     public static final String ROM_SHA1 = "";
 
-    /** 未核准时使用的占位值。用极小负数而非 0，便于在日志里一眼认出「这没填」。 */
-    public static final int PENDING = Integer.MIN_VALUE;
-
-    /** 逻辑帧率。由 NES NTSC 制式决定，非待核准项（需求 R2.1：逻辑步长恒 1/60）。 */
+    /** NTSC 帧率（需求 P-01）。 */
     public static final int FPS = 60;
 
-    /** 未核准时抛异常。物理代码的第一步就该调它。 */
-    public static void requireApproved() {
-        if (!ROM_APPROVED) {
-            throw new IllegalStateException(
-                    "Tuning 数值尚未从 ROM 核准（ROM_APPROVED=false）。"
-                            + "按需求 R7.3，不得用占位值运行物理逻辑。");
+    // ==================== 屏幕与瓦片（需求 P-02） ====================
+
+    /** 逻辑分辨率宽（需求 P-02）。 */
+    public static final int SCREEN_W = 256;
+    /** 逻辑分辨率高（需求 P-02）。 */
+    public static final int SCREEN_H = 240;
+    /** 瓦片边长，16×16 像素（smbdis.asm:11903 起 PlayerBGCollision 按 metatile 处理）。 */
+    public static final int TILE = 16;
+
+    // ==================== 水平物理（smbdis.asm:6027-6036） ====================
+
+    /** 亚像素精度：1 像素 = 16 单位（4.4 定点）。出处 smbdis.asm:7537。 */
+    public static final int X_SUBPIXEL = 16;
+
+    /**
+     * 最大左行速度，按速度档位索引。
+     * 出处 smbdis.asm:6027 {@code MaxLeftXSpdData: $d8, $e8, $f0}。
+     * 有符号值：-40, -24, -16（即 -2.5, -1.5, -1.0 像素/帧）。
+     */
+    public static final int[] MAX_LEFT_SPEED = {-40, -24, -16};
+
+    /**
+     * 最大右行速度，按速度档位索引。
+     * 出处 smbdis.asm:6030 {@code MaxRightXSpdData: $28, $18, $10, $0c}。
+     * 40, 24, 16, 12（即 2.5, 1.5, 1.0, 0.75 像素/帧）。
+     */
+    public static final int[] MAX_RIGHT_SPEED = {40, 24, 16, 12};
+
+    /**
+     * 「摩擦」/加速度表。原版没有独立的加速度常量：
+     * 按住方向键时把该值加进小数累加器，不按方向时用另一档减速。
+     * 出处 smbdis.asm:6034 {@code FrictionData: $e4, $98, $d0}。
+     * 有符号值：-28（走）, -104（跑/高速）, -48（其他）。
+     */
+    public static final int[] FRICTION_DATA = {-28, -104, -48};
+
+    /** 跑步计时器值，按下 B 时置入。出处 smbdis.asm:6169 {@code lda #$0a}。 */
+    public static final int RUN_TIMER = 0x0a;
+
+    /** 判定为「跑」的水平速度门限。出处 smbdis.asm:6165 {@code cmp #$21}。 */
+    public static final int RUN_SPEED_THRESHOLD = 0x21;
+
+    /** 动画计时表。出处 smbdis.asm:6193 {@code PlayerAnimTmrData: $02, $04, $07}。 */
+    public static final int[] ANIM_TIMER = {2, 4, 7};
+
+    // ==================== 垂直物理（smbdis.asm:6015-6025） ====================
+
+    /** 亚像素精度：1 像素 = 256 单位（8.8 定点）。出处 smbdis.asm:7667。 */
+    public static final int Y_SUBPIXEL = 256;
+
+    /** 最大下落速度（像素/帧）。出处 smbdis.asm:7595 {@code lda #$04}。 */
+    public static final int MAX_FALL_SPEED = 4;
+
+    /**
+     * 起跳上升力，按起跳时的水平速度档位索引。
+     * 出处 smbdis.asm:6015 {@code JumpMForceData: $20, $20, $1e, $28, $28, $0d, $04}。
+     * 下标 0-4 为普通跳跃，5 为游泳，6 为漩涡。
+     */
+    public static final int[] JUMP_M_FORCE = {0x20, 0x20, 0x1e, 0x28, 0x28, 0x0d, 0x04};
+
+    /**
+     * 下落重力，按起跳时的水平速度档位索引。
+     * 出处 smbdis.asm:6018 {@code FallMForceData: $70, $70, $60, $90, $90, $0a, $09}。
+     */
+    public static final int[] FALL_M_FORCE = {0x70, 0x70, 0x60, 0x90, 0x90, 0x0a, 0x09};
+
+    /**
+     * 起跳初始垂直速度（有符号，像素/帧）。
+     * 出处 smbdis.asm:6021 {@code PlayerYSpdData: $fc, $fc, $fc, $fb, $fb, $fe, $ff}。
+     * 即 -4, -4, -4, -5, -5, -2, -1。
+     */
+    public static final int[] PLAYER_Y_SPD = {-4, -4, -4, -5, -5, -2, -1};
+
+    /**
+     * 起跳初始小数力。
+     * 出处 smbdis.asm:6024 {@code InitMForceData: $00, $00, $00, $00, $00, $80, $00}。
+     */
+    public static final int[] INIT_M_FORCE = {0x00, 0x00, 0x00, 0x00, 0x00, 0x80, 0x00};
+
+    /**
+     * 起跳力度档位的水平速度门限（升序）。
+     * 出处 smbdis.asm:6096-6107：>=0x09→档1，>=0x10→档2，>=0x19→档3，>=0x1c→档4。
+     */
+    public static final int[] JUMP_SPEED_BRACKETS = {0x09, 0x10, 0x19, 0x1c};
+
+    /** 跳跃/游泳计时器初值（帧）。出处 smbdis.asm:6085 {@code lda #$20}。 */
+    public static final int JUMP_TIMER = 0x20;
+
+    /**
+     * 可变跳跃高度门限：上升高度超过此值后，松开 A 就立刻转为下落。
+     * 出处 smbdis.asm:5932 {@code cmp DiffToHaltJump}，diff 初值见 smbdis.asm:6024 附近常量定义。
+     */
+    /**
+     * 可变跳跃高度门限：上升高度超过此值后，松开 A 就立刻转为下落。
+     * 出处 smbdis.asm:5933 {@code cmp DiffToHaltJump}；值由 smbdis.asm:6109-6111
+     * {@code lda #$01 / sta DiffToHaltJump} 设定。
+     */
+    public static final int DIFF_TO_HALT_JUMP = 1;
+
+    /**
+     * 水中上升到水面时的垂直力。
+     * 出处 smbdis.asm:5943-5944 {@code lda #$18 / sta VerticalForce}
+     * （条件：SwimmingFlag 且 Player_Y_Position &lt; $14）。
+     */
+    public static final int WATER_UP_FORCE = 0x18;
+
+    /**
+     * 攀爬（藤蔓）时的垂直力。
+     * 出处 smbdis.asm:5959-5960 {@code lda #$28 / sta VerticalForce}
+     * （条件：GameEngineSubroutine == $0b）。
+     * 注：此处不是「水中下落」，原版水中下落走 FALL_M_FORCE。
+     */
+    public static final int CLIMB_VERTICAL_FORCE = 0x28;
+
+    // ==================== 玩家碰撞盒（smbdis.asm:12767 BoundBoxCtrlData） ====================
+    //
+    // 数据形式为 UL(left,top) + LR(right,bottom)，即相对玩家坐标的偏移。
+    // BoundingBoxCore（asm:12854）用 ctrl*4 作 X 偏移取值，故 ctrl 值就是行号。
+    //
+    // 玩家 ctrl 取值见 asm:5589-5599；注意该分支把 $02 放在 PlayerSize==0 一侧，
+    // 与紧邻注释「if big and crouching」不一致，真值须以 ROM 实测确认。
+
+    /** ctrl $00 行：UL(2,8) LR(14,32)。出处 smbdis.asm:12768。 */
+    public static final int[] BBOX_CTRL_0 = {2, 8, 14, 32};
+
+    /** ctrl $01 行：UL(3,20) LR(13,32)。出处 smbdis.asm:12769。 */
+    public static final int[] BBOX_CTRL_1 = {3, 20, 13, 32};
+
+    /** ctrl $02 行：UL(2,20) LR(14,32)。出处 smbdis.asm:12770。 */
+    public static final int[] BBOX_CTRL_2 = {2, 20, 14, 32};
+
+    /** 小 Mario 的 ctrl（asm:5594）。【映射待 ROM 实测确认】 */
+    public static final int BBOX_CTRL_SMALL = 0;
+
+    /** 大 Mario 站立 ctrl（asm:5591）。【映射待 ROM 实测确认】 */
+    public static final int BBOX_CTRL_BIG = 1;
+
+    /** 大 Mario 蹲下 ctrl（asm:5599）。【映射待 ROM 实测确认】 */
+    public static final int BBOX_CTRL_BIG_CROUCH = 2;
+
+    /** 按 ctrl 取碰撞盒行；越界即配置错误，不做静默兜底。 */
+    public static int[] bboxRow(int ctrl) {
+        switch (ctrl) {
+            case 0: return BBOX_CTRL_0;
+            case 1: return BBOX_CTRL_1;
+            case 2: return BBOX_CTRL_2;
+            default: throw new IllegalArgumentException("未知 ctrl=" + ctrl);
         }
     }
 
-    // ==================== 玩家水平运动 ====================
-    // 出处：04-detailed-design.md §2.2（地面/空中 × 走/跑 四组加速度 + 摩擦 + 反向惩罚）
-    // 全部【待 ROM 核准】
-
-    /** 地面按住走时每帧加速度（定点/帧²）。【待 ROM 核准】 */
-    public static final int ACC_GROUND_WALK = PENDING;
-
-    /** 地面按住跑时每帧加速度（定点/帧²）。【待 ROM 核准】 */
-    public static final int ACC_GROUND_RUN = PENDING;
-
-    /** 空中按住走时每帧加速度（定点/帧²）。【待 ROM 核准】 */
-    public static final int ACC_AIR_WALK = PENDING;
-
-    /** 空中按住跑时每帧加速度（定点/帧²）。【待 ROM 核准】 */
-    public static final int ACC_AIR_RUN = PENDING;
-
-    /** 走路最大速度（定点/帧）。【待 ROM 核准】 */
-    public static final int MAX_WALK = PENDING;
-
-    /** 跑动最大速度（定点/帧）。【待 ROM 核准】 */
-    public static final int MAX_RUN = PENDING;
-
-    /** 松手后的摩擦减速度（定点/帧²）。【待 ROM 核准】 */
-    public static final int FRICTION = PENDING;
-
-    /** 反向（SKID）时的减速度，比普通摩擦更强（定点/帧²）。【待 ROM 核准】 */
-    public static final int SKID_DECEL = PENDING;
-
-    /** 超过最大速度后每秒回拉的减速度（原版有轻微超速余量）。【待 ROM 核准】 */
-    public static final int OVERSPEED_DECEL = PENDING;
-
-    // ==================== 玩家跳跃 ====================
-    // 出处：04-detailed-design.md §2.3（初速与水平速度相关 + 按住加成 + 非对称重力）
-    // 全部【待 ROM 核准】
-
-    /** 起跳纵向初速的基准值。【待 ROM 核准】 */
-    public static final int JUMP_INIT = PENDING;
-
-    /** 起跳初速随水平速度增加的比例系数。【待 ROM 核准】 */
-    public static final int JUMP_INIT_VX_FACTOR = PENDING;
-
-    /** 按住 A 时每帧额外的上升加成。【待 ROM 核准】 */
-    public static final int JUMP_HOLD_BONUS = PENDING;
-
-    /** 上升阶段重力。【待 ROM 核准】 */
-    public static final int GRAVITY_RISE = PENDING;
-
-    /** 下落阶段重力（大于上升阶段）。【待 ROM 核准】 */
-    public static final int GRAVITY_FALL = PENDING;
-
-    /** 下落终端速度（上限）。【待 ROM 核准】 */
-    public static final int MAX_FALL = PENDING;
-
-    // ==================== 碰撞与尺寸 ====================
-    // 全部【待 ROM 核准】
-
-    /** 小 Mario 碰撞盒宽（像素）。【待 ROM 核准】 */
-    public static final int BOX_SMALL_W = PENDING;
-
-    /** 小 Mario 碰撞盒高（像素）。【待 ROM 核准】 */
-    public static final int BOX_SMALL_H = PENDING;
-
-    /** 大/火 Mario 碰撞盒宽（像素）。【待 ROM 核准】 */
-    public static final int BOX_BIG_W = PENDING;
-
-    /** 大/火 Mario 碰撞盒高（像素）。【待 ROM 核准】 */
-    public static final int BOX_BIG_H = PENDING;
-
-    // ==================== 摄像机 ====================
-    // 出处：04-detailed-design.md §3（只向右滚动 + 多种锁屏）
-    // 全部【待 ROM 核准】
-
-    /** 玩家 x 距屏幕左缘超过此阈值才推动摄像机（定点）。【待 ROM 核准】 */
-    public static final int CAMERA_FOLLOW_MARGIN = PENDING;
-
-    /** 一屏宽度（像素）。值来自需求 P-02「渲染 256×240 逻辑分辨率」，非待核准项：NES 分辨率为公开硬件规格。 */
-    public static final int SCREEN_W = 256;
-
-    /** 屏幕高度（像素）。值来自需求 P-02，同 {@link #SCREEN_W}。 */
-    public static final int SCREEN_H = 240;
+    /**
+     * 玩家 vs 背景碰撞的上边界门限，按尺寸索引（小/大）。
+     * 出处 smbdis.asm:11900 {@code PlayerBGUpperExtent: $20, $10}。
+     */
+    public static final int[] PLAYER_BG_UPPER_EXTENT = {0x20, 0x10};
 
     /**
-     * 逻辑瓦片边长（像素）。256/16 = 16 列、240/16 = 15 行，与 NES 版面吻合。
-     *
-     * <p><b>注意区分两级尺寸</b>：{@code ChrSheet.TILE_SIZE}=8 是图形 pattern（CHR）尺寸，
-     * 本常量 16 是<b>逻辑瓦片</b>尺寸（由 4 个 8×8 pattern 拼成）。
-     * 把两者混用会让版面整体缩成 1/4，是常见错误。
-     *
-     * <p>该值是版面几何推导（P-02 分辨率 ÷ 16 列），非物理手感常量；仍标待核准是因为
-     * 原版对象表的格子尺寸需与 ROM 提取结果交叉核对。
+     * 玩家背景碰撞的块缓冲偏移，按状态索引。
+     * 出处 smbdis.asm:13028 {@code BlockBufferAdderData: $00, $07, $0e}。
      */
-    public static final int TILE = 16;
+    public static final int[] BLOCK_BUFFER_ADDER = {0x00, 0x07, 0x0e};
 
-    /** 瓦片缓冲屏数（当前屏 + 邻接屏，必须与原版一致）。【待 ROM 核准】 */
-    public static final int TILE_BUFFER_SCREENS = PENDING;
+    // ==================== 放行开关 ====================
 
-    // ==================== 周期与延迟 ====================
-    // 全部【待 ROM 核准】
+    /** 物理放行：未核准时抛异常，防止拿占位值跑出看似正常的假轨迹。 */
+    public static void requireApproved() {
+        if (!PHYSICS_READY) {
+            throw new IllegalStateException(
+                    "物理常量尚未核准：禁止运行物理逻辑。来源见 docs/05-physics-reference.md");
+        }
+    }
 
-    /** 变身冻结帧数。【待 ROM 核准】 */
-    public static final int TRANSFORM_FREEZE_FRAMES = PENDING;
-
-    /** 受伤后无敌帧数。【待 ROM 核准】 */
-    public static final int INVULNERABLE_FRAMES = PENDING;
-
-    /** 死亡动画帧数。【待 ROM 核准】 */
-    public static final int DEATH_ANIM_FRAMES = PENDING;
+    /** 资源放行：CHR/关卡/音频必须来自 ROM 本体提取。 */
+    public static void requireAssets() {
+        if (!ROM_ASSETS_APPROVED) {
+            throw new IllegalStateException(
+                    "CHR 图块/关卡数据/音频未就绪：需先从 ROM 提取（需求 R7.1）");
+        }
+    }
 }

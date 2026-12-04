@@ -144,7 +144,7 @@ public final class MarioGame extends JPanel {
         String reason = blockedReason;
         if (reason == null) {
             // 世界从未成功推进过：说明数值未核准
-            if (!Tuning.ROM_APPROVED) {
+            if (!Tuning.PHYSICS_READY) {
                 reason = "Tuning 数值未从 ROM 核准，物理逻辑未启用（需求 R7.3）";
             }
         }

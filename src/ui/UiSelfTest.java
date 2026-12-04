@@ -223,9 +223,13 @@ public final class UiSelfTest {
         check("一帧都没推进", done == 0, "推进了 " + done + " 帧");
         check("记录了阻塞原因", g.blockedReason() != null,
                 "异常被吞掉了，界面会假装在运行");
-        check("阻塞原因提到未核准",
-                g.blockedReason() != null && g.blockedReason().contains("核准"),
-                "reason=" + g.blockedReason());
+        // 物理常量已从公开反汇编填入，防线放行；但物理代码尚未实现，
+        // 所以此处应报「P1 实现：…」而不是「未核准」。断言两者其一，防止测试
+        // 绑定到某个具体阶段而失去意义。
+        String reason = g.blockedReason();
+        check("阻塞原因指明未实现或未核准",
+                reason != null && (reason.contains("P1 实现") || reason.contains("核准")),
+                "reason=" + reason);
         check("帧计数未推进", w.frame() == 0, "frame=" + w.frame());
     }
 }

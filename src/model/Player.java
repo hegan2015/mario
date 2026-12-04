@@ -42,6 +42,9 @@ public final class Player {
     /** 是否着地（由碰撞解算写入）。 */
     public boolean onGround;
 
+    /** 蹲下标志（原版 CrouchingFlag）。仅大 Mario 有效。 */
+    public boolean crouching;
+
     /**
      * 单帧推进。顺序见 04-detailed-design.md §2.4：
      * 先水平后垂直，各自独立解算。逻辑层不接受 dt（固定 1/60）。
@@ -90,15 +93,30 @@ public final class Player {
         throw new UnsupportedOperationException("P1 实现：状态转移");
     }
 
-    /** 当前碰撞盒宽度（像素）。小/大形态不同，数值待核准。 */
-    public int boxWidth() {
-        Tuning.requireApproved();
-        return form == Form.SMALL ? Tuning.BOX_SMALL_W : Tuning.BOX_BIG_W;
+    /**
+     * 当前应使用的碰撞盒 ctrl 值。
+     *
+     * <p>取值路径照抄 smbdis.asm:5589-5599：大 Mario 用 {@code $01}，小 Mario 用 {@code $00}，
+     * 蹲下用 {@code $02}。该处的分支结构与紧邻注释矛盾，映射已标为待 ROM 实测确认。
+     */
+    public int bboxCtrl() {
+        if (form == Form.SMALL) {
+            return Tuning.BBOX_CTRL_SMALL;
+        }
+        return crouching ? Tuning.BBOX_CTRL_BIG_CROUCH : Tuning.BBOX_CTRL_BIG;
     }
 
-    /** 当前碰撞盒高度（像素）。 */
+    /** 当前碰撞盒宽度（像素）= 行数据的 right - left。 */
+    public int boxWidth() {
+        Tuning.requireApproved();
+        int[] row = Tuning.bboxRow(bboxCtrl());
+        return row[2] - row[0];
+    }
+
+    /** 当前碰撞盒高度（像素）= 行数据的 bottom - top。 */
     public int boxHeight() {
         Tuning.requireApproved();
-        return form == Form.SMALL ? Tuning.BOX_SMALL_H : Tuning.BOX_BIG_H;
+        int[] row = Tuning.bboxRow(bboxCtrl());
+        return row[3] - row[1];
     }
 }

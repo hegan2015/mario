@@ -95,37 +95,150 @@ public final class SelfTest {
     }
 
     /**
-     * Tuning 的防线：未核准时读取必须抛异常。
-     * 这是 P0 阶段唯一能对 Tuning 做的真实验证——数值本身无 ROM 不可验。
+     * Tuning：物理常量必须与反汇编逐字节一致；资源仍被拦在门外。
+     * 这些断言是「完全一致」的第一道防线——常量抄错一位数字，
+     * 后面的逐帧 diff 会全部作废，所以在此直接钉死。
      */
     private static void tuningGuard() {
-        System.out.println("[Tuning] 未核准防线");
+        System.out.println("[Tuning] 物理常量 vs 反汇编");
+        tuningHorizontal();
+        tuningVertical();
+        tuningCollision();
+        tuningGuards();
+    }
 
-        Asserts.that("ROM_APPROVED 当前为 false", !Tuning.ROM_APPROVED,
-                "P0 阶段不应已核准");
-        Asserts.that("ROM_SHA1 当前为空", Tuning.ROM_SHA1.isEmpty(),
-                "actual=\"" + Tuning.ROM_SHA1 + "\"");
+    /** 水平物理表（smbdis.asm:6027-6036）。 */
+    private static void tuningHorizontal() {
+        Asserts.that("PHYSICS_READY 已放行", Tuning.PHYSICS_READY, "应为 true");
+        Asserts.that("ROM_ASSETS_APPROVED 仍为 false", !Tuning.ROM_ASSETS_APPROVED,
+                "无 ROM 不应放行资源");
+
+        Asserts.eq("X 亚像素 1px=16 单位（4.4 定点）", Tuning.X_SUBPIXEL, 16);
+
+        int[] maxLeft = Tuning.MAX_LEFT_SPEED;
+        Asserts.eq("MaxLeftXSpdData 长度 3", maxLeft.length, 3);
+        Asserts.eq("MaxLeft[0] = $d8 = -40", maxLeft[0], -40);
+        Asserts.eq("MaxLeft[1] = $e8 = -24", maxLeft[1], -24);
+        Asserts.eq("MaxLeft[2] = $f0 = -16", maxLeft[2], -16);
+
+        int[] maxRight = Tuning.MAX_RIGHT_SPEED;
+        Asserts.eq("MaxRightXSpdData 长度 4", maxRight.length, 4);
+        Asserts.eq("MaxRight[0] = $28 = 40", maxRight[0], 40);
+        Asserts.eq("MaxRight[1] = $18 = 24", maxRight[1], 24);
+        Asserts.eq("MaxRight[2] = $10 = 16", maxRight[2], 16);
+        Asserts.eq("MaxRight[3] = $0c = 12", maxRight[3], 12);
+
+        int[] friction = Tuning.FRICTION_DATA;
+        Asserts.eq("FrictionData 长度 3", friction.length, 3);
+        Asserts.eq("Friction[0] = $e4 = -28", friction[0], -28);
+        Asserts.eq("Friction[1] = $98 = -104", friction[1], -104);
+        Asserts.eq("Friction[2] = $d0 = -48", friction[2], -48);
+
+        Asserts.eq("跑动计时器 = $0a", Tuning.RUN_TIMER, 0x0a);
+        Asserts.eq("跑动速度阈值 = $21", Tuning.RUN_SPEED_THRESHOLD, 0x21);
+    }
+
+    /** 垂直物理表（smbdis.asm:6015-6024）与跳跃档位（:6090-6107）。 */
+    private static void tuningVertical() {
+        Asserts.eq("Y 亚像素 1px=256 单位（8.8 定点）", Tuning.Y_SUBPIXEL, 256);
+        Asserts.eq("最大下落速度 = $04", Tuning.MAX_FALL_SPEED, 4);
+
+        int[] jump = Tuning.JUMP_M_FORCE;
+        Asserts.eq("JumpMForceData 长度 7", jump.length, 7);
+        Asserts.eq("JumpMForce[0] = $20", jump[0], 0x20);
+        Asserts.eq("JumpMForce[1] = $20", jump[1], 0x20);
+        Asserts.eq("JumpMForce[2] = $1e", jump[2], 0x1e);
+        Asserts.eq("JumpMForce[3] = $28", jump[3], 0x28);
+        Asserts.eq("JumpMForce[4] = $28", jump[4], 0x28);
+        Asserts.eq("JumpMForce[5] = $0d（游泳）", jump[5], 0x0d);
+        Asserts.eq("JumpMForce[6] = $04（漩涡）", jump[6], 0x04);
+
+        int[] fall = Tuning.FALL_M_FORCE;
+        Asserts.eq("FallMForceData 长度 7", fall.length, 7);
+        Asserts.eq("FallMForce[0] = $70", fall[0], 0x70);
+        Asserts.eq("FallMForce[2] = $60", fall[2], 0x60);
+        Asserts.eq("FallMForce[3] = $90", fall[3], 0x90);
+        Asserts.eq("FallMForce[5] = $0a（游泳）", fall[5], 0x0a);
+        Asserts.eq("FallMForce[6] = $09（漩涡）", fall[6], 0x09);
+
+        int[] ySpd = Tuning.PLAYER_Y_SPD;
+        Asserts.eq("PlayerYSpdData 长度 7", ySpd.length, 7);
+        Asserts.eq("PlayerYSpd[0] = $fc = -4", ySpd[0], -4);
+        Asserts.eq("PlayerYSpd[3] = $fb = -5", ySpd[3], -5);
+        Asserts.eq("PlayerYSpd[5] = $fe = -2（游泳）", ySpd[5], -2);
+        Asserts.eq("PlayerYSpd[6] = $ff = -1（漩涡）", ySpd[6], -1);
+
+        int[] init = Tuning.INIT_M_FORCE;
+        Asserts.eq("InitMForceData 长度 7", init.length, 7);
+        Asserts.eq("InitMForce[0] = $00", init[0], 0x00);
+        Asserts.eq("InitMForce[5] = $80（只有游泳非零）", init[5], 0x80);
+
+        int[] br = Tuning.JUMP_SPEED_BRACKETS;
+        Asserts.eq("跳跃档位阈值 4 个", br.length, 4);
+        Asserts.eq("档位[0] = $09", br[0], 0x09);
+        Asserts.eq("档位[1] = $10", br[1], 0x10);
+        Asserts.eq("档位[2] = $19", br[2], 0x19);
+        Asserts.eq("档位[3] = $1c", br[3], 0x1c);
+
+        Asserts.eq("跳跃计时器 = $20", Tuning.JUMP_TIMER, 0x20);
+        Asserts.eq("松手即转下落 = $01（DiffToHaltJump）",
+                Tuning.DIFF_TO_HALT_JUMP, 1);
+        Asserts.eq("水面顶起力 = $18", Tuning.WATER_UP_FORCE, 0x18);
+        Asserts.eq("攀爬垂直力 = $28", Tuning.CLIMB_VERTICAL_FORCE, 0x28);
+    }
+
+    /** 碰撞盒与块缓冲（smbdis.asm:12767 BoundBoxCtrlData）。 */
+    private static void tuningCollision() {
+        // 逐字节核对 BoundBoxCtrlData 的前三行（asm:12768-12770），
+        // 不依赖「哪一行属于哪个形态」这一尚未确证的映射。
+        Asserts.eq("ctrl $00 行 left", Tuning.BBOX_CTRL_0[0], 2);
+        Asserts.eq("ctrl $00 行 top", Tuning.BBOX_CTRL_0[1], 8);
+        Asserts.eq("ctrl $00 行 right", Tuning.BBOX_CTRL_0[2], 14);
+        Asserts.eq("ctrl $00 行 bottom", Tuning.BBOX_CTRL_0[3], 32);
+
+        Asserts.eq("ctrl $01 行 left", Tuning.BBOX_CTRL_1[0], 3);
+        Asserts.eq("ctrl $01 行 top", Tuning.BBOX_CTRL_1[1], 20);
+        Asserts.eq("ctrl $01 行 right", Tuning.BBOX_CTRL_1[2], 13);
+        Asserts.eq("ctrl $01 行 bottom", Tuning.BBOX_CTRL_1[3], 32);
+
+        Asserts.eq("ctrl $02 行 left", Tuning.BBOX_CTRL_2[0], 2);
+        Asserts.eq("ctrl $02 行 top", Tuning.BBOX_CTRL_2[1], 20);
+        Asserts.eq("ctrl $02 行 right", Tuning.BBOX_CTRL_2[2], 14);
+        Asserts.eq("ctrl $02 行 bottom", Tuning.BBOX_CTRL_2[3], 32);
+
+        // bboxRow 必须与三行数据一一对应，越界不许静默兜底
+        Asserts.that("bboxRow(0) 返回第 0 行", Tuning.bboxRow(0) == Tuning.BBOX_CTRL_0, "");
+        Asserts.that("bboxRow(1) 返回第 1 行", Tuning.bboxRow(1) == Tuning.BBOX_CTRL_1, "");
+        Asserts.that("bboxRow(2) 返回第 2 行", Tuning.bboxRow(2) == Tuning.BBOX_CTRL_2, "");
+        boolean threw = false;
+        try {
+            Tuning.bboxRow(3);
+        } catch (IllegalArgumentException e) {
+            threw = true;
+        }
+        Asserts.that("bboxRow(3) 抛 IllegalArgumentException", threw, "越界被静默接受了");
+
+        Asserts.eq("PlayerBGUpperExtent[大] = $20", Tuning.PLAYER_BG_UPPER_EXTENT[0], 0x20);
+        Asserts.eq("PlayerBGUpperExtent[小] = $10", Tuning.PLAYER_BG_UPPER_EXTENT[1], 0x10);
+
+        int[] adder = Tuning.BLOCK_BUFFER_ADDER;
+        Asserts.eq("BlockBufferAdderData 长度 3", adder.length, 3);
+        Asserts.eq("Adder[1] = $07", adder[1], 0x07);
+        Asserts.eq("Adder[2] = $0e", adder[2], 0x0e);
+    }
+
+    /** 两道放行开关必须各自独立生效。 */
+    private static void tuningGuards() {
+        Tuning.requireApproved();  // 物理已核准，不应抛
 
         boolean threw = false;
         try {
-            Tuning.requireApproved();
+            Tuning.requireAssets();
         } catch (IllegalStateException e) {
             threw = true;
         }
-        Asserts.that("requireApproved() 未核准时抛 IllegalStateException", threw,
-                "没有抛异常，防线失效");
-
-        // 占位值必须是 PENDING，不能是 0（0 会被误当成真实数值）
-        Asserts.eq("ACC_GROUND_WALK 仍是占位", Tuning.ACC_GROUND_WALK, Tuning.PENDING);
-        Asserts.eq("GRAVITY_RISE 仍是占位", Tuning.GRAVITY_RISE, Tuning.PENDING);
-        Asserts.eq("GRAVITY_FALL 仍是占位", Tuning.GRAVITY_FALL, Tuning.PENDING);
-        Asserts.eq("MAX_RUN 仍是占位", Tuning.MAX_RUN, Tuning.PENDING);
-
-        // 以下不是物理手感常量，出处是需求 P-02（硬件规格），因此允许有真实值
-        Asserts.eq("屏幕宽 256（需求 P-02）", Tuning.SCREEN_W, 256);
-        Asserts.eq("屏幕高 240（需求 P-02）", Tuning.SCREEN_H, 240);
-        Asserts.eq("逻辑瓦片 16px（256/16=16 列）", Tuning.TILE, 16);
-        Asserts.eq("FPS 60（NTSC）", Tuning.FPS, 60);
+        Asserts.that("requireAssets() 无 ROM 时必须抛异常", threw,
+                "资源未就绪却放行了，会让渲染画出假图块");
     }
 
     /** 输入的「按下沿」必须与上一帧比较后得出。 */
