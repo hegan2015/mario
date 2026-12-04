@@ -182,6 +182,50 @@ public class World {
     public ExitPhase exitPhase = ExitPhase.NONE;
 
     /**
+     * 城堡关通关演出（VictoryMode）的任务号，照 asm:1113 {@code VictoryMode} +
+     * asm:1123 {@code VictoryModeSubroutines} 的跳表。
+     *
+     * <p>原版用 {@code OperMode = 2}（{@code VictoryModeValue}）与 {@code OperMode_Task}
+     * 两级索引；本移植只复刻城堡关这条路径，所以用单个枚举表达，序号与汇编跳表一一对应：
+     * <pre>
+     * 0 BRIDGE_COLLAPSE  OperMode_Task=0，塌桥期间不跑敌人（asm:1116 beq AutoPlayer）
+     * 1 SETUP            SetupVictoryMode    (asm:1135)
+     * 2 WALK             PlayerVictoryWalk   (asm:1145)
+     * 3 MESSAGES         PrintVictoryMessages(asm:1175)
+     * 4 END_WORLD        PlayerEndWorld      (asm:1232)
+     * </pre>
+     *
+     * <p>{@link #NONE} 表示没进演出（旗杆关不走这条路）。
+     */
+    public enum VictoryTask { NONE, BRIDGE_COLLAPSE, SETUP, WALK, MESSAGES, END_WORLD }
+
+    /** 当前通关演出任务号。 */
+    public VictoryTask victoryTask = VictoryTask.NONE;
+
+    /**
+     * 演出终点页，照 asm:1137-1139：{@code ScreenRight_PageLoc + 1}。
+     *
+     * <p>原版页号 = 世界坐标 / 256；玩家走到这一页且横向位置越过 {@code $60} 就停步。
+     */
+    public int destinationPageLoc;
+
+    /** 原版 {@code VictoryWalkControl}（asm:1147）：非 0 表示这一帧要往右走。 */
+    public int victoryWalkControl;
+
+    /** 原版 {@code PrimaryMsgCounter} / {@code SecondaryMsgCounter}（asm:1179-1180）。 */
+    public int primaryMsgCounter;
+    public int secondaryMsgCounter;
+
+    /** 原版 {@code WorldEndTimer}（asm:1225-1226）：倒计时到 0 才切世界。 */
+    public int worldEndTimer;
+
+    /** 选关标志，照 asm:1252-1254 {@code WorldSelectEnableFlag}；通关后按 B 置起。 */
+    public boolean worldSelectEnabled;
+
+    /** 打完全部 8 个世界（asm:1237-1240 的 world 8 分支）。 */
+    public boolean gameComplete;
+
+    /**
      * 升旗与结算状态机，照 asm:10453 {@code RunStarFlagObj} 的 {@code StarFlagTaskControl}。
      *
      * <p>五步与汇编的一一对应（asm:10461-10466 的跳表顺序）：
@@ -444,6 +488,11 @@ public class World {
             if (player.injuryTimer > 0) {
                 player.injuryTimer--;
             }
+            // asm:796-800 的区间计时器段（下标 $15-$23，每 $14 帧减 1）。
+            // WorldEndTimer = $07a1 落在该段（$07a1-$0780 = $21），因此是每 21 帧减 1。
+            if (worldEndTimer > 0) {
+                worldEndTimer--;
+            }
         }
         // 帧计时器（下标 ≤ $14）：asm:796-799 遇到 0 就跳过，不下溢。
         if (stompTimer > 0) {
@@ -502,6 +551,11 @@ public class World {
             // 这一帧不跑常规物理，否则下坠与重力会互相打断。
             return;
         }
+        // 城堡关 VictoryMode 只有 PlayerVictoryWalk 阶段跑物理（asm:1155 AutoControlPlayer）；
+        // 塌桥、SETUP、MESSAGES、END_WORLD 四个阶段原版只画不跑（asm:1120 PlayerGfxHandler）。
+        if (victoryTask != VictoryTask.NONE && victoryTask != VictoryTask.WALK) {
+            return;
+        }
         if (blinkFreezesControl()) {
             // 受伤闪烁前 16 帧：原版直接离开，不跑 PlayerCtrlRoutine（asm:5748）。
             return;
@@ -515,8 +569,12 @@ public class World {
         }
         // 通关演出期间强制右行，等价原版 AutoControlPlayer 写入 #$01（asm:5835）。
         // 上一帧输入同样给演出输入，避免真实的按下沿在这里触发跳跃/暂停。
-        Input in = exitPhase == ExitPhase.WALK ? EXIT_WALK_INPUT : currentInput;
-        Input prev = exitPhase == ExitPhase.WALK ? EXIT_WALK_INPUT : prevInput;
+        // 城堡关 VictoryMode 的 PlayerVictoryWalk（asm:1145）同样靠 AutoControlPlayer
+        // 驱动，判定条件与 {@link #needsVictoryWalk()} 一致，因此这一帧就走，不必等下一帧。
+        boolean forceWalk = exitPhase == ExitPhase.WALK
+                || (victoryTask == VictoryTask.WALK && needsVictoryWalk());
+        Input in = forceWalk ? EXIT_WALK_INPUT : currentInput;
+        Input prev = forceWalk ? EXIT_WALK_INPUT : prevInput;
         // 未核准时 Player.step 内部会先抛 IllegalStateException
         player.step(in, prev, this);
         if (player.landedThisFrame) {
@@ -526,6 +584,11 @@ public class World {
     }
 
     protected void stepCamera() {
+        // 演出期间滚动由 PlayerVictoryWalk 手动驱动（asm:1166 ScrollScreen），
+        // 常规跟随必须停，否则会和手动滚动互相拉扯。
+        if (victoryTask != VictoryTask.NONE) {
+            return;
+        }
         camera.update(player, tileMap, frame);
     }
 
@@ -556,6 +619,11 @@ public class World {
      */
     private void spawnDueEnemies() {
         if (enemySpawner.exhausted()) {
+            return;
+        }
+        // asm:10087 SetM2 → KillAllEnemies：塌桥结束后不再投放敌人。
+        // 原版是把敌人槽全清空且对象流已读完，这里用演出标志拦住投放。
+        if (victoryTask != VictoryTask.NONE) {
             return;
         }
         int slotsUsed = enemies.size();
@@ -973,6 +1041,11 @@ public class World {
         if (timerControl != 0) {
             return;
         }
+        // 城堡关通关演出期间时间冻结：原版此时 OperMode 已切到 VictoryMode(2)，
+        // 根本不会走 RunGameTimer（asm:5335）。
+        if (victoryTask != VictoryTask.NONE) {
+            return;
+        }
         if (gameEngineSubroutine < SUB_CTRL_THRESHOLD) {
             return;
         }
@@ -1127,6 +1200,11 @@ public class World {
         if (advanceExitSequence()) {
             return;
         }
+        // 城堡关 VictoryMode（asm:1113）：塌桥及其后的四个子任务。
+        // 一旦进入就不再回落做碰撞检测，否则每帧都会重复触发斧头分支。
+        if (stepVictoryMode()) {
+            return;
+        }
         // 塌桥演出优先于「已通关就收工」的判断：原版拆桥要逐块进行（asm:10096
         // RemoveBridge 每次只拆一块），若先因 levelComplete 返回，桥会停在第一块。
         if (bridgeCollapsing) {
@@ -1146,6 +1224,10 @@ public class World {
                 bridgeCollapseOffset = 0;
                 bridgeCollapseTimer = 0;
                 levelComplete = true;
+                // asm:12128 HandleAxeMetatile：把 OperMode 置 2（VictoryMode）、
+                // OperMode_Task 清 0。本移植用 victoryTask 表达同一件事：
+                // BRIDGE_COLLAPSE 即 OperMode_Task=0，塌桥期间不跑敌人（asm:1116）。
+                victoryTask = VictoryTask.BRIDGE_COLLAPSE;
                 emit(Event.Type.SCORE, "axe");
                 emit(Event.Type.SOUND, "axe");
                 tileMap.setTile(axeCol(), AXE_ROW, 0, TileMap.Collision.PASSABLE);
@@ -1495,9 +1577,13 @@ public class World {
     private void stepBridgeCollapse() {
         if (bridgeCollapseOffset >= BRIDGE_COLLAPSE_STEPS) {
             // 桥已整条拆完：清掉演出标志，否则它会一直为 true，外部无法
-            // 区分「正在塌」和「已经塌完」。原版此后进 VictoryMode，
-            // 本移植没有 Bowser 实体，塌完即为终点。
+            // 区分「正在塌」和「已经塌完」。
+            // asm:10087 SetM2：塌完后静音 + 清空所有敌人槽 + 任务号 +1，
+            // 于是从这里进入 VictoryMode 的第一个子任务 SETUP（asm:1123-1131）。
             bridgeCollapsing = false;
+            emit(Event.Type.SOUND, "silence");
+            enemies.clear();
+            victoryTask = VictoryTask.SETUP;
             return;
         }
         if (bridgeCollapseTimer > 0) {
@@ -1517,6 +1603,218 @@ public class World {
 
     /** 桥面块数，即 asm:10068 {@code BridgeCollapseData} 的桥面项数。 */
     private static final int BRIDGE_COLLAPSE_STEPS = 13;
+
+    // ---- 城堡关通关演出 VictoryMode（asm:1113-1258）----
+
+    /** 屏幕宽度（像素），原版一个 name table 的宽度。 */
+    private static final int SCREEN_PX = 256;
+
+    /** 玩家停步的横向位置，asm:1151 {@code cmp #$60}。 */
+    private static final int VICTORY_STOP_X = 0x60;
+
+    /** 滚动小数累加器，asm:1161-1165 {@code ScrollFractional += $80}，两帧滚 1 像素。 */
+    private int scrollFractional;
+
+    /**
+     * 推进通关演出，返回「这一帧是否由演出接管」。
+     *
+     * <p>任务号与汇编跳表一一对应（asm:1123-1131）：
+     * {@code BRIDGE_COLLAPSE} 是塌桥（{@code OperMode_Task}=0），
+     * 之后依次 {@code SETUP → WALK → MESSAGES → END_WORLD}。
+     */
+    private boolean stepVictoryMode() {
+        if (victoryTask == VictoryTask.NONE) {
+            return false;
+        }
+        switch (victoryTask) {
+            case BRIDGE_COLLAPSE -> {
+                if (bridgeCollapsing) {
+                    stepBridgeCollapse();
+                }
+            }
+            case SETUP -> stepVictorySetup();
+            case WALK -> stepVictoryWalk();
+            case MESSAGES -> stepVictoryMessages();
+            case END_WORLD -> stepVictoryEndWorld();
+            case NONE -> { }
+        }
+        return true;
+    }
+
+    /**
+     * asm:1135 {@code SetupVictoryMode}：算终点页、放城堡过关音乐、任务号 +1。
+     *
+     * <p>终点页 = {@code ScreenRight_PageLoc + 1}（asm:1137-1139）。
+     * 本移植按「屏幕右端所在页」= {@code (leftBound + 255) / 256} 换算。
+     */
+    private void stepVictorySetup() {
+        int rightPage = (camera.leftBound() + SCREEN_PX - 1) >>> 8;
+        // asm:1137-1138 原版把 DestinationPageLoc 设为屏幕右缘页号 +1。
+        // 但本移植的 TileMap 是**有限解码区**（1-4 只有 160 瓦片 = 2560px），
+        // 原版名表滚动默认这间房后面还有内容；照抄会算出页号 10，
+        // 把玩家一路推出地图右缘摔死（实测玩家 y 一直增大到死亡）。
+        // 因此把目标页钳到最后一块瓦片所在页，演出不越界。
+        int lastPage = Math.max(0, (tileMap.width() * Tuning.TILE - 1) >>> 8);
+        destinationPageLoc = Math.min(rightPage + 1, lastPage);
+        emit(Event.Type.SOUND, "winCastle");      // asm:1139-1140 EndOfCastleMusic
+        victoryTask = VictoryTask.WALK;
+    }
+
+    /**
+     * asm:1145 {@code PlayerVictoryWalk}：玩家右行、画面同步右滚，直到左页到达终点页
+     * 且玩家已过 {@code $60}。
+     *
+     * <p>「这一帧是否走」由 {@link #needsVictoryWalk()} 判定，玩家推进本身在
+     * {@link #stepPlayer()} 里完成（那里把输入换成强制右行，同一帧生效）；
+     * 这里只负责 {@code VictoryWalkControl} 与滚动，对应 asm:1156-1170。
+     */
+    private void stepVictoryWalk() {
+        // asm:1147-1155：位置未到就置 1，已到置 0。
+        victoryWalkControl = needsVictoryWalk() ? 1 : 0;
+
+        // asm:1158-1159：屏幕左页还没到终点页就继续滚。
+        int leftPage = camera.leftBound() >>> 8;
+        if (leftPage != destinationPageLoc) {
+            // asm:1161-1163：小数部分加 $80，进位即滚 1 像素。
+            scrollFractional += 0x80;
+            int scroll = scrollFractional >>> 8;
+            scrollFractional &= 0xff;
+            if (scroll != 0) {
+                camera.setLeftBound(camera.leftBound() + scroll);
+            }
+            // asm:1170：滚动期间强行把控制值置 1，留在本任务。
+            victoryWalkControl++;
+        }
+
+        // asm:1171-1173：控制值为 0 说明已经走到位，进下一个任务。
+        if (victoryWalkControl == 0) {
+            victoryTask = VictoryTask.MESSAGES;
+        }
+    }
+
+    /**
+     * 是否该继续右行，照 asm:1148-1155。
+     *
+     * <p>页号不等于终点页 → 走；页号相等但横向位置小于 {@code $60} → 也走。
+     */
+    private boolean needsVictoryWalk() {
+        int px = Fixed.px(player.x);
+        int page = px >>> 8;
+        int xOnPage = px & 0xff;
+        return page != destinationPageLoc || xOnPage < VICTORY_STOP_X;
+    }
+
+    /**
+     * asm:1175 {@code PrintVictoryMessages}：按世界号与计数器挑选感谢/结局文案，
+     * 全部打印完（主计数器到 7）后置 {@code WorldEndTimer = 6} 并进 {@code END_WORLD}。
+     *
+     * <p><b>未实现</b>：{@code CurrentPlayer} 的 Luigi 分支（asm:1193-1197）——
+     * 本移植只有 Mario，{@code CurrentPlayer} 恒为 0，因此永远选 "THANK YOU MARIO!"。
+     */
+    private void stepVictoryMessages() {
+        int world = level.world();
+        int msgNo = -1;                   // 要打印的消息号（$0c-$12）；-1 = 本帧不打印
+        boolean setTimer = false;
+
+        if (secondaryMsgCounter == 0) {                       // asm:1178-1179
+            int p = primaryMsgCounter;
+            int y = -1;                   // 「tay」之后 Y 的值；-1 = 走 IncMsgCounter
+            boolean toThankPlayer = false;
+
+            if (p == 0) {                                     // asm:1181 beq ThankPlayer
+                y = 0;
+                toThankPlayer = true;
+            } else if (p < 9) {                               // asm:1183-1184 残留比较
+                if (world != 8) {
+                    if (p >= 2) {                             // asm:1190-1192 MRetainerMsg
+                        y = p;
+                        toThankPlayer = true;
+                    }
+                } else if (p >= 3) {
+                    y = p - 1;                                // asm:1189 sbc #$01
+                    toThankPlayer = true;
+                }
+            }
+
+            if (toThankPlayer) {
+                // asm:1193-1198 ThankPlayer：Mario 时 Y 不加，直接 EvalForMusic。
+                if (y != 0) {
+                    y++;                                      // asm:1201 SecondPartMsg iny
+                    if (world != 8) {
+                        y--;                                  // asm:1204 dey
+                        if (y >= 4) {
+                            setTimer = true;                  // asm:1205-1206
+                        } else if (y >= 3) {
+                            y = -1;                           // asm:1207-1208 回 IncMsgCounter
+                        }
+                    }
+                }
+                if (!setTimer && y >= 0) {
+                    // asm:1209-1211 EvalForMusic：world 8 且 Y==3 先播胜利曲。
+                    if (y == 3 && world == 8) {
+                        emit(Event.Type.SOUND, "victory");
+                    }
+                    msgNo = y + 0x0c;                         // asm:1213-1215 adc #$0c
+                }
+            }
+        }
+
+        if (msgNo >= 0) {
+            emit(Event.Type.HUD, "victoryMessage=" + msgNo);
+        }
+
+        if (setTimer) {
+            // asm:1225-1227 SetEndTimer → IncModeTask_A，跳过 IncMsgCounter。
+            worldEndTimer = 0x06;
+            victoryTask = VictoryTask.END_WORLD;
+            return;
+        }
+
+        // asm:1216-1222 IncMsgCounter：副计数器 += 4，进位进主计数器。
+        int sum = secondaryMsgCounter + 4;
+        secondaryMsgCounter = sum & 0xff;
+        if (sum > 0xff) {
+            primaryMsgCounter = (primaryMsgCounter + 1) & 0xff;
+        }
+
+        // asm:1223-1227：主计数器到 7 才设世界结束计时。
+        if (primaryMsgCounter >= 7) {
+            worldEndTimer = 0x06;
+            victoryTask = VictoryTask.END_WORLD;
+        }
+    }
+
+    /**
+     * asm:1232 {@code PlayerEndWorld}：等 {@code WorldEndTimer} 归零后决定去哪。
+     *
+     * <p>world 1-7 → 进下一世界第 1 关（asm:1237-1247）；
+     * world 8 → 等玩家按 B（asm:1249-1257）。{@code TerminateGame} 的计分结算
+     * （asm:2914 起）本移植未搬，只置 {@link #gameComplete} 与选关标志。
+     */
+    private void stepVictoryEndWorld() {
+        if (worldEndTimer != 0) {
+            return;                                          // asm:1233-1234
+        }
+        if (level.world() >= LevelLoader.WORLDS) {
+            // asm:1235-1239 EndChkBButton：看 B 键
+            if (currentInput.run && !prevInput.run) {
+                worldSelectEnabled = true;                   // asm:1252-1254
+                lives = -1;                                  // asm:1255-1256 清命数
+                gameComplete = true;
+                gameOver = true;
+                emit(Event.Type.SOUND, "gameComplete");
+            }
+            return;
+        }
+        // asm:1242-1247：AreaNumber/LevelNumber 清零 → 世界号 +1 → 载入新 area
+        if (areaComplete) {
+            return;
+        }
+        nextWorld = level.world() + 1;
+        nextStage = 1;
+        areaComplete = true;
+        emit(Event.Type.AREA_COMPLETE, nextWorld + "-" + nextStage);
+    }
 
     /** 每塌一块的间隔帧数，asm:10099 {@code lda #$04}。 */
     private static final int BRIDGE_STEP_FRAMES = 4;

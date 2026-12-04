@@ -238,7 +238,9 @@ public final class MarioGame extends JPanel {
                     music.play(audio.MusicPlayer.Song.LEVEL_COMPLETE);
             case "timeup" -> music.play(audio.MusicPlayer.Song.TIME_UP);
             case "starpower" -> music.play(audio.MusicPlayer.Song.AREA_STAR);
-            case "oneup" -> music.play(audio.MusicPlayer.Song.VICTORY);
+            case "oneup", "victory" -> music.play(audio.MusicPlayer.Song.VICTORY);
+            // asm:1139-1140 EndOfCastleMusic：斧头塌桥后进 VictoryMode 时播的曲子。
+            case "winCastle" -> music.play(audio.MusicPlayer.Song.WIN_CASTLE);
             default -> { }        // 其余是短音效（币、踩、碎砖），不占配乐通道
         }
     }

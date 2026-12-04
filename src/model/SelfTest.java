@@ -32,6 +32,7 @@ public final class SelfTest {
         levelAddressing();
         levelLoading();
         flagpole();
+        castleVictoryMode();
         timerFreeze();
         injuryInvincibility();
         stompIgnoresVerticalOffset();
@@ -1214,6 +1215,135 @@ public final class SelfTest {
         Asserts.that("碰到斧头即通关", axe.levelComplete, "");
         Asserts.that("斧头通关入队 SCORE 事件", hasEventOfType(axe, World.Event.Type.SCORE), "");
         Asserts.that("斧头通关入队 SOUND 事件", hasEventOfType(axe, World.Event.Type.SOUND), "");
+    }
+
+    /**
+     * 城堡关通关演出 VictoryMode，照 asm:1113-1258。
+     *
+     * <p>覆盖五个任务号的推进顺序：塌桥 → SETUP → WALK → MESSAGES → END_WORLD，
+     * 以及「演出期间冻结计时器与摄像机」「world 1-7 推进到下一世界第 1 关」。
+     */
+    private static void castleVictoryMode() {
+        System.out.println("[World] 城堡关通关演出 VictoryMode");
+
+        Level castle = LevelLoader.load(1, 4);
+        World w = new World(castle);
+        Asserts.that("刚开局不在演出里", w.victoryTask == World.VictoryTask.NONE, "");
+
+        int axeCol = w.axeColumnForTest();
+        Asserts.that("1-4 能找到斧头列", axeCol >= 0, "");
+
+        // 真实游玩到斧头时相机已跟随玩家，leftBound 约在玩家左侧一个屏内。
+        // 这里必须先把相机摆到那个位置：否则触发点与相机脱节，
+        // 算出的终点页远离玩家，演出会把玩家推出地图并摔死（已实测）。
+        w.camera.setLeftBound(Math.max(0, axeCol * 16 - 128));
+
+        // 把玩家摆到斧头处，触发塌桥
+        w.player.x = Fixed.of(axeCol * 16 - (w.player.boxRight() - Fixed.px(w.player.x)) + 1, 0);
+        w.player.y = Fixed.of(6 * 16 - (w.player.boxTop() - Fixed.px(w.player.y)), 0);
+        w.step(Input.NONE);
+        Asserts.that("碰斧头进入塌桥任务", w.victoryTask == World.VictoryTask.BRIDGE_COLLAPSE,
+                "victoryTask=" + w.victoryTask);
+        Asserts.that("塌桥已开始", w.bridgeCollapsingForTest(), "");
+
+        // 计时器在演出期间必须冻结（原版此时不走 RunGameTimer）
+        int timeAtTrigger = w.timeLeft;
+        int guard = 0;
+        while (w.victoryTask == World.VictoryTask.BRIDGE_COLLAPSE && guard++ < 2000) {
+            w.step(Input.NONE);
+        }
+        Asserts.that("塌桥结束进入 SETUP", w.victoryTask != World.VictoryTask.BRIDGE_COLLAPSE,
+                "victoryTask=" + w.victoryTask);
+        Asserts.eq("演出期间关卡时间未递减", w.timeLeft, timeAtTrigger);
+        Asserts.that("塌桥结束不再标记塌陷中", !w.bridgeCollapsingForTest(), "");
+
+        // 塌桥结束后应立刻走完 SETUP 进 WALK
+        guard = 0;
+        while (w.victoryTask != World.VictoryTask.WALK && guard++ < 100) {
+            w.step(Input.NONE);
+        }
+        Asserts.that("进入 WALK 任务", w.victoryTask == World.VictoryTask.WALK,
+                "victoryTask=" + w.victoryTask);
+        Asserts.that("终点页已算出（屏幕右页+1）", w.destinationPageLoc > 0,
+                "destinationPageLoc=" + w.destinationPageLoc);
+
+        // 摄像机在演出期间由 WALK 手动驱动，不应被常规跟随覆盖
+        int leftBeforeWalk = w.camera.leftBound();
+        guard = 0;
+        while (w.victoryTask == World.VictoryTask.WALK && guard++ < 20000) {
+            w.step(Input.NONE);
+        }
+        Asserts.that("WALK 阶段能结束", w.victoryTask != World.VictoryTask.WALK,
+                "victoryTask=" + w.victoryTask);
+        Asserts.that("WALK 期间画面确实右滚", w.camera.leftBound() > leftBeforeWalk,
+                leftBeforeWalk + " -> " + w.camera.leftBound());
+
+        // WALK 结束后进入消息阶段
+        Asserts.that("进入 MESSAGES 任务", w.victoryTask == World.VictoryTask.MESSAGES,
+                "victoryTask=" + w.victoryTask);
+
+        // 消息阶段应该打出 0x0c（THANK YOU MARIO!）
+        boolean sawFirstMsg = false;
+        guard = 0;
+        while (w.victoryTask == World.VictoryTask.MESSAGES && guard++ < 5000) {
+            for (World.Event e : w.events) {
+                if (e.type == World.Event.Type.HUD && "victoryMessage=12".equals(e.detail)) {
+                    sawFirstMsg = true;
+                }
+            }
+            w.step(Input.NONE);
+        }
+        Asserts.that("打出第一条消息 $0c", sawFirstMsg, "");
+        Asserts.that("消息阶段结束后进 END_WORLD",
+                w.victoryTask == World.VictoryTask.END_WORLD, "victoryTask=" + w.victoryTask);
+
+        // END_WORLD：world 1-7 应推进到下一世界第 1 关
+        guard = 0;
+        while (!w.areaComplete && guard++ < 2000) {
+            w.step(Input.NONE);
+        }
+        Asserts.that("world 1-4 通关后标记切关", w.areaComplete, "");
+        Asserts.eq("下一世界是 2", w.nextWorld, 2);
+        Asserts.eq("下一关是 1", w.nextStage, 1);
+        Asserts.that("未误标全游戏通关", !w.gameComplete, "");
+
+        // asm:1235-1256：world 8 不走切关，而是等 B 键后才结束整局。
+        World w8 = triggerAxe(8, 4);
+        guard = 0;
+        while (w8.victoryTask != World.VictoryTask.END_WORLD && guard++ < 30000) {
+            w8.step(Input.NONE);
+        }
+        Asserts.that("8-4 走到 END_WORLD", w8.victoryTask == World.VictoryTask.END_WORLD,
+                "victoryTask=" + w8.victoryTask);
+        Asserts.that("8-4 不按 B 不结束", !w8.gameComplete && !w8.areaComplete, "");
+
+        // asm:1233-1234：WorldEndTimer 未归零前根本不看 B 键，先等它走完。
+        Asserts.eq("进 END_WORLD 时 WorldEndTimer 装载 6", w8.worldEndTimer, 6);
+        guard = 0;
+        while (w8.worldEndTimer != 0 && guard++ < 1000) {
+            w8.step(Input.NONE);
+        }
+        Asserts.eq("WorldEndTimer 最终归零", w8.worldEndTimer, 0);
+        Asserts.that("EndTimer 走完前不判通关", !w8.gameComplete, "");
+
+        // B 键在 Input 里就是 run 位；需要一帧间隔形成按下沿。
+        w8.step(Input.NONE);
+        w8.step(new Input(false, false, false, false, true, false));
+        Asserts.that("按 B 后全游戏通关", w8.gameComplete, "");
+        Asserts.eq("通关后命数清零为 -1", w8.lives, -1);
+        Asserts.that("通关后开放世界选择", w8.worldSelectEnabled, "");
+    }
+
+    /** 把玩家摆到斧头处触发塌桥，相机按真实跟随位置摆好。 */
+    private static World triggerAxe(int world, int stage) {
+        Level castle = LevelLoader.load(world, stage);
+        World w = new World(castle);
+        int axeCol = w.axeColumnForTest();
+        w.camera.setLeftBound(Math.max(0, axeCol * 16 - 128));
+        w.player.x = Fixed.of(axeCol * 16 - (w.player.boxRight() - Fixed.px(w.player.x)) + 1, 0);
+        w.player.y = Fixed.of(6 * 16 - (w.player.boxTop() - Fixed.px(w.player.y)), 0);
+        w.step(Input.NONE);
+        return w;
     }
 
     /**
