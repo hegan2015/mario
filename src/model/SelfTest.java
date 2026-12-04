@@ -24,6 +24,7 @@ public final class SelfTest {
         frameOrder();
         frameClock();
         horizontalPhysics();
+        verticalPhysics();
 
         System.exit(Asserts.summary());
     }
@@ -491,7 +492,7 @@ public final class SelfTest {
         // Player_State≠0 且 abs<AIR_FAST_SPEED → ChkRFast（y=1,temp=1），
         // 无方向输入时 LRAir 直接跳过 ImposeFriction，速度不变。
         Player a = new Player();
-        a.onGround = false;
+        a.playerState = Player.STATE_FALL;
         a.phys = Player.Phys.FALL;
         a.movingDir = 1;
         a.facingDir = 1;
@@ -513,15 +514,112 @@ public final class SelfTest {
         Asserts.eq("下+右：地面方向位作废，不加速", c.vx, 0);
     }
 
+    /** 竖直起跳一次，返回最大上升高度（1/16 像素）。{@code holdA} 决定全程是否按住 A。 */
+    private static int jumpApex(boolean holdA) {
+        Player p = new Player();
+        p.playerState = Player.STATE_GROUND;
+        p.xSpeedAbs = 0;
+        int y0 = p.y;
+
+        Input press = new Input(false, false, false, false, false, true);
+        p.playerPhysicsSub(press, Input.NONE);
+
+        // 起跳帧 A 已按下；按住时后续帧 A 仍在，故 prev 也给 press。
+        Input frame = holdA ? press : Input.NONE;
+        int minY = p.y;
+        for (int i = 0; i < 300; i++) {
+            p.updateVertical(frame, frame);
+            minY = Math.min(minY, p.y);
+            if (p.vy >= 0 && p.y >= y0) {
+                break;      // 已落回起跳点，上升阶段结束
+            }
+        }
+        return y0 - minY;
+    }
+
+    /** 垂直物理：起跳初始化、重力积分、可变跳跃高度、终端速度。 */
+    private static void verticalPhysics() {
+        System.out.println("[Player] 垂直物理（JumpMForce/FallMForce，8.8 定点）");
+
+        // ---- 1) 地面起跳初始化（水平静止 → 档位 0） ----
+        Player p = new Player();
+        p.playerState = Player.STATE_GROUND;
+        p.xSpeedAbs = 0;
+        int y0 = p.y;
+        Input jump = new Input(false, false, false, false, false, true);
+        p.playerPhysicsSub(jump, Input.NONE);
+
+        Asserts.eq("起跳：Player_State 转为跳跃(1)", p.playerState, Player.STATE_JUMP);
+        Asserts.eq("起跳：vy = PlayerYSpdData[0] = -4", p.vy, Tuning.PLAYER_Y_SPD[0]);
+        Asserts.eq("起跳：vyFraction = InitMForceData[0] = 0", p.vyFraction, Tuning.INIT_M_FORCE[0]);
+        Asserts.eq("起跳：上升力 = JumpMForceData[0]", p.verticalForce, Tuning.JUMP_M_FORCE[0]);
+        Asserts.eq("起跳：下落力 = FallMForceData[0]", p.verticalForceDown, Tuning.FALL_M_FORCE[0]);
+        Asserts.eq("起跳：JumpSwimTimer = $20", p.jumpSwimTimer, Tuning.JUMP_TIMER);
+        Asserts.eq("起跳：位置小数清零", p.yDummy, 0);
+        Asserts.eq("起跳：记录起跳点", p.jumpOriginY, y0);
+
+        // ---- 2) 起跳后一帧：位置用加速前的 vy，重力只进小数 ----
+        int yBefore = p.y;
+        p.updateVertical(jump, jump);
+        Asserts.eq("按住 A：首帧仍用上升力", p.verticalForce, Tuning.JUMP_M_FORCE[0]);
+        Asserts.eq("按住 A：首帧上移 4 像素", yBefore - p.y, 4 * Fixed.PIXEL);
+        Asserts.eq("按住 A：首帧 vy 未变（重力先进小数）", p.vy, -4);
+        Asserts.eq("按住 A：首帧 vyFraction = $20", p.vyFraction, 0x20);
+
+        // ---- 3) 按住 A 的跳跃更高（可变跳跃高度的核心结论） ----
+        int heldHeight = jumpApex(true);
+        int tapHeight = jumpApex(false);
+        Asserts.that("按住 A 比松开 A 跳得高", heldHeight > tapHeight,
+                "held=" + heldHeight + " tap=" + tapHeight);
+        Asserts.that("松开 A 矮至少 8 像素", heldHeight - tapHeight > 8 * Fixed.PIXEL,
+                "held=" + heldHeight + " tap=" + tapHeight);
+
+        // ---- 4) 下落终端速度锁在 MAX_FALL_SPEED，且不越界 ----
+        Player f = new Player();
+        f.playerState = Player.STATE_FALL;
+        f.vy = 0;
+        f.vyFraction = 0;
+        int maxSeen = 0;
+        for (int i = 0; i < 240; i++) {
+            f.updateVertical(Input.NONE, Input.NONE);
+            maxSeen = Math.max(maxSeen, f.vy);
+        }
+        Asserts.eq("下落峰值速度 = MAX_FALL_SPEED(4)", maxSeen, Tuning.MAX_FALL_SPEED);
+        Asserts.eq("下落 240 帧后仍锁在上限", f.vy, Tuning.MAX_FALL_SPEED);
+
+        // ---- 5) 空中禁止二段跳（非游泳态） ----
+        Player a = new Player();
+        a.playerState = Player.STATE_JUMP;
+        a.vy = -3;
+        a.jumpSwimTimer = 5;
+        a.swimming = false;
+        a.playerPhysicsSub(jump, Input.NONE);   // A 按下沿
+        Asserts.eq("空中非游泳态：按 A 不改 vy", a.vy, -3);
+        Asserts.eq("空中非游泳态：状态不变", a.playerState, Player.STATE_JUMP);
+
+        // ---- 6) 起跳档位随水平速度提升（asm:6095-6107 的比较链） ----
+        int[] speeds = {0, 0x09, 0x10, 0x19, 0x1c};
+        int[] expectTier = {0, 1, 2, 3, 4};
+        for (int i = 0; i < speeds.length; i++) {
+            Player q = new Player();
+            q.playerState = Player.STATE_GROUND;
+            q.xSpeedAbs = speeds[i];
+            q.playerPhysicsSub(jump, Input.NONE);
+            Asserts.eq("水平速度 $" + Integer.toHexString(speeds[i]) + " → 跳跃档位 " + expectTier[i],
+                    q.verticalForce, Tuning.JUMP_M_FORCE[expectTier[i]]);
+        }
+    }
+
     /** 站在地上、朝右、静止的玩家。 */
     private static Player grounded() {
         Player p = new Player();
-        p.onGround = true;
+        p.playerState = Player.STATE_GROUND;
         p.phys = Player.Phys.GROUND;
         p.facingDir = 1;
         p.movingDir = 1;
         return p;
     }
+
 
     /** 让累加器跑 {@code calls} 次，每次喂 {@code nanos}，返回逻辑总步数。 */
     private static int runFor(FrameClock c, int calls, long nanos) {

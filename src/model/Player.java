@@ -45,8 +45,48 @@ public final class Player {
     public int xSubPixel;
     /** |vx| 的无符号字节值 = 原版 {@code Player_XSpeedAbsolute}，只由 ImposeFriction 写入。 */
     public int xSpeedAbs;
-    /** 垂直速度（定点/帧）。 */
+
+    // ---- 垂直速度：原版三字节 8.8 结构（smbdis.asm:7693-7730 ImposeGravity） ----
+    //
+    // 与水平的 4.4 不同精度，别混用。物理意义：速度 = vy + vyFraction/256 像素/帧，
+    // yDummy 是把 vyFraction 积分成整像素进位的累加器（等价于位置的小数部分）。
+
+    /** 垂直速度整数部分 = 原版 {@code SprObject_Y_Speed}，有符号 8 位，单位整像素/帧。 */
     public int vy;
+    /** 垂直速度小数部分 = 原版 {@code SprObject_Y_MoveForce}，无符号 8 位，单位 1/256 像素/帧。 */
+    public int vyFraction;
+    /** 位置亚像素进位累加器 = 原版 {@code SprObject_YMF_Dummy}，无符号 8 位。 */
+    public int yDummy;
+
+    /** 本帧生效的垂直力 = 原版 {@code VerticalForce}（上升用）。 */
+    public int verticalForce;
+    /** 下落垂直力 = 原版 {@code VerticalForceDown}，起跳时按档位写入；未起跳时用入口初值。 */
+    public int verticalForceDown = Tuning.INIT_VERTICAL_FORCE_DOWN;
+
+    /** 原版 {@code JumpSwimTimer}（$0782，属帧计时器组，每帧自减）。 */
+    public int jumpSwimTimer;
+    /** 原版 {@code DiffToHaltJump}，起跳时置 1，上升不足该像素数即转入下落。 */
+    public int diffToHaltJump;
+    /** 起跳点 y（定点，1/16 像素）= 原版 {@code JumpOrigin_Y_Position}。 */
+    public int jumpOriginY;
+
+    /** 原版 {@code SwimmingFlag}：水关中游泳。 */
+    public boolean swimming;
+    /** 原版 {@code Whirlpool_Flag}：漩涡，仅影响起跳档位取 6。 */
+    public boolean whirlpool;
+
+    /**
+     * 原版 {@code Player_State}：0=地面，1=跳跃/游泳，2=下落，3=攀爬。
+     *
+     * <p>它与 {@link #phys} 不是一回事：`phys` 是设计层的表现状态枚举，
+     * 本字段是反汇编里那个字节，物理分支严格按它走。
+     */
+    public int playerState = STATE_GROUND;
+
+    public static final int STATE_GROUND = 0;
+    public static final int STATE_JUMP = 1;
+    public static final int STATE_FALL = 2;
+    public static final int STATE_CLIMB = 3;
 
     /** 朝向：+1 右 / -1 左（渲染用；原版 PlayerFacingDir 是 1/2/3，见 {@link #facingDir}）。 */
     public int facing = 1;
@@ -83,8 +123,10 @@ public final class Player {
     /** 通用计时器（无敌、变身冻结等，语义随 life 变化）。 */
     public int timer;
 
-    /** 是否着地（由碰撞解算写入）。等价原版 {@code Player_State == 0}。 */
-    public boolean onGround;
+    /** 是否着地。等价原版 {@code Player_State == 0}，故不设独立字段，避免两个真相。 */
+    public boolean onGround() {
+        return playerState == STATE_GROUND;
+    }
 
     /** 蹲下标志（原版 CrouchingFlag）。仅大 Mario 有效。 */
     public boolean crouching;
@@ -109,8 +151,14 @@ public final class Player {
 
         // --- 以下为 P1 起逐步填充的实现骨架，全部依赖 Tuning 中待核准的常量 ---
 
-        // 1) 水平：加速/摩擦/转向（SKID），夹到 MAX_WALK / MAX_RUN
-        updateHorizontal(in);
+        // 0) asm:6042 PlayerPhysicsSub：帧计时器自减 + 跳跃启动。
+        //    必须排在水平之前——起跳会把 Player_State 改成 1，而 X_Physics 要用它选档。
+        playerPhysicsSub(in, prev);
+
+        // 1) 水平：加速/摩擦/转向（SKID），夹到 MAX_RIGHT_SPEED / MAX_LEFT_SPEED
+        if (playerState != STATE_CLIMB) {
+            updateHorizontal(in);
+        }
 
         // 2) 垂直：重力（上升/下落不同）、跳跃初速与按住加成、终端速度
         updateVertical(in, prev);
@@ -132,6 +180,73 @@ public final class Player {
         if (in.left) b |= Tuning.PAD_LEFT;
         if (in.right) b |= Tuning.PAD_RIGHT;
         return b;
+    }
+
+    /**
+     * 起跳启动与帧计时器，照 smbdis.asm:6042 {@code PlayerPhysicsSub}。
+     *
+     * <p><b>必须排在水平物理之前</b>：起跳会把 {@code Player_State} 置 1（跳跃），
+     * 而 asm:6119 {@code X_Physics} 按它选水平速度上限。顺序颠倒则起跳当帧仍按地面档加速。
+     *
+     * <p>本方法只管「按下沿」那一帧的事；按住 A 的续力属于 {@link #selectVerticalForce}
+     * （原版在 JumpSwimSub 里，是每帧的力选择，不是事件）。
+     */
+    void playerPhysicsSub(Input in, Input prev) {
+        // asm:790-800 DecTimers：JumpSwimTimer（$0782）属帧计时器组，每帧自减，到 0 为止。
+        if (jumpSwimTimer > 0) {
+            jumpSwimTimer--;
+        }
+
+        // 攀爬态由上/下键驱动，物理路径完全不同，P1 未实现。
+        if (playerState == STATE_CLIMB) {
+            return;
+        }
+
+        // asm:6070-6075 CheckForJumping：只在 A 键按下沿起跳，按住不会连跳。
+        boolean aNow = (joypadBits(in) & Tuning.PAD_A) != 0;
+        boolean aPrev = (joypadBits(prev) & Tuning.PAD_A) != 0;
+        if (!aNow || aPrev) {
+            return;
+        }
+
+        // asm:6077-6083 ProcJumping：地面随便跳；空中仅游泳态且以下之一才允许。
+        if (playerState != STATE_GROUND) {
+            if (!swimming) {
+                return;
+            }
+            boolean timerLive = jumpSwimTimer != 0;
+            boolean falling = vy >= 0;
+            if (!timerLive && !falling) {
+                return;
+            }
+        }
+
+        // asm:6085-6093 InitJS：清速度小数与位置小数，记录起跳点。
+        jumpSwimTimer = Tuning.JUMP_TIMER;
+        yDummy = 0;
+        vyFraction = 0;
+        jumpOriginY = y;
+        playerState = STATE_JUMP;
+
+        // asm:6095-6107：起跳档位按「上一帧末」的水平速度定（xSpeedAbs 由水平物理写）。
+        int tier = 0;
+        for (int bracket : Tuning.JUMP_SPEED_BRACKETS) {
+            if (xSpeedAbs >= bracket) {
+                tier++;
+            }
+        }
+
+        diffToHaltJump = 1;
+
+        // asm:6109-6117：游泳固定走 5，有漩涡走 6；普通跳跃保留 0-4。
+        if (swimming) {
+            tier = whirlpool ? 6 : 5;
+        }
+
+        verticalForce = Tuning.JUMP_M_FORCE[tier];
+        verticalForceDown = Tuning.FALL_M_FORCE[tier];
+        vyFraction = Tuning.INIT_M_FORCE[tier];
+        vy = Tuning.PLAYER_Y_SPD[tier];
     }
 
     /**
@@ -159,13 +274,13 @@ public final class Player {
 
         // asm:5573-5582：地面且「下」与左右同按时，方向位全部作废（蹲下优先）。
         // 注意原版同时清空 Up_Down_Buttons，故此刻 CrouchingFlag 也为 0（原版怪癖，照搬）。
-        if (onGround && (pad & Tuning.PAD_DOWN) != 0 && lr != 0) {
+        if (onGround() && (pad & Tuning.PAD_DOWN) != 0 && lr != 0) {
             lr = 0;
         }
 
         computeSpeedLimits(pad, lr);
 
-        if (onGround) {
+        if (onGround()) {
             getPlayerAnimSpeed(pad);
             // asm:5903-5906：按方向键即改写朝向（原版直接存按键位，故可为 3）
             if (lr != 0) {
@@ -200,7 +315,7 @@ public final class Player {
         int temp = 0;
         boolean chkRFast = false;
 
-        if (onGround) {
+        if (onGround()) {
             y = 1;                                            // asm:6135
             if (waterArea) {
                 chkRFast = true;                              // asm:6137-6139
@@ -354,11 +469,80 @@ public final class Player {
     }
 
 
-    private void updateVertical(Input in, Input prev) {
-        // 【待 ROM 核准】实现在 P1，数值取自 Tuning：
-        // JUMP_INIT / JUMP_INIT_VX_FACTOR / JUMP_HOLD_BONUS /
-        // GRAVITY_RISE / GRAVITY_FALL / MAX_FALL
-        throw new UnsupportedOperationException("P1 实现：垂直物理");
+    /**
+     * 一帧垂直物理，照 smbdis.asm:5921 {@code JumpSwimSub} + asm:7697 {@code ImposeGravity}。
+     *
+     * <p><b>精度</b>（与水平的 4.4 不同，别混用）：速度是 8.8 ——
+     * {@link #vy} 为有符号整数部分（整像素/帧），{@link #vyFraction} 为小数部分（1/256 像素/帧）。
+     * 位置整数部分落进 {@link #y}，1/256 的位置余数留在 {@link #yDummy}
+     * （原版 {@code SprObject_YMF_Dummy}）。
+     */
+    void updateVertical(Input in, Input prev) {
+        selectVerticalForce(in, prev);
+        imposeGravity();
+    }
+
+    /**
+     * 选本帧生效的重力，照 smbdis.asm:5921 {@code JumpSwimSub}。
+     *
+     * <p>可变跳跃高度的全部机关在这里：上升时用小重力（JumpMForce），一旦松开 A
+     * 就换成大重力（FallMForce），上升很快被抵消，于是跳得矮。
+     */
+    private void selectVerticalForce(Input in, Input prev) {
+        // asm:5923-5925：已在下降，直接用下落重力，不必看 A 键。
+        if (vy >= 0) {
+            verticalForce = verticalForceDown;
+            return;
+        }
+
+        // asm:5926-5932：本帧与上帧都按住 A 才保持上升力。
+        // 注意要求「两帧都按住」——中途补按 A 无法延长跳跃，这是原版行为。
+        boolean aNow = (joypadBits(in) & Tuning.PAD_A) != 0;
+        boolean aPrev = (joypadBits(prev) & Tuning.PAD_A) != 0;
+        if (aNow && aPrev) {
+            return;
+        }
+
+        // asm:5931-5934：已松开 A。上升不足 DiffToHaltJump 像素时仍用上升力，
+        // 超过则 dump 成下落力。
+        int risenPx = Fixed.px(jumpOriginY) - Fixed.px(y);
+        if (risenPx < diffToHaltJump) {
+            return;
+        }
+        verticalForce = verticalForceDown;
+    }
+
+    /**
+     * 重力积分，逐句照 smbdis.asm:7697 {@code ImposeGravity}。
+     *
+     * <p><b>顺序要害</b>：原版先拿「本帧加速前」的 vy 去移动位置，之后才加速。
+     * 把两步调换会让上升/下落各差一帧的速度，整条轨迹分叉。
+     */
+    private void imposeGravity() {
+        // asm:7699-7703：位置小数 += 速度小数，进位留给下面的位置积分。
+        int fracSum = (yDummy & 0xff) + (vyFraction & 0xff);
+        yDummy = fracSum & 0xff;
+        int carry = fracSum >> 8;
+
+        // asm:7705-7715：位置 += vy + 进位。y 以 1/16 存储，故乘回 16；
+        // 1/256 的位置余数已留在 yDummy，不会丢。
+        int deltaPx = signedByte(vy) + carry;
+        y += deltaPx * Fixed.PIXEL;
+
+        // asm:7717-7723：重力加进速度小数，进位进速度整数。
+        int addSum = (vyFraction & 0xff) + (verticalForce & 0xff);
+        vyFraction = addSum & 0xff;
+        vy = signedByte(vy + (addSum >> 8));
+
+        // asm:7724-7731：下落终端速度。必须「速度到上限」且「小数过半」同时成立才夹，
+        // 只判前者会让终端速度提前一帧到位。
+        if (vy >= Tuning.MAX_FALL_SPEED && vyFraction >= 0x80) {
+            vy = Tuning.MAX_FALL_SPEED;
+            vyFraction = 0;
+        }
+
+        // asm:7733-7760 处理上升力 $01，而玩家这一路 asm:7595 传入的是 #$00，
+        // 故对玩家恒不执行，不实现。
     }
 
     private void resolveCollisions(TileMap map) {

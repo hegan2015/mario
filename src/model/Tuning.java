@@ -179,14 +179,18 @@ public final class Tuning {
 
     /**
      * 可变跳跃高度门限：上升高度超过此值后，松开 A 就立刻转为下落。
-     * 出处 smbdis.asm:5932 {@code cmp DiffToHaltJump}，diff 初值见 smbdis.asm:6024 附近常量定义。
-     */
-    /**
-     * 可变跳跃高度门限：上升高度超过此值后，松开 A 就立刻转为下落。
      * 出处 smbdis.asm:5933 {@code cmp DiffToHaltJump}；值由 smbdis.asm:6109-6111
      * {@code lda #$01 / sta DiffToHaltJump} 设定。
      */
     public static final int DIFF_TO_HALT_JUMP = 1;
+
+    /**
+     * 关卡入口初始化时的下落力（玩家还没起跳就走出平台时用的重力）。
+     * 出处 smbdis.asm:2835-2837 {@code lda #$28 / sta VerticalForceDown}。
+     *
+     * <p>没有这个初值，未起跳就坠落的新玩家重力为 0，会悬空不动。
+     */
+    public static final int INIT_VERTICAL_FORCE_DOWN = 0x28;
 
     /**
      * 水中上升到水面时的垂直力。
