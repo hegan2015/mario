@@ -111,9 +111,15 @@ public final class Item {
      * {@code Enemy_Y_Position = Block_Y_Position - 8}（asm:7136-7141）。
      * 少减的那 8 像素让道具初始半埋在块里，靠上升段钻出来。
      *
+     * <p><b>坐标空间</b>：与 {@link Player}、{@link TileMap} 同一个逻辑空间——
+     * 世界 y=0 是屏幕顶端，状态栏占 0..{@link Tuning#STATUS_BAR_HEIGHT}，
+     * 瓦片第 r 行占 {@code [32+16r, 32+16r+16)}。调用方传的 {@code blockY}
+     * 因此必须是<b>绝对像素</b>（块顶 = {@code 32 + 行号 × 16}），
+     * 不是「行号 × 16」。
+     *
      * @param type    道具种类
      * @param blockX  被顶块的左上角 x（像素）
-     * @param blockY  被顶块的左上角 y（像素）
+     * @param blockY  被顶块的左上角 y（像素，逻辑空间）
      */
     public static Item spawnedFromBlock(Type type, int blockX, int blockY) {
         return new Item(type, blockX * Fixed.PIXEL, (blockY - 8) * Fixed.PIXEL);
@@ -212,7 +218,7 @@ public final class Item {
         // 水平
         int nx = x + movingDir * (WALK_SPEED * Fixed.PIXEL);
         int dirLeft = movingDir > 0 ? Fixed.px(nx) + SIZE - 1 : Fixed.px(nx);
-        int dirTy = Fixed.px(y) / 16;
+        int dirTy = rowOf(Fixed.px(y));
         int dirTx = dirLeft / 16;
         if (isSolid(map, dirTx, dirTy) || isSolid(map, dirTx, dirTy + 1)) {
             movingDir = -movingDir;                              // 撞墙掉头
@@ -222,10 +228,10 @@ public final class Item {
         // 竖直：重力 + 落地夹停
         vy = Math.min(vy + 1, MAX_FALL);
         int ny = y + vy * Fixed.PIXEL;
-        int bottomTy = (Fixed.px(ny) + SIZE - 1) / 16;
+        int bottomTy = rowOf(Fixed.px(ny) + SIZE - 1);
         if (isSolid(map, Fixed.px(x) / 16, bottomTy) || isSolid(map, (Fixed.px(x) + SIZE - 1) / 16, bottomTy)) {
-            // 对齐到地面：块顶 = bottomTy*16
-            y = (bottomTy * 16 - SIZE) * Fixed.PIXEL;
+            // 对齐到地面：块顶 = rowTop(bottomTy)
+            y = (rowTop(bottomTy) - SIZE) * Fixed.PIXEL;
             vy = 0;
         } else {
             y = ny;
@@ -240,7 +246,7 @@ public final class Item {
     private void stepJumping(TileMap map) {
         int nx = x + movingDir * (WALK_SPEED * Fixed.PIXEL);
         int dirLeft = movingDir > 0 ? Fixed.px(nx) + SIZE - 1 : Fixed.px(nx);
-        int dirTy = Fixed.px(y) / 16;
+        int dirTy = rowOf(Fixed.px(y));
         int dirTx = dirLeft / 16;
         if (isSolid(map, dirTx, dirTy) || isSolid(map, dirTx, dirTy + 1)) {
             movingDir = -movingDir;
@@ -249,13 +255,26 @@ public final class Item {
         }
         vy = Math.min(vy + 1, MAX_FALL);
         int ny = y + vy * Fixed.PIXEL;
-        int bottomTy = (Fixed.px(ny) + SIZE - 1) / 16;
+        int bottomTy = rowOf(Fixed.px(ny) + SIZE - 1);
         if (isSolid(map, Fixed.px(x) / 16, bottomTy) || isSolid(map, (Fixed.px(x) + SIZE - 1) / 16, bottomTy)) {
-            y = (bottomTy * 16 - SIZE) * Fixed.PIXEL;
+            y = (rowTop(bottomTy) - SIZE) * Fixed.PIXEL;
             vy = STAR_BOUNCE_VY;                                 // asm:10090 弹起
         } else {
             y = ny;
         }
+    }
+
+    /**
+     * 逻辑像素 y → 瓦片行号。状态栏不计入地块（{@link Tuning#STATUS_BAR_HEIGHT}），
+     * 与 {@link Player} 的块缓冲换算口径一致。
+     */
+    private static int rowOf(int py) {
+        return (py - Tuning.STATUS_BAR_HEIGHT) >> 4;
+    }
+
+    /** 瓦片行号 → 该行顶边的逻辑像素 y。{@link #rowOf} 的逆运算。 */
+    private static int rowTop(int row) {
+        return (row << 4) + Tuning.STATUS_BAR_HEIGHT;
     }
 
     private static boolean isSolid(TileMap map, int tx, int ty) {

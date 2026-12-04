@@ -716,10 +716,10 @@ public final class Player {
      */
     void resolveCollisions(TileMap map) {
         // asm:11931-11936 ChkCollSize：先定块缓冲偏移。
-        // 指令语义（注释与指令矛盾，以指令为准）：蹲下或大 Mario → 组 2；
-        // 小 Mario → 组 0；小 Mario 且游泳 → 组 1。
+        // 指令语义：蹲下 → 组 2；小 Mario → 组 2；大 Mario 游泳 → 组 1、否则 组 0
+        // 组别判反会让头部探测点整体偏一格：小 Mario 会在离块还差 16px 时就判撞头，跳跃高度只剩 23px。
         int group;
-        if (crouching || form != Form.SMALL) {
+        if (crouching || form == Form.SMALL) {
             group = 2;
         } else {
             group = swimming ? 1 : 0;
@@ -948,6 +948,44 @@ public final class Player {
         Tuning.requireApproved();
         int[] row = Tuning.bboxRow(bboxCtrl());
         return row[3] - row[1];
+    }
+
+    /**
+     * 碰撞盒左边界（世界像素）。
+     *
+     * <p>照 asm:12854 {@code BoundingBoxCore}：盒四条边都是「精灵位置 + 行内偏移」，
+     * 不是「位置 + 宽度」。行数据顺序为 left/top/right/bottom（asm:12945
+     * {@code BoundBoxCtrlData}）。
+     *
+     * <p>{@code x}/{@code y} 是 16×32 精灵框的左上角，所以：
+     * <ul>
+     *   <li>小 Mario 行 {@code $00} = {2,8,14,32} → 盒 {@code [x+2, x+14] x [y+8, y+32]}</li>
+     *   <li>大 Mario 行 {@code $01} = {3,20,13,32} → 盒 {@code [x+3, x+13] x [y+20, y+32]}</li>
+     * </ul>
+     * 只按 {@code [x, x+width]} 取盒会丢掉 top 偏移，使盒整体比精灵框高出一截：
+     * 大 Mario 的盒底会停在离脚底 20px 处，于是走路穿过 Goomba 也不掉血。
+     */
+    public int boxLeft() {
+        Tuning.requireApproved();
+        return Fixed.px(x) + Tuning.bboxRow(bboxCtrl())[0];
+    }
+
+    /** 碰撞盒上边界（世界像素），= y + 行数据的 top 偏移。见 {@link #boxLeft()}。 */
+    public int boxTop() {
+        Tuning.requireApproved();
+        return Fixed.px(y) + Tuning.bboxRow(bboxCtrl())[1];
+    }
+
+    /** 碰撞盒右边界（世界像素），= x + 行数据的 right 偏移。见 {@link #boxLeft()}。 */
+    public int boxRight() {
+        Tuning.requireApproved();
+        return Fixed.px(x) + Tuning.bboxRow(bboxCtrl())[2];
+    }
+
+    /** 碰撞盒下边界（世界像素），= y + 行数据的 bottom 偏移。小/大均为 y+32，即脚底。 */
+    public int boxBottom() {
+        Tuning.requireApproved();
+        return Fixed.px(y) + Tuning.bboxRow(bboxCtrl())[3];
     }
 
     /**

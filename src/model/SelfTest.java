@@ -696,10 +696,10 @@ public final class SelfTest {
         Asserts.that("走出平台边缘：未被吸附", Fixed.px(p2.y) == 100, "y=" + Fixed.px(p2.y));
 
         // ---- 撞头：正在上升且头顶实心 ----
-        // y=105 → 头探 y=109 → 行 (109-32)/16=4，列 (100+8)/16=6
-        // 侧面探在行 5/6，脚探在行 6，故只放 (6,4) 一块，避免串扰
+        // 小 Mario 走组 2，头探点 = y + Y_Adder[14](18) = 123 → 行 (123-32)/16=5，列 (100+8)/16=6
+        // 侧面探在行 5/6，脚探在行 6，故只放 (6,5) 一块，避免串扰
         TileMap ceiling = new TileMap(16, 13);
-        ceiling.setTile(6, 4, 1, TileMap.Collision.SOLID);
+        ceiling.setTile(6, 5, 1, TileMap.Collision.SOLID);
         Player p3 = smallPlayer(100, 105);
         p3.vy = -2;
         p3.playerState = Player.STATE_JUMP;
@@ -1197,17 +1197,19 @@ public final class SelfTest {
         Asserts.that("1-4 第 6 行能找到斧头 $c5", axeCol >= 0, "未找到");
         System.out.println("    斧头列：" + axeCol);
 
-        // 站在斧头左侧（右边界与斧头左边界相切）：不算重叠，不该通关
+        // 站在斧头左侧（右边界与斧头左边界相切）：不算重叠，不该通关。
+        // 盒是 [x+left, x+right] x [y+top, y+bottom]（见 Player.boxLeft），
+        // 所以两个轴都要用「位置 - 盒内偏移」反解，不能直接拿 x/y 当盒角摆。
         World near = new World(castle);
-        near.player.x = Fixed.of(axeCol * 16 - near.player.boxWidth(), 0);
-        near.player.y = Fixed.of(6 * 16, 0);
+        near.player.x = Fixed.of(axeCol * 16 - (near.player.boxRight() - Fixed.px(near.player.x)), 0);
+        near.player.y = Fixed.of(6 * 16 - (near.player.boxTop() - Fixed.px(near.player.y)), 0);
         near.step(Input.NONE);
         Asserts.that("与斧头相切不算触发", !near.levelComplete, "");
 
         // 右边界进入斧头 1 像素：通关
         World axe = new World(castle);
-        axe.player.x = Fixed.of(axeCol * 16 - axe.player.boxWidth() + 1, 0);
-        axe.player.y = Fixed.of(6 * 16, 0);
+        axe.player.x = Fixed.of(axeCol * 16 - (axe.player.boxRight() - Fixed.px(axe.player.x)) + 1, 0);
+        axe.player.y = Fixed.of(6 * 16 - (axe.player.boxTop() - Fixed.px(axe.player.y)), 0);
         axe.step(Input.NONE);
         Asserts.that("碰到斧头即通关", axe.levelComplete, "");
         Asserts.that("斧头通关入队 SCORE 事件", hasEventOfType(axe, World.Event.Type.SCORE), "");
@@ -1423,9 +1425,13 @@ public final class SelfTest {
         w.player.vy = 2;
         w.player.vyFraction = 0;
         w.enemies.clear();
-        Goomba g = new Goomba(w.player.x, Fixed.px(w.player.y));
+        // 怪盒 [y, y+16] 必须落进玩家盒 [y+20, y+32] 内才有重叠，
+        // 旧代码把怪摆在玩家 y 上，两盒实际不相交。
+        int goombaY = w.player.boxBottom() - Goomba.BOX_H;
+        Goomba g = new Goomba(w.player.x, goombaY);
         w.enemies.add(g);
-        int overlap = Fixed.px(w.player.y) + w.player.boxHeight() - Fixed.px(g.y());
+        int overlap = Math.min(w.player.boxBottom(), goombaY + Goomba.BOX_H)
+                - Math.max(w.player.boxTop(), goombaY);
         Asserts.that("前置：包围盒深度重叠（超过旧的 8px 容差）", overlap > 8, "重叠仅 " + overlap + "px");
         w.step(Input.NONE);
         Asserts.that("下落中深度重叠判踩踏", g.flattened(), "Goomba 未被踩扁");
@@ -1447,7 +1453,7 @@ public final class SelfTest {
         w2.player.vy = -2;
         w2.player.vyFraction = 0;
         w2.enemies.clear();
-        Goomba g2 = new Goomba(w2.player.x, Fixed.px(w2.player.y));
+        Goomba g2 = new Goomba(w2.player.x, w2.player.boxBottom() - Goomba.BOX_H);
         w2.enemies.add(g2);
         w2.step(Input.NONE);
         Asserts.that("上升中重叠不判踩踏", !g2.flattened(), "Goomba 被误踩");
@@ -1496,7 +1502,9 @@ public final class SelfTest {
         }
         int chainBefore = w.stompChainCounter;
         int floateyBefore = w.floateyNums.size();
-        w.player.y = k.y();
+        // 玩家盒是 [y+20, y+32]，壳盒是 [y, y+16]（走 Player.boxTop 反解）：
+        // 直接把玩家 y 设为 k.y() 会让玩家盒整体落在壳盒下方，两盒不相交，踢不到。
+        w.player.y = Fixed.of(Fixed.px(k.y()) - (w.player.boxTop() - Fixed.px(w.player.y)), 0);
         w.player.vy = 0;
         w.player.vyFraction = 0;
         w.step(Input.NONE);
@@ -1527,12 +1535,17 @@ public final class SelfTest {
     /**
      * 在玩家身上叠一只 Goomba，制造必然碰撞。
      *
-     * <p>两者 y 相同、玩家垂直速度为 0 → 原版不判踩踏（asm:11379-11380 要求速度为正），
+     * <p>玩家垂直速度为 0 → 原版不判踩踏（asm:11379-11380 要求速度为正），
      * 因此只会判成受伤。
+     *
+     * <p>摆位必须按真实盒算：玩家盒是 {@code [y+top, y+bottom]}，小 Mario 为
+     * {@code [y+20, y+32]}；Goomba 盒是 {@code [y, y+16]}。「两者同 y」时两盒
+     * <b>并不相交</b>（玩家盒整体落在怪盒下方），碰撞根本不会触发。
+     * 这里把怪盒顶对齐到玩家盒底上方一整只怪的高度，使其落在玩家盒内。
      */
     private static void overlapGoomba(World w) {
         w.enemies.clear();
-        w.enemies.add(new Goomba(w.player.x, Fixed.px(w.player.y)));
+        w.enemies.add(new Goomba(w.player.x, w.player.boxBottom() - Goomba.BOX_H));
     }
 
     /** 本帧是否入队过某类事件。 */
@@ -1570,11 +1583,12 @@ public final class SelfTest {
             while (!World.enemyCollisionOnFrame(w.frame())) {
                 w.step(Input.NONE);
             }
-            // 悬在敌人正上方下落：既不落地（落地会清零连踩计数），又满足 vy>0
+            // 悬在敌人正上方下落：既不落地（落地会清零连踩计数），又满足 vy>0。
+            // 怪盒 [y, y+16] 必须落进玩家盒 [y+20, y+32]，故按盒底反推怪位置。
             w.player.y = Fixed.of(landY - 32, 0);
             w.player.vy = 2;
             w.player.vyFraction = 0;
-            Goomba g = new Goomba(w.player.x, landY - 32);
+            Goomba g = new Goomba(w.player.x, w.player.boxBottom() - Goomba.BOX_H);
             w.enemies.clear();
             w.enemies.add(g);
 
@@ -1708,6 +1722,36 @@ public final class SelfTest {
         }
         Asserts.that("上升 16 像素后转为可移动", m.isMoving(), "上升未结束，state=" + m.state);
 
+        // 道具必须与瓦片/玩家共用同一坐标系。
+        // 曾经的 bug：Item 内部按「行号 × 16 = 像素 y」算，而玩家与 TileMap 的世界 y
+        // 是「32（状态栏）+ 行号 × 16」。结果蘑菇静置盒底 = 176，比地表 208 高 32px，
+        // 悬在半空，站着的小马里奥（盒 [196,208]）根本吃不到，只有跳起来才碰得上。
+        {
+            TileMap real = LevelLoader.load(1, 1).tileMap();
+            // 行 11 是地上关地表，其世界像素顶 = 32 + 11*16 = 208
+            Item shroom = Item.spawnedFromBlock(Item.Type.MUSHROOM, 200, 32 + 11 * 16);
+            int steps = 0;
+            while (steps++ < 400 && !shroom.dead) {
+                shroom.step(0, 0, real);
+            }
+            Asserts.eq("蘑菇静止盒底 = 行 11 地表 208", shroom.bottomPx(), 208);
+
+            // 站在地上的玩家与蘑菇<b>同列</b>时必须盒相交（否则就是吃不到）
+            World wStand = new World(LevelLoader.load(1, 1));
+            wStand.player.form = Player.Form.SMALL;
+            wStand.player.x = Fixed.of(shroom.leftPx(), 0);
+            Asserts.that("站立玩家盒底 = 208（脚踩地表）",
+                    wStand.player.boxBottom() == 208,
+                    "boxBottom=" + wStand.player.boxBottom());
+            Asserts.that("站着就能吃到蘑菇（盒相交）",
+                    shroom.overlaps(wStand.player.boxLeft(), wStand.player.boxTop(),
+                            wStand.player.boxRight(), wStand.player.boxBottom()),
+                    "蘑菇盒=[" + shroom.leftPx() + "," + shroom.topPx() + ","
+                            + shroom.rightPx() + "," + shroom.bottomPx() + ") 与玩家盒 ["
+                            + wStand.player.boxLeft() + "," + wStand.player.boxTop() + ","
+                            + wStand.player.boxRight() + "," + wStand.player.boxBottom() + ") 不相交");
+        }
+
         // 吃蘑菇：小 → 大，并加 1000 分（asm:11246-11247 控制码 6）
         World w = new World(LevelLoader.load(1, 1));
         w.player.form = Player.Form.SMALL;
@@ -1717,9 +1761,11 @@ public final class SelfTest {
         while (ready.isRising() && guard++ < 400) {
             ready.step(0, 0, map);
         }
-        // 直接把道具挪到玩家身上，避免依赖关卡地形把玩家送到蘑菇旁
+        // 直接把道具挪到玩家身上，避免依赖关卡地形把玩家送到蘑菇旁。
+        // 道具盒是 [y, y+16]、玩家盒是 [y+20, y+32]（小 Mario），同 y 摆放互不相交；
+        // 按盒底反解，让道具整个落进玩家盒内。
         ready.x = w.player.x;
-        ready.y = w.player.y;
+        ready.y = Fixed.of(w.player.boxBottom() - Item.SIZE, 0);
         w.items.add(ready);
         w.step(Input.NONE);
         Asserts.that("吃蘑菇后变大", w.player.form == Player.Form.BIG, "form=" + w.player.form);
@@ -1741,7 +1787,7 @@ public final class SelfTest {
             flower.step(0, 0, map);
         }
         flower.x = w2.player.x;
-        flower.y = w2.player.y;
+        flower.y = Fixed.of(w2.player.boxBottom() - Item.SIZE, 0);
         w2.items.add(flower);
         w2.step(Input.NONE);
         Asserts.that("大火吃火花变火球马里奥", w2.player.form == Player.Form.FIRE, "form=" + w2.player.form);
@@ -1757,7 +1803,7 @@ public final class SelfTest {
             oneUp.step(0, 0, map);
         }
         oneUp.x = w3.player.x;
-        oneUp.y = w3.player.y;
+        oneUp.y = Fixed.of(w3.player.boxBottom() - Item.SIZE, 0);
         w3.items.add(oneUp);
         w3.step(Input.NONE);
         Asserts.eq("1-up 加一条命", w3.lives, lives0 + 1);
@@ -1898,9 +1944,12 @@ public final class SelfTest {
         if (castle != null) {
             int axeCol = castle.axeColumnForTest();
             Asserts.that("城堡关能扫到斧头列", axeCol >= 0, "axeCol=" + axeCol);
-            // 把玩家放到斧头格上，让真实的碰撞判定触发，不直接改状态字段
+            // 把玩家放到斧头格上，让真实的碰撞判定触发，不直接改状态字段。
+            // 盒上边界是 y + 行内 top 偏移，直接给 y 会让盒整体偏下、压不到斧头格；
+            // 故按 boxTop 反解，使盒顶对齐斧头格顶。
             castle.player.x = Fixed.of(axeCol * 16 + 4, 0);
-            castle.player.y = Fixed.of(World.AXE_ROW * 16 + 4, 0);
+            castle.player.y = Fixed.of(
+                    World.AXE_ROW * 16 - (castle.player.boxTop() - Fixed.px(castle.player.y)), 0);
             castle.step(Input.NONE);
             Asserts.that("碰到斧头后桥开始塌", castle.bridgeCollapsingForTest(),
                     "bridgeCollapsing=false");

@@ -629,10 +629,10 @@ public class World {
         if (player.injuryTimer != 0) {
             return;
         }
-        int pL = Fixed.px(player.x);
-        int pT = Fixed.px(player.y);
-        int pR = pL + player.boxWidth();
-        int pB = pT + player.boxHeight();
+        int pL = player.boxLeft();
+        int pT = player.boxTop();
+        int pR = player.boxRight();
+        int pB = player.boxBottom();
 
         for (Enemy e : enemies) {
             if (!e.alive()) {
@@ -857,13 +857,13 @@ public class World {
             // ---- 出 1-up ----
             case 0x60, 0x59, 0x5e -> {
                 tileMap.setTile(tx, ty, 0xc4, TileMap.Collision.SOLID);
-                items.add(Item.spawnedFromBlock(Item.Type.ONE_UP, tx * 16, ty * 16));
+                items.add(Item.spawnedFromBlock(Item.Type.ONE_UP, tx * 16, blockTopPx(ty)));
                 emit(Event.Type.SOUND, "growpowerup");
             }
             // ---- 出星星 ----
             case 0x57, 0x5c -> {
                 tileMap.setTile(tx, ty, 0xc4, TileMap.Collision.SOLID);
-                items.add(Item.spawnedFromBlock(Item.Type.STAR, tx * 16, ty * 16));
+                items.add(Item.spawnedFromBlock(Item.Type.STAR, tx * 16, blockTopPx(ty)));
                 emit(Event.Type.SOUND, "growpowerup");
             }
             default -> {
@@ -893,8 +893,19 @@ public class World {
      */
     private void spawnPowerUp(int tx, int ty) {
         Item.Type type = player.form == Player.Form.SMALL ? Item.Type.MUSHROOM : Item.Type.FIRE_FLOWER;
-        items.add(Item.spawnedFromBlock(type, tx * 16, ty * 16));
+        items.add(Item.spawnedFromBlock(type, tx * 16, blockTopPx(ty)));
         emit(Event.Type.SOUND, "growpowerup");           // asm:7152 Sfx_GrowPowerUp
+    }
+
+    /**
+     * 瓦片行号 → 该行顶边的<b>逻辑像素 y</b>（含状态栏偏移）。
+     *
+     * <p>TileMap 第 0 行对应世界 y={@link Tuning#STATUS_BAR_HEIGHT}（asm:13082-13085），
+     * 所以出物位置不能直接用 {@code ty * 16}——那会让道具比砖块高出 32px，
+     * 悬在半空、玩家站着吃不到。
+     */
+    private static int blockTopPx(int ty) {
+        return (ty << 4) + Tuning.STATUS_BAR_HEIGHT;
     }
 
     /** 拾取一枚金币：计数 +1，满 100 清零并加一命（asm:12230 附近语义）。 */
@@ -1002,10 +1013,10 @@ public class World {
         if (player.life != Player.Life.ALIVE) {
             return;
         }
-        int pL = Fixed.px(player.x);
-        int pT = Fixed.px(player.y);
-        int pR = pL + player.boxWidth();
-        int pB = pT + player.boxHeight();
+        int pL = player.boxLeft();
+        int pT = player.boxTop();
+        int pR = player.boxRight();
+        int pB = player.boxBottom();
 
         for (Item it : items) {
             if (it.dead || !it.isMoving()) {
@@ -1562,10 +1573,10 @@ public class World {
         }
         int aL = col << 4;
         int aT = AXE_ROW << 4;
-        int pL = Fixed.px(player.x);
-        int pT = Fixed.px(player.y);
-        return pL + player.boxWidth() > aL && pL < aL + 16
-                && pT + player.boxHeight() > aT && pT < aT + 16;
+        int pL = player.boxLeft();
+        int pT = player.boxTop();
+        return player.boxRight() > aL && pL < aL + 16
+                && player.boxBottom() > aT && pT < aT + 16;
     }
 
     /** 斧头所在列，供自测定位（包级可见，不进公共 API）。 */

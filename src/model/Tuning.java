@@ -226,11 +226,25 @@ public final class Tuning {
     /** ctrl $02 行：UL(2,20) LR(14,32)。出处 smbdis.asm:12770。 */
     public static final int[] BBOX_CTRL_2 = {2, 20, 14, 32};
 
-    /** 小 Mario 的 ctrl（asm:5594）。【映射待 ROM 实测确认】 */
-    public static final int BBOX_CTRL_SMALL = 0;
+    /**
+     * 小 Mario 的 ctrl = $01 → 行 {3,20,13,32}，盒 10×12。
+     *
+     * <p>映射依据：SizeChk（asm:5591-5599）先 {@code ldy #$01}，再
+     * {@code lda PlayerSize / bne ChkMoveDir}——即 {@code PlayerSize != 0} 走 ctrl 1，
+     * 而 PlayerSize 的 $01 就是「小」：asm:2721 {@code lda #$01 / sta PlayerSize ;set player's size to small}。
+     * 另有三处同极性佐证：asm:14682 {@code beq} → big、asm:14701 {@code bne} → small、
+     * asm:6136 {@code beq} → BigJump 音效。故「小 = 1、大 = 0」，与 SizeChk 分支结构一致。
+     *
+     * <p>行高也自证方向：大 Mario 的 32px 精灵配 24px 高的盒，小 Mario 的 16px 精灵配 12px 高的盒。
+     */
+    public static final int BBOX_CTRL_SMALL = 1;
 
-    /** 大 Mario 站立 ctrl（asm:5591）。【映射待 ROM 实测确认】 */
-    public static final int BBOX_CTRL_BIG = 1;
+    /**
+     * 大 Mario 站立的 ctrl = $00 → 行 {2,8,14,32}，盒 12×24。
+     *
+     * <p>详见 {@link #BBOX_CTRL_SMALL} 的映射依据。
+     */
+    public static final int BBOX_CTRL_BIG = 0;
 
     /** 大 Mario 蹲下 ctrl（asm:5599）。【映射待 ROM 实测确认】 */
     public static final int BBOX_CTRL_BIG_CROUCH = 2;

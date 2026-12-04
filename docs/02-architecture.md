@@ -254,6 +254,9 @@ mario/
 │   ├── ui/                 # 渲染与窗口
 │   │   ├── Renderer.java
 │   │   ├── ChrSheet.java
+│   │   ├── SpriteArt.java       # 玩家点阵（图块号 → 8×8）
+│   │   ├── EnemyArt.java        # 敌人点阵（Goomba/Koopa）
+│   │   ├── ItemArt.java         # 道具点阵（蘑菇/火之花/星星/1UP）
 │   │   ├── MarioGame.java
 │   │   └── UiSelfTest.java
 │   └── audio/              # APU 复刻

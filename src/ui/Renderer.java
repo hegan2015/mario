@@ -3,8 +3,12 @@ package ui;
 import java.awt.image.BufferedImage;
 
 import model.Camera;
+import model.Enemy;
 import model.Fixed;
 import model.FloateyNum;
+import model.Goomba;
+import model.Item;
+import model.Koopa;
 import model.Level;
 import model.Player;
 import model.PlayerSprite;
@@ -45,6 +49,10 @@ public final class Renderer {
         BufferedImage img = new BufferedImage(SCREEN_W, SCREEN_H, BufferedImage.TYPE_INT_ARGB);
         drawBackground(img, world.level);
         drawTiles(img, world);
+        // 敌人与道具画在瓦片之上、玩家之下：玩家踩在 Goomba 头上时应该被画在上面。
+        // 原版的 OAM 优先级也是玩家（$00-$07）高于敌人（$0e 之后）。
+        drawItems(img, world);
+        drawEnemies(img, world);
         drawPlayer(img, world);
         drawFloateyNums(img, world);
         drawHud(img, world);
@@ -75,6 +83,18 @@ public final class Renderer {
 
     /** 状态栏占用的高度（像素）。原版属性表以 32x32 为一块，故顶部 32px 整块换色。 */
     static final int STATUS_BAR_H = 32;
+
+    /**
+     * 游戏区（playfield）在屏幕上的起始 y，也就是「逻辑坐标 → 屏幕坐标」的平移量。
+     *
+     * <p><b>为什么必须加这个偏移</b>：{@link Tuning#STATUS_BAR_HEIGHT} 说明
+     * TileMap 第 0 行对应世界 y=32（asm:13082-13085），玩家与敌人的 y 都在这个
+     * 逻辑空间里（{@code Player.boxBottom() = y + 32} 正好等于地表世界的 y）。
+     * 早先渲染层直接把「行号 × 16」当屏幕 y，整块画面因此被画高了 32px：
+     * 1-1 的地面（第 11、12 行）落在屏幕 176..208，而屏幕 208..240 是一条空背景带。
+     * 逻辑坐标本身就是屏幕坐标（状态栏只是不参与地块），所以这里补上偏移即可。
+     */
+    static final int PLAYFIELD_TOP = Tuning.STATUS_BAR_HEIGHT;
 
     private void drawBackground(BufferedImage img, Level level) {
         // 背景色照 asm:1427 BackgroundColors：
@@ -110,7 +130,9 @@ public final class Renderer {
         int leftPx = cam.leftBound();
         final int tile = Tuning.TILE;
         int cols = SCREEN_W / tile + 1;
-        int rows = SCREEN_H / tile;
+        // 垂直方向只剩屏幕下半部分（状态栏占顶部 PLAYFIELD_TOP）：208/16 = 13 行，
+        // 正好等于 TileMap 的行数，不会再多扫出界。
+        int rows = (SCREEN_H - PLAYFIELD_TOP) / tile;
 
         for (int ty = 0; ty < rows; ty++) {
             for (int tx = 0; tx < cols; tx++) {
@@ -121,7 +143,7 @@ public final class Renderer {
                 }
                 int dx = tx * tile - (leftPx % tile);
                 // metatile 号 → 2×2 个 tile 号 + 调色板组，全部来自 asm（MetatileGraphics）
-                chr.drawMetatile(img, mt, dx, ty * tile, tile);
+                chr.drawMetatile(img, mt, dx, PLAYFIELD_TOP + ty * tile, tile);
             }
         }
     }
@@ -135,11 +157,12 @@ public final class Renderer {
         // 必须减去摄像机左边界：player.x 是世界坐标，不是屏幕坐标。
         // 漏掉这一项会让玩家永远钉在画面最左边（滚动后直接飘出屏幕）。
         int px = Fixed.px(p.x) - world.camera.leftBound();
-        // 精灵占据固定 16×32 的框（4 行 × 2 列，每格 8×8），脚底对齐：
-        // player.y 是脚底所在的屏幕 y（World 把玩家稳定停在地面表面上，1-1 实测 y=176，
-        // 而地块第 11 行正好画在 y=176）。小 Mario 的上面两行是 $fc，自然留空，
-        // 视觉上正好 16 高并贴地；按 y 往下画则会陷进地里半个身子。
-        int py = Fixed.px(p.y) - SpriteArt.frameHeight();
+        // player.y 是 32 高判定盒的<b>顶边</b>（{@code boxBottom() = y + 32} 才是脚底，
+        // 见 Player.java:986），而精灵帧本身就是 4 行 × 8 = 32 高，
+        // 所以帧顶就画在 y 处：帧底 = y + 32 = 脚底 = 站立时的地表。
+        // 小 Mario 的上面两行是 $fc 自然留空，视觉上正好 16 高并贴地。
+        // 逻辑空间与屏幕空间一致，不需要再补 PLAYFIELD_TOP。
+        int py = Fixed.px(p.y);
         // 精灵配色取自关卡精灵子调色板，不是自创 RGB。asm:2257 起的地面关表里
         // 子调色板 4 为 {$0f,$16,$27,$18}：$16 红、$27 橙棕，正是小/大 Mario 的红帽红衫；
         // 子调色板 6 为 {$0f,$16,$30,$27}：红 + 白，是火焰 Mario 的白背带裤。
@@ -183,6 +206,111 @@ public final class Renderer {
                         img.setRGB(tx, ty, NesPalette.color(chr.paletteTable(), spritePalette, idx));
                     }
                 }
+            }
+        }
+    }
+
+    /**
+     * 画敌人，照原版 {@code SpriteObjects} 的第 1-N 个槽位。
+     *
+     * <p>坐标口径：{@code Enemy.y()} 是<b>碰撞盒顶边</b>（{@code Goomba} 的脚底是
+     * {@code y + BOX_H}，见 Goomba.java:123），逻辑空间已含状态栏偏移，
+     * 因此屏幕 y 直接就是 {@code y}，不再加减任何量。
+     *
+     * <p>动画帧：原版由 {@code AnimTimer0x09} 每 8 帧换一帧（asm:11456 附近），
+     * 这里用 {@code frame() >> 3 & 1} 得到同频的两个相位。
+     */
+    private void drawEnemies(BufferedImage img, World world) {
+        int left = world.camera.leftBound();
+        int phase = (world.frame() >> 3) & 1;
+        for (Enemy e : world.enemies) {
+            if (!e.alive()) {
+                continue;                   // 已被踩死/被火球打掉
+            }
+            int ex = Fixed.px(e.x()) - left;
+            int ey = Fixed.px(e.y());
+            if (e instanceof Goomba g && g.flattened()) {
+                // 踩扁的 Goomba 只有 8 高，贴在 16 高判定盒的底边
+                blit(img, EnemyArt.goombaFlat(), EnemyArt.W, EnemyArt.GOOMBA_FLAT_H,
+                        ex, ey + EnemyArt.GOOMBA_H - EnemyArt.GOOMBA_FLAT_H, EnemyArt.PALETTE);
+            } else if (e instanceof Koopa k && k.state() != Koopa.State.WALKING) {
+                // 壳（静止或被踢滑行）只占 16 高，boxHeight() 已随状态缩到 SHELL_H，
+                // 顶边跟着下移（Koopa.stomp 里 y8 += BOX_H - SHELL_H），故仍画在 y 处。
+                blit(img, EnemyArt.shell(), EnemyArt.W, EnemyArt.SHELL_H,
+                        ex, ey, EnemyArt.PALETTE);
+            } else if (e instanceof Koopa) {
+                blit(img, EnemyArt.koopa(phase), EnemyArt.W, EnemyArt.KOOPA_H,
+                        ex, ey, EnemyArt.PALETTE);
+            } else {
+                blit(img, EnemyArt.goomba(phase), EnemyArt.W, EnemyArt.GOOMBA_H,
+                        ex, ey, EnemyArt.PALETTE);
+            }
+        }
+    }
+
+    /**
+     * 画道具（蘑菇/火之花/星星/1-up）。
+     *
+     * <p>{@code Item.x/y} 是<b>世界像素</b>且与 TileMap 同一逻辑空间
+     * （行 11 的砖块顶 = 208），所以屏幕 y 直接取 {@code topPx()}。
+     */
+    private void drawItems(BufferedImage img, World world) {
+        int left = world.camera.leftBound();
+        for (Item it : world.items) {
+            if (it.dead) {
+                continue;
+            }
+            int[] pat;
+            int palette;
+            switch (it.type) {
+                case MUSHROOM -> {
+                    pat = ItemArt.mushroom();
+                    palette = ItemArt.PALETTE_MUSHROOM;
+                }
+                case FIRE_FLOWER -> {
+                    pat = ItemArt.flower();
+                    palette = ItemArt.PALETTE_FLOWER;
+                }
+                case STAR -> {
+                    pat = ItemArt.star();
+                    palette = ItemArt.PALETTE_STAR;
+                }
+                case ONE_UP -> {
+                    pat = ItemArt.oneUp();
+                    palette = ItemArt.PALETTE_ONE_UP;
+                }
+                default -> {
+                    continue;
+                }
+            }
+            blit(img, pat, ItemArt.SIZE, ItemArt.SIZE,
+                    it.leftPx() - left, it.topPx(), palette);
+        }
+    }
+
+    /**
+     * 把一个 16×N 的点阵画到屏幕。
+     *
+     * <p>索引 0 是透明（NES 精灵颜色 0 就是透明），1/2/3 走子调色板。
+     * 越界像素直接丢弃——敌人从屏幕右沿走进来时半只在画面外是常态。
+     */
+    private void blit(BufferedImage img, int[] pat, int w, int h,
+                      int screenX, int screenY, int subPalette) {
+        for (int y = 0; y < h; y++) {
+            int ty = screenY + y;
+            if (ty < 0 || ty >= SCREEN_H) {
+                continue;
+            }
+            for (int x = 0; x < w; x++) {
+                int idx = pat[y * w + x];
+                if (idx == 0) {
+                    continue;
+                }
+                int tx = screenX + x;
+                if (tx < 0 || tx >= SCREEN_W) {
+                    continue;
+                }
+                img.setRGB(tx, ty, NesPalette.color(chr.paletteTable(), subPalette, idx));
             }
         }
     }

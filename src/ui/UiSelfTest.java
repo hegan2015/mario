@@ -9,6 +9,8 @@ import java.util.Map;
 import model.Camera;
 import model.Fixed;
 import model.FloateyNum;
+import model.Goomba;
+import model.Item;
 import model.Input;
 import model.Level;
 import model.Levels;
@@ -50,6 +52,7 @@ public final class UiSelfTest {
         metatileGraphics();
         floateyNumsDrawn();
         statusBarIsBlack();
+        enemiesAndItemsDrawn();
         chrLoadDecoding();
         chrBytesParsing();
         realChrChangesScreen();
@@ -645,6 +648,91 @@ public final class UiSelfTest {
         check("HUD 白字在黑底上可见", HUD_INK != black, "字色与底色相同");
     }
 
+    /**
+     * 敌人与道具必须真的被画出来，且落点对得上碰撞盒。
+     *
+     * <p>为什么必须单测：{@code Renderer} 早先<b>完全不画</b> {@code world.enemies}
+     * 与 {@code world.items}——数据层的敌人一直在走、在踩、在计分，玩家却看不见，
+     * 只觉得"被空气杀死"。这条断言把"实体存在"与"画面上有像素"串起来。
+     *
+     * <p>顺带锁死坐标系：逻辑行 11 的地表占世界 y {@code [208,224)}，
+     * 渲染必须落在屏幕同一位置。早先渲染层把行号直接当屏幕 y（差 32px），
+     * 整块游戏区被画高，屏幕底部 208..240 是一条空背景带。这里用"底部 32 行
+     * 是否被地面铺满"钉住——漏加偏移就会失败。
+     */
+    private static void enemiesAndItemsDrawn() {
+        System.out.println("[Renderer] 敌人与道具渲染");
+        Renderer r = new Renderer(ChrSheet.placeholder(256));
+        World w = new World(model.LevelLoader.load(1, 1));
+
+        BufferedImage empty = r.render(w);
+        int bg = empty.getRGB(2, 200);
+        check("未放敌人时对照区为空", countNotColor(empty, 92, 108, 192, 208, bg) == 0,
+                "已有 " + countNotColor(empty, 92, 108, 192, 208, bg) + " 个非背景像素");
+
+        // 地表行 11 的世界 y 是 208（= 状态栏 32 + 11×16），必须画在屏幕 208 起。
+        // 期望值是字面量 208/240，不引用 Renderer 常量，避免断言跟着常量一起错。
+        int bottom = countNotColor(empty, 0, 256, 208, 240, bg);
+        check("地面铺满屏幕底部 32 行", bottom == 256 * 32, "非背景像素=" + bottom);
+
+        Goomba g = new Goomba(92 * 16, 192);          // 盒顶 192 → 脚底 208 = 地表
+        w.enemies.add(g);
+        BufferedImage withEnemy = r.render(w);
+        int enemyPx = countNotColor(withEnemy, 92, 108, 192, 208, bg);
+        check("Goomba 16×16 盒内有像素", enemyPx > 60, "像素=" + enemyPx);
+        check("Goomba 不越出判定盒下方",
+                countNotColor(withEnemy, 92, 108, 208, 224, bg)
+                        == countNotColor(empty, 92, 108, 208, 224, bg),
+                "盒外下方被多画了");
+
+        // 踩扁后只占下半 8 行：上半必须回到背景，下半仍有像素。
+        g.stomp(w);
+        BufferedImage flat = r.render(w);
+        check("踩扁 Goomba 上半为空", countNotColor(flat, 92, 108, 192, 200, bg) == 0,
+                "上半仍有像素");
+        check("踩扁 Goomba 下半仍有像素", countNotColor(flat, 92, 108, 200, 208, bg) > 20,
+                "下半被画空");
+
+        Item m = Item.spawnedFromBlock(Item.Type.MUSHROOM, 120, 192);
+        w.items.add(m);
+        BufferedImage withItem = r.render(w);
+        int itemPx = countNotColor(withItem, 120, 136, 192, 208, bg);
+        check("蘑菇 16×16 盒内有像素", itemPx > 40, "像素=" + itemPx);
+
+        // 四种道具都要有点阵；火之花/星星必须与蘑菇不同，否则"画出来了"只是同一张图。
+        // 1-UP 是<b>唯一例外</b>：原版就是同一形状只换子调色板（绿伞），
+        // 所以这里断言的是"形状相同但配色不同"，而不是形状必须不同。
+        check("火之花点阵与蘑菇不同",
+                !java.util.Arrays.equals(ItemArt.mushroom(), ItemArt.flower()),
+                "火之花与蘑菇点阵相同");
+        check("星星点阵与蘑菇不同",
+                !java.util.Arrays.equals(ItemArt.mushroom(), ItemArt.star()),
+                "星星与蘑菇点阵相同");
+        check("1-UP 沿用蘑菇形状（原版只换配色）",
+                java.util.Arrays.equals(ItemArt.oneUp(), ItemArt.mushroom()),
+                "1-UP 形状变了，与原版不符");
+        check("1-UP 配色与蘑菇不同",
+                ItemArt.PALETTE_ONE_UP != ItemArt.PALETTE_MUSHROOM,
+                "配色相同，绿蘑菇会变成红蘑菇");
+        check("Koopa 走路与壳点阵不同",
+                !java.util.Arrays.equals(EnemyArt.koopa(0), EnemyArt.shell()), "点阵相同");
+        check("Goomba 两个动画相位不同",
+                !java.util.Arrays.equals(EnemyArt.goomba(0), EnemyArt.goomba(1)), "点阵相同");
+    }
+
+    /** 统计矩形内不是 want 颜色的像素数（背景已铺满，故等价于"这里被画了东西"）。 */
+    private static int countNotColor(BufferedImage img, int x0, int x1, int y0, int y1, int want) {
+        int n = 0;
+        for (int y = y0; y < y1; y++) {
+            for (int x = x0; x < x1; x++) {
+                if (img.getRGB(x, y) != want) {
+                    n++;
+                }
+            }
+        }
+        return n;
+    }
+
     /** 返回该列上第一个不是 want 颜色的 y（失败信息定位用），全对则返回 -1。 */
     private static int firstNotColor(BufferedImage img, int x, int want, int toY) {
         for (int y = 0; y < toY; y++) {
@@ -681,19 +769,22 @@ public final class UiSelfTest {
         w.player.form = Player.Form.SMALL;
 
         BufferedImage img = r.render(w);
-        // player.y 是脚底位置，精灵向上画 16 行。取脚上方 8px、横向居中处，
-        // 应是小 Mario 的颜色（非天空色）。
+        // player.y 是 32 高判定盒的<b>顶边</b>（Player.java:986：boxBottom()=y+32 才是脚底）。
+        // 精灵帧本身就是 4 行 × 8 = 32 高，故帧顶就画在 y 处：帧区间 [150,182]，
+        // 脚底 = 182。小 Mario 上面两行是 $fc 留空，可见部分在 [166,182)，
+        // 所以取 y=174 横向居中处应是小 Mario 的颜色。
         int sky = NesPalette.argb(0x22);   // asm:1427 BackgroundColors 地面关 $22
-        int px = img.getRGB(104, 146);
-        check("玩家位置上有玩家颜色", px != sky,
-                "实际是天空色，玩家没画出来: " + Integer.toHexString(px));
+        // 取整块可见精灵框内的非天空像素数：单点取样会碰上手绘点阵的空隙
+        // （比如腿间的缝），那样断言失败也说明不了"没画出来"。
+        int bodyPx = countNotColor(img, 100, 116, 166, 182, sky);
+        check("玩家位置上有玩家颜色", bodyPx > 40, "非天空像素仅 " + bodyPx);
 
-        // 脚底正好落在 y=150：y=151 不该再有精灵像素，否则就是画进地里了
-        check("精灵不越过脚底", img.getRGB(104, 151) == sky,
-                "y=151 仍有非天空色，精灵画到脚底以下");
-        // 头顶在 y=150-16=134，再往上一行应为天空
-        check("精灵不高于头顶", img.getRGB(104, 132) == sky,
-                "y=132 有非天空色，精灵比 16 行高");
+        // 脚底正好落在 y+32=182：y=182 不该再有精灵像素，否则就是画进地里了
+        check("精灵不越过脚底", countNotColor(img, 100, 116, 182, 190, sky) == 0,
+                "y=182..190 仍有非天空色，精灵画到脚底以下");
+        // 帧顶在 y=150，再往上一行应为天空
+        check("精灵不高于头顶", countNotColor(img, 100, 116, 140, 150, sky) == 0,
+                "y=140..150 有非天空色，精灵高过 32 行帧顶");
 
         // 远处应是天空
         int far = img.getRGB(240, 220);
