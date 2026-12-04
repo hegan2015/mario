@@ -35,6 +35,22 @@ public final class GlyphTiles {
     public static final int HYPHEN = 0x28;
 
     /**
+     * 感叹号 tile，asm:2310 段内 $2b（"THANK YOU MARIO" 的末字节）。
+     *
+     * <p><b>符号不是连续编号</b>：$28 是 {@code -}、$29 是 {@code ×}、$2b 是 {@code !}，
+     * 而句点跑到 {@link #PERIOD} 的 $af 去了。不能按与 $0a 的偏移类推。
+     */
+    public static final int EXCLAMATION = 0x2b;
+
+    /**
+     * 句点 tile，asm:2364 {@code PrincessSaved1} 与 asm:2374 的末字节 $af
+     * （"OVER." / "QUEST." 都以它收尾）。
+     *
+     * <p>这是原版把句点放在另一个 pattern 段的写法，$2a 并不是句点。
+     */
+    public static final int PERIOD = 0xaf;
+
+    /**
      * 字符对应的 tile 号；未收录返回 -1。
      *
      * <p><b>字母表是连续编号的，已完整推导</b>。asm:1639 的 "MARIO" 给出
@@ -57,6 +73,8 @@ public final class GlyphTiles {
             case ' ' -> SPACE;
             case '\u00d7' -> MULTIPLY;      // '×'
             case '-' -> HYPHEN;
+            case '!' -> EXCLAMATION;
+            case '.' -> PERIOD;
             default -> -1;
         };
     }

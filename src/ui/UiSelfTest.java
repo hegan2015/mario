@@ -51,6 +51,7 @@ public final class UiSelfTest {
         fontAbstraction();
         metatileGraphics();
         floateyNumsDrawn();
+        victoryMessageDrawn();
         statusBarIsBlack();
         enemiesAndItemsDrawn();
         chrLoadDecoding();
@@ -912,6 +913,107 @@ public final class UiSelfTest {
                 "被误判为阻塞，reason=" + g.blockedReason());
         check("帧计数如实增长", w.frame() == 3, "frame=" + w.frame());
         check("玩家位置可读（世界真的在算）", w.player != null, "player=null");
+    }
+
+    /**
+     * VictoryMode 文案必须真的画到屏幕上，而且只画在文案区。
+     *
+     * <p>为什么单测：World 早就在发 {@code victoryMessage=} 事件
+     * （{@code World.java:1763}），但 {@link Renderer} 之前完全不读它——
+     * 事件发了却没人落笔，通关后屏幕上什么都不显示。这条断言把
+     * 「模型发事件」与「渲染落笔」两端串起来，任一端断开都会失败。
+     *
+     * <p>行号 {@code y=64} 的来源：状态栏占 {@code PLAYFIELD_TOP}=32px，
+     * 文案首行落在游戏区第 4 行（{@code VICTORY_TOP_ROW}），
+     * 故 {@code 32 + 4×8 = 64}，即从 0 起的第 8 个字符行。
+     */
+    private static void victoryMessageDrawn() {
+        System.out.println("[Victory] 通关文案渲染");
+        Renderer r = new Renderer(ChrSheet.placeholder(256));
+        World w = new World(level(Level.Background.OVERWORLD));
+
+        BufferedImage none = r.render(w, -1);
+        BufferedImage thanks = r.render(w, 0x0c);
+        BufferedImage twoLines = r.render(w, 0x0e);
+
+        // 单参重载必须与 -1 等价，否则 MarioGame 之外的老调用点行为会悄悄变。
+        check("单参 render 与 -1 逐像素相同", diffBox(none, r.render(w)) == null,
+                "单参版本被改动了");
+
+        int[] one = diffBox(thanks, none);
+        check("0x0c 确实画了字", one != null, "整屏与无文案时完全一样");
+        if (one != null) {
+            // "THANK YOU MARIO!" 是 16 字，(32-16)/2=8 → 占第 8..23 列 = x 64..191。
+            // 判「落在格内」而不是「等于格边界」：字形本身有左右留白，
+            // 'T' 首列和 '!' 末列都不会正好落满 8px，包围盒天然比格子窄。
+            check("0x0c 居中落在第8-23列",
+                    one[0] >= 64 && one[2] <= 191 && one[1] >= 64 && one[3] <= 71,
+                    "差异包围盒 x " + one[0] + ".." + one[2]
+                            + " y " + one[1] + ".." + one[3]);
+        }
+
+        int[] two = diffBox(twoLines, none);
+        check("0x0e 画了两行", two != null && two[1] >= 64 && two[3] >= 72 && two[3] <= 79,
+                two == null ? "整屏与无文案时完全一样"
+                        : "差异 y 范围 " + two[1] + ".." + two[3]);
+
+        // 表的末位字符是标点，最容易漏：asm:2310 的 '!' 是 $2b、asm:2364 的 '.' 是 $af，
+        // 符号<b>不是</b>连续编号，$2a 也不是句点。早先 GlyphTiles 没收录这两个字符，
+        // Font.draw 静默跳过，结果 "THANK YOU MARIO" 少感叹号、"QUEST" 少句点。
+        check("0x0c 末位感叹号画了出来", cellDiffers(thanks, none, 23, 8), "col23 无墨");
+        check("0x10 末位句点画了出来", cellDiffers(r.render(w, 0x10), none, 28, 8), "col28 无墨");
+
+        // 表里没有的编号（含边界外的 0x13）一律不画，避免画出一行乱码。
+        check("0x13 超范围不画", diffBox(r.render(w, 0x13), none) == null, "画了不该画的东西");
+        check("0x00 未定义不画", diffBox(r.render(w, 0x00), none) == null, "画了不该画的东西");
+    }
+
+    /**
+     * 两张图的差异包围盒 {@code {x0,y0,x1,y1}}；逐像素完全相同则返回 {@code null}。
+     *
+     * <p>用包围盒而不是「差异像素数」：既能判「画了没有」，也能判「画到哪儿去了」——
+     * 文案画错行、画到状态栏上，都能被范围断言抓到。
+     */
+    private static int[] diffBox(BufferedImage a, BufferedImage b) {
+        int x0 = Integer.MAX_VALUE, y0 = Integer.MAX_VALUE, x1 = -1, y1 = -1;
+        for (int y = 0; y < a.getHeight(); y++) {
+            for (int x = 0; x < a.getWidth(); x++) {
+                if (a.getRGB(x, y) != b.getRGB(x, y)) {
+                    if (x < x0) {
+                        x0 = x;
+                    }
+                    if (y < y0) {
+                        y0 = y;
+                    }
+                    if (x > x1) {
+                        x1 = x;
+                    }
+                    if (y > y1) {
+                        y1 = y;
+                    }
+                }
+            }
+        }
+        return x1 < 0 ? null : new int[] {x0, y0, x1, y1};
+    }
+
+    /**
+     * 两张图在某个 8×8 字符格上是否有差异，也就是「这一格是不是新画了东西」。
+     *
+     * <p>{@link #diffBox} 只能给整体范围，判不出「末尾那个标点到底画没画」——
+     * 少一个字符时包围盒只是右边界缩一点，很难用范围断言钉住。
+     */
+    private static boolean cellDiffers(BufferedImage a, BufferedImage b, int col, int row) {
+        for (int y = 0; y < 8; y++) {
+            for (int x = 0; x < 8; x++) {
+                int px = col * 8 + x;
+                int py = row * 8 + y;
+                if (a.getRGB(px, py) != b.getRGB(px, py)) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     /** HUD 字色，与 {@link Hud} 一致（NES 白）。 */

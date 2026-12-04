@@ -52,6 +52,9 @@ public final class MarioGame extends JPanel {
     /** 已消费到的事件序号，避免同一事件被重复触发配乐。 */
     private int eventCursor;
 
+    /** 最近一条 VictoryMode 文案号（{@code $0c}-{@code $12}），{@code -1} 表示没有。 */
+    private volatile int victoryMessageNo = -1;
+
     /** 键盘采样结果，由 UI 线程写、逻辑线程读。 */
     private volatile boolean left, right, up, down, run, jump;
 
@@ -226,9 +229,16 @@ public final class MarioGame extends JPanel {
             World.Event e = evs.get(eventCursor++);
             if (e.type == World.Event.Type.SOUND) {
                 applySound(e.detail);
+            } else if (e.type == World.Event.Type.HUD
+                    && e.detail.startsWith(HUD_VICTORY_PREFIX)) {
+                victoryMessageNo = Integer.parseInt(
+                        e.detail.substring(HUD_VICTORY_PREFIX.length()));
             }
         }
     }
+
+    /** World 用这个前缀上报 VictoryMode 文案号，见 {@code World#stepVictoryMessages}。 */
+    private static final String HUD_VICTORY_PREFIX = "victoryMessage=";
 
     /** 声音事件 → 配乐。只处理有对应曲子的，音效留给音频层后续接入。 */
     private void applySound(String detail) {
@@ -282,7 +292,7 @@ public final class MarioGame extends JPanel {
         // 再整体整数倍放大——这样文字和像素画同样锐利，不会出现「字很小、画面很大」。
         Graphics2D bg = canvas.createGraphics();
         try {
-            bg.drawImage(renderer.render(world), 0, 0, null);
+            bg.drawImage(renderer.render(world, victoryMessageNo), 0, 0, null);
             String reason = blockedReason;
             if (reason == null && !Tuning.PHYSICS_READY) {
                 // 世界从未成功推进过：说明数值未核准

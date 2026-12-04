@@ -46,6 +46,19 @@ public final class Renderer {
      * <p>纯函数式：不修改 world。返回新的 {@link BufferedImage} 便于无头自测。
      */
     public BufferedImage render(World world) {
+        return render(world, -1);
+    }
+
+    /**
+     * 带通关文案地画一帧。
+     *
+     * <p>纯函数式：不修改 world。
+     *
+     * @param victoryMsg 要显示的 VictoryMode 文案号（{@code $0c}-{@code $12}），
+     *                   {@code -1} 表示当前不显示文案。文案内容见
+     *                   {@link #VICTORY_LINES}，出处 asm:2307-2375。
+     */
+    public BufferedImage render(World world, int victoryMsg) {
         BufferedImage img = new BufferedImage(SCREEN_W, SCREEN_H, BufferedImage.TYPE_INT_ARGB);
         drawBackground(img, world.level);
         drawTiles(img, world);
@@ -56,7 +69,50 @@ public final class Renderer {
         drawPlayer(img, world);
         drawFloateyNums(img, world);
         drawHud(img, world);
+        drawVictoryMessage(img, victoryMsg);
         return img;
+    }
+
+    /**
+     * VictoryMode 的七条文案，照 asm:1193-1215 {@code ThankPlayer} 选出的 {@code $0c}-{@code $12}。
+     *
+     * <p>字符串是按 asm:2307-2375 的 tile 序列逐个解码得到的，不是意译：
+     * tile {@code $0a} 起是 {@code 'A'}，{@code $24} 是空格，{@code $2b} 是 {@code '!'}。
+     * {@code $0e} 在原版里分两行写到两个 name table 地址，这里同样拆成两行。
+     */
+    private static final java.util.Map<Integer, String[]> VICTORY_LINES = java.util.Map.of(
+            0x0c, new String[] {"THANK YOU MARIO!"},
+            0x0d, new String[] {"THANK YOU LUIGI!"},
+            0x0e, new String[] {"BUT OUR PRINCESS IS IN", "ANOTHER CASTLE!"},
+            0x0f, new String[] {"YOUR QUEST IS OVER."},
+            0x10, new String[] {"WE PRESENT YOU A NEW QUEST."},
+            0x11, new String[] {"PUSH BUTTON B"},
+            0x12, new String[] {"TO SELECT A WORLD"});
+
+    /** 文案第一行落在游戏区第几行（行号按 8px 字高计，从状态栏下沿起算）。 */
+    private static final int VICTORY_TOP_ROW = 4;
+
+    /**
+     * 画通关文案。
+     *
+     * <p>用 {@link Hud#defaultFont()}，与状态栏同一条退路：字形来源换成 CHR 时这行不用改。
+     * 字色取 NES 白，与 {@code Hud.INK} 相同（那边是 private，这里不复制常量语义，只复制值）。
+     */
+    private void drawVictoryMessage(BufferedImage img, int victoryMsg) {
+        String[] lines = VICTORY_LINES.get(victoryMsg);
+        if (lines == null) {
+            return;
+        }
+        Font font = Hud.defaultFont();
+        int cols = SCREEN_W / GLYPH_W;
+        for (int i = 0; i < lines.length; i++) {
+            String s = lines[i];
+            int col = Math.max(0, (cols - s.length()) / 2);
+            int py = PLAYFIELD_TOP + (VICTORY_TOP_ROW + i) * GLYPH_W;
+            for (int k = 0; k < s.length(); k++) {
+                font.draw(img, s.charAt(k), (col + k) * GLYPH_W, py, 0xFFFFFFFF);
+            }
+        }
     }
 
     /**
