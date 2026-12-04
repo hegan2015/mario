@@ -1,0 +1,15 @@
+# ROM 原件绝不入库（需求 R7.1、02-architecture.md §6）
+# 注意：tools/rom.sha1（校验和）必须入库——它是基线校验基准，不含版权内容
+tools/rom/
+*.nes
+*.NES
+
+# 编译产物
+out/
+
+# 差分测试产物（基准 CSV 来自 ROM，不可入库）
+probe/out/
+*.csv.baseline
+
+# 系统垃圾
+.DS_Store
