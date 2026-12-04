@@ -27,6 +27,7 @@ public final class AudioSelfTest {
         noteDecoding();
         lengthDecoding();
         beatDecoding();
+        drumDurationMatchesHardware();
         envelopeDecay();
         singleTrackPlayback();
         groundLoop();
@@ -193,9 +194,58 @@ public final class AudioSelfTest {
         Asserts.eq("强鼓周期索引 $0c", MusicPlayer.beatPeriodIndex(MusicPlayer.Beat.STRONG), 0x0c);
         Asserts.eq("长鼓周期索引 $03", MusicPlayer.beatPeriodIndex(MusicPlayer.Beat.LONG), 0x03);
 
-        // $400F 装载值经 NES 长度表换算：$58→10 帧，$18→2 帧
-        Asserts.eq("长鼓 $58→10 帧", MusicPlayer.lengthFrames(MusicPlayer.beatLengthLoad(MusicPlayer.Beat.LONG)), 10);
-        Asserts.eq("强鼓 $18→2 帧", MusicPlayer.lengthFrames(MusicPlayer.beatLengthLoad(MusicPlayer.Beat.STRONG)), 2);
+        // $400F 装载值经 NES 长度表换算：$58→10 半帧，$18→2 半帧
+        Asserts.eq("长鼓 $58→10 半帧", MusicPlayer.lengthFrames(MusicPlayer.beatLengthLoad(MusicPlayer.Beat.LONG)), 10);
+        Asserts.eq("强鼓 $18→2 半帧", MusicPlayer.lengthFrames(MusicPlayer.beatLengthLoad(MusicPlayer.Beat.STRONG)), 2);
+
+        // 半帧 → 60Hz 帧：长度为 120Hz 半帧时钟，故 2 个半帧 = 1 帧（类注释 asm:15870-15905）
+        int longLoad = MusicPlayer.beatLengthLoad(MusicPlayer.Beat.LONG);
+        int shortLoad = MusicPlayer.beatLengthLoad(MusicPlayer.Beat.SHORT);
+        Asserts.eq("长鼓 10 半帧 = 5 帧", MusicPlayer.soundingFrames(longLoad), 5);
+        Asserts.eq("短鼓 2 半帧 = 1 帧", MusicPlayer.soundingFrames(shortLoad), 1);
+    }
+
+    /**
+     * 鼓的<b>实际发声长度</b>必须等于硬件换算值。
+     *
+     * <p>为什么必须单测：长度计数器由帧序列器的半帧时钟（≈120Hz）递减，
+     * 一个 60Hz 帧要消耗 <b>2</b> 个半帧。早先实现写成「每两帧减一」
+     * （0.5 半帧/帧），把 120Hz 当 60Hz 用，所有鼓声比硬件长 4 倍：
+     * 长鼓实测连响 21 帧（应 5），地面关一圈有 50% 的帧在响，鼓点糊成一片。
+     *
+     * <p>这条断言只看播放器输出的连续发声段长度，不看代码怎么算——
+     * 递减口径再写错，这里立刻红。
+     */
+    private static void drumDurationMatchesHardware() {
+        System.out.println("[Audio] 鼓的实际发声长度");
+        int wantLong = MusicPlayer.soundingFrames(
+                MusicPlayer.beatLengthLoad(MusicPlayer.Beat.LONG));
+        int wantShort = MusicPlayer.soundingFrames(
+                MusicPlayer.beatLengthLoad(MusicPlayer.Beat.SHORT));
+
+        MusicPlayer p = MusicPlayer.groundLoop();
+        java.util.Map<Integer, Integer> hist = new java.util.TreeMap<>();
+        int run = 0;
+        for (int i = 0; i < 12000; i++) {
+            p.tickFrame();
+            if (p.drumActive()) {
+                run++;
+            } else if (run > 0) {
+                hist.merge(run, 1, Integer::sum);
+                run = 0;
+            }
+        }
+
+        Asserts.that("观测到鼓声", !hist.isEmpty(), "12000 帧内鼓通道从未发声");
+        Set<Integer> unexpected = new LinkedHashSet<>(hist.keySet());
+        unexpected.remove(wantShort);
+        unexpected.remove(wantLong);
+        Asserts.that("每段发声长度都等于硬件换算值（" + wantShort + "/" + wantLong + " 帧）",
+                unexpected.isEmpty(), "出现非预期长度 " + unexpected + "，完整分布 " + hist);
+        Asserts.that("短鼓与长鼓都出现过",
+                hist.containsKey(wantShort) && hist.containsKey(wantLong),
+                "实测分布 " + hist);
+        System.out.println("  连续发声段长度分布 " + hist);
     }
 
     /** 包络必须逐帧查表递减：8,7,6,6,5,5,4,0 后保持 0。 */

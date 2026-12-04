@@ -503,9 +503,8 @@ public final class MusicPlayer {
         int loopback;
         int beatLen;
         int periodIdx = -1;
-        /** 剩余发声<b>半帧</b>数：硬件长度计数器以 120Hz 递减。 */
+        /** 剩余发声<b>半帧</b>数：硬件长度计数器以 120Hz 递减，故每帧减 2。 */
         int halfFrames;
-        boolean halfPhase;
         boolean enabled = true;
         int lfsr = 0x7fff;
         boolean ended;
@@ -519,7 +518,6 @@ public final class MusicPlayer {
             beatLen = 1;
             periodIdx = -1;
             halfFrames = 0;
-            halfPhase = false;
             enabled = drums;
             ended = false;
             phase = 0;
@@ -537,11 +535,15 @@ public final class MusicPlayer {
                 // 这时也不改 $400C，等于沿用上一次的噪声状态；这里直接静音。
                 return;
             }
-            // 硬件长度计数器按半帧时钟递减：每两帧减一（见类注释里的换算依据）
-            if (halfPhase && halfFrames > 0) {
-                halfFrames--;
+            // 硬件长度计数器由帧序列器的半帧时钟（≈120Hz）递减，
+            // 也就是一个 60Hz 帧消耗两个半帧：每帧减 2。
+            //
+            // 曾经写成「每两帧减一」，把 120Hz 当成 60Hz 用，
+            // 结果所有鼓声都比硬件长 4 倍：长鼓实测连续响 21 帧（应为 5），
+            // 地面关一圈有 50% 的帧在响，鼓点糊成一片。
+            if (halfFrames > 0) {
+                halfFrames = Math.max(0, halfFrames - 2);
             }
-            halfPhase = !halfPhase;
             // 换拍间隔：Noise_BeatLenCounter 每帧 dec（asm:15858）
             if (beatLen > 0) {
                 beatLen--;
