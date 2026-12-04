@@ -55,6 +55,8 @@ public final class UiSelfTest {
         victoryMessageDrawn();
         gameOverOverlayDrawn();
         restartAfterGameOver();
+        musicRestoredAfterDeath();
+        nextAreaLoaded();
         statusBarIsBlack();
         enemiesAndItemsDrawn();
         chrLoadDecoding();
@@ -1349,6 +1351,110 @@ public final class UiSelfTest {
 
         g2.tick();
         check("按住回车不会连着重开", g2.currentWorld() == r, "按住回车又重建了 World");
+    }
+
+    /**
+     * 死一次之后背景音乐必须换回区域曲（用户实测「人死一次背景音乐就没了」）。
+     *
+     * <p>坏在：死亡只发 {@code die} 事件把曲目切成死亡曲，复活时没有任何事件把区域曲换回来，
+     * 死亡曲放完就永久静音。断言点放在「曲目真的变了」上，而不是「发了事件」——
+     * 前者才是用户听到的东西。
+     */
+    private static void musicRestoredAfterDeath() {
+        System.out.println("[Audio] 复活后换回区域 BGM");
+        MarioGame g = new MarioGame();
+        World w = g.currentWorld();
+
+        int areaSegments = g.music().segmentCount();
+        check("开局是区域曲（33 段循环）", areaSegments == 33, "segments=" + areaSegments);
+
+        // 走真实死亡路径：把玩家丢到屏幕下沿以下，触发 checkHoleDeath
+        int livesBefore = w.lives;
+        w.player.life = Player.Life.ALIVE;
+        w.player.y = Fixed.of(600, 0);
+        boolean sawDeathMusic = false;
+        for (int i = 0; i < 2000 && w.lives == livesBefore; i++) {
+            w.step(Input.NONE);
+            g.playPendingEvents();
+            // 死亡动画期间必须已经是死亡曲（segments=1），不能还挂着区域曲
+            if (g.music().segmentCount() == 1) {
+                sawDeathMusic = true;
+            }
+        }
+        check("已经扣了一命", w.lives == livesBefore - 1, "lives=" + w.lives);
+        check("死亡动画期间切成了死亡曲", sawDeathMusic, "整段死亡动画都没播死亡曲");
+        check("复活后换回区域曲（不再静音）", g.music().segmentCount() == 33,
+                "segments=" + g.music().segmentCount());
+    }
+
+    /**
+     * 过关后必须自动进下一关（用户实测「打完 1-1 卡在通关画面，不知道怎么切关」）。
+     *
+     * <p>坏在：{@code AREA_COMPLETE} 事件没有任何消费者，World 算好了 nextWorld/nextStage
+     * 也没人用，游戏永久停在通关画面上。断言点放在「关卡真的换了」上，
+     * 而不是「World 算对了坐标」——后者早就有测试（SelfTest.flagRaiseAndNextArea），
+     * 恰恰是它过了才让这个缺口藏了这么久。
+     */
+    private static void nextAreaLoaded() {
+        System.out.println("[NextArea] 过关自动进下一关");
+        MarioGame g = new MarioGame();
+        World w = g.currentWorld();
+
+        // 给点分数和金币，验证跨关继承（过关不该让玩家变穷）
+        w.score = 1234;
+        w.coins = 7;
+        int livesBefore = w.lives;
+
+        // 走真实演出：把玩家推到旗杆，让 World 自己跑完抓杆→滑杆→进城堡→升旗五步
+        int poleCol = -1;
+        for (int tx = 0; tx < w.tileMap.width(); tx++) {
+            if (w.tileMap.tileAt(tx, 0) == 0x24) {
+                poleCol = tx;
+                break;
+            }
+        }
+        check("1-1 扫到旗杆列", poleCol >= 0, "poleCol=" + poleCol);
+        w.player.x = Fixed.of(poleCol * 16 - w.player.boxWidth(), 0);
+        w.player.y = Fixed.of(0x18, 0);
+
+        int guard = 0;
+        while (!w.areaComplete && guard++ < 6000) {
+            g.advanceWorld(w, 1, Input.NONE);
+            g.playPendingEvents();
+        }
+        check("演出走完置起 areaComplete", w.areaComplete, "跑了 " + guard + " 帧仍未完成");
+        check("World 算出的下一关是 1-2", w.nextWorld == 1 && w.nextStage == 2,
+                "next=" + w.nextWorld + "-" + w.nextStage);
+
+        // 关键一步：过一帧 tick，UI 必须自己换关
+        g.tick();
+        World n = g.currentWorld();
+        check("过关后换了 World 实例", n != w, "还是同一关，没切");
+        check("当前关卡变成 1-2", n.level.world() == 1 && n.level.stage() == 2,
+                "当前=" + n.level.world() + "-" + n.level.stage());
+        check("新关卡的 areaComplete 已清", !n.areaComplete, "新关卡一进来就是完成态");
+
+        // 跨关继承：分数/金币/命数不能丢。
+        // 分数不会正好等于 1234——过关演出会把剩余时间按 timeLeft×50 换成分数
+        // （asm:10498-10500，对应 TimeBonus），所以只能断言「没被重置掉」。
+        check("分数跨关保留（没被清零）", n.score >= 1234, "score=" + n.score);
+        check("过关时间已换成分数", n.score > 1234, "score=" + n.score + "，时间没换分");
+        check("金币跨关保留", n.coins == 7, "coins=" + n.coins);
+        check("命数跨关保留", n.lives == livesBefore, "lives=" + n.lives);
+
+        // 1-2 是地下关，BGM 必须跟着换（不是 33 段的地面曲）
+        check("换关后配乐换成地下曲", g.music().segmentCount() != 33,
+                "segments=" + g.music().segmentCount());
+
+        // 打通 8 世界（gameComplete）不该切关——next 指回本关，切了就是原地重开
+        MarioGame gc = new MarioGame();
+        World done = gc.currentWorld();
+        done.areaComplete = true;
+        done.gameComplete = true;
+        done.nextWorld = done.level.world();
+        done.nextStage = done.level.stage();
+        gc.tick();
+        check("通关 8 世界时不切关", gc.currentWorld() == done, "gameComplete 却切了关");
     }
 
     /** 指定行带里有没有纯白像素：遮罩把底下压暗后，纯白只可能来自后画的文字。 */

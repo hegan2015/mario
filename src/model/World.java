@@ -514,6 +514,14 @@ public class World {
         if (stompTimer > 0) {
             stompTimer--;
         }
+        // SideCollisionTimer 在 $0785，相对 Timers 基址 $0780 的下标是 5，
+        // 属于帧计时器段，asm:796-799 每帧减 1。
+        // 漏掉这一条会永久停住：impedePlayerMove 只要还贴着墙就每帧重置成 $10，
+        // 而 Camera.scrollAmount 见非零直接不滚 —— 实测跳过水管后玩家一路走到
+        // 屏幕外（screenX 到 591px），摄像机左边界一直停在 131。
+        if (player.sideCollisionTimer > 0) {
+            player.sideCollisionTimer--;
+        }
         stepTransform();
     }
 
@@ -2034,6 +2042,11 @@ public class World {
         camera = new Camera(level.scrollLockType());
         enemySpawner = new EnemySpawner(enemyData(level), level.world());
         enemies.clear();
+
+        // 死亡曲（DIE）是一次性的，播完就静音；复活必须把区域 BGM 换回来，
+        // 否则「死一次之后背景音乐就没了」。原版进关卡时由 LoadAreaPointer /
+        // 音乐引擎按区域重取曲目，这里用一条事件让 UI 层照 areaSongOf 重播。
+        emit(Event.Type.SOUND, "respawn");
 
         timeLeft = level.timeLimit();
         timerControl = 0;

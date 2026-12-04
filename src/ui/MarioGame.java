@@ -220,6 +220,11 @@ public final class MarioGame extends JPanel {
         return world;
     }
 
+    /** 当前音乐播放器（包内可见，供 UiSelfTest 核对死亡后有没有换回区域曲）。 */
+    audio.MusicPlayer music() {
+        return music;
+    }
+
     /**
      * Game Over 后从头重开一局。
      *
@@ -245,6 +250,36 @@ public final class MarioGame extends JPanel {
         repaint();
     }
 
+    /**
+     * 过关后加载下一关，{@link World#nextWorld}/{@link World#nextStage} 由
+     * {@code World#stepNextArea} 算好（asm:5852 {@code RdyNextA}）。
+     *
+     * <p><b>为什么在这里做而不是在 World 里</b>：World 刻意不做自我重建
+     * （见 {@code stepNextArea} 注释），换关要连带处理事件游标、配乐线程这些
+     * 只有 UI 层才有的东西。
+     *
+     * <p>三样状态必须跨关继承，否则玩家会发现「过关反而变穷」：命数、分数、金币。
+     * 其余（敌人队列、瓦片改动、事件历史）都属于上一关，换新对象自然清掉。
+     *
+     * <p>不处理 {@code gameComplete}（打通 8 世界）：那条路径的 next 指回本关，
+     * 切了会原地重开同一关。通关画面由 {@code tick} 停住，见那里的注释。
+     */
+    void loadNextArea() {
+        World prev = world;
+        World next = new World(LevelLoader.load(prev.nextWorld, prev.nextStage));
+        next.lives = prev.lives;
+        next.score = prev.score;
+        next.coins = prev.coins;
+
+        world = next;
+        eventCursor = 0;
+        victoryMessageNo = -1;
+        clock.reset();
+        music.stop();
+        music = audio.MusicPlayer.forSong(areaSongOf(world.level));
+        music.start();
+    }
+
     /** 一帧推进。包内可见供 {@link UiSelfTest} 驱动「按键 → tick → 重开」链路。 */
     void tick() {
         long now = System.nanoTime();
@@ -267,6 +302,11 @@ public final class MarioGame extends JPanel {
         Input in = new Input(left, right, up, down, run, jump);
         advanceWorld(world, steps, in);
         playPendingEvents();
+        // 过关（旗杆/斧头演出全部走完）→ 自动进下一关。gameComplete 是打通 8 世界，
+        // 停在通关画面上不切，理由见 loadNextArea 注释。
+        if (world.areaComplete && !world.gameComplete) {
+            loadNextArea();
+        }
         repaint();
     }
 
@@ -299,6 +339,9 @@ public final class MarioGame extends JPanel {
     private void applySound(String detail) {
         switch (detail) {
             case "die" -> music.play(audio.MusicPlayer.Song.DIE);
+            case "gameover" -> music.play(audio.MusicPlayer.Song.GAME_OVER);
+            // 复活后把区域 BGM 换回来：死亡曲只播一次，不接这一条就永久静音。
+            case "respawn" -> music.play(areaSongOf(world.level));
             case "levelComplete", "gameComplete" ->
                     music.play(audio.MusicPlayer.Song.LEVEL_COMPLETE);
             case "timeup" -> music.play(audio.MusicPlayer.Song.TIME_UP);

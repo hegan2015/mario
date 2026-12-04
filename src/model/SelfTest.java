@@ -41,6 +41,8 @@ public final class SelfTest {
         flagpoleGrabFreezesTimer();
         deathLifecycle();
         gameOverAndLives();
+        sideCollisionTimerExpires();
+        respawnRestoresAreaMusic();
         powerUpItems();
         flagRaiseAndNextArea();
 
@@ -1877,6 +1879,89 @@ public final class SelfTest {
         }
         Asserts.eq("Game Over 后帧计数停住", w.frame(), f0);
         Asserts.eq("Game Over 后玩家不再下落", w.player.y, y0);
+    }
+
+    /**
+     * 侧面碰撞计时器必须逐帧递减。
+     *
+     * <p><b>为什么</b>：asm:787-800 {@code DecTimers} 用 {@code Timers} 表统一递减，
+     * {@code SideCollisionTimer}（asm:88 记 {@code $0785}，相对基址 {@code $0780}
+     * 下标 5）落在帧计时器段（下标 ≤ {@code $14}），所以是<b>每帧减 1</b>。
+     * 本项目早先只在 {@code Player.impedePlayerMove} 里置 {@code $10}，
+     * 全工程没有任何一处递减，于是：
+     * <ul>
+     *   <li>{@code Camera.scrollAmount} 见非零直接 {@code return 0}（asm:5389），摄像机永不滚；</li>
+     *   <li>玩家却能继续右行，一路走出屏幕。</li>
+     * </ul>
+     * 用户实测现象：「吃完蘑菇后走到最右边，画面就不跟着动了」。
+     * 实测漏递减时 {@code screenX} 涨到 591px 且 {@code leftBound} 卡在 131 不动。
+     */
+    private static void sideCollisionTimerExpires() {
+        System.out.println("[World] 侧面碰撞计时器逐帧递减");
+
+        World w = new World(LevelLoader.load(1, 1));
+        w.player.sideCollisionTimer = Tuning.SIDE_COLLISION_TIMER;
+        for (int i = 0; i < Tuning.SIDE_COLLISION_TIMER; i++) {
+            w.step(Input.NONE);
+        }
+        Asserts.eq("置 $10 后走 16 帧应归零", w.player.sideCollisionTimer, 0);
+
+        // 端到端：一路右行并周期性起跳（模拟越水管），撞墙后摄像机必须能继续滚。
+        World run = new World(LevelLoader.load(1, 1));
+        int firstCollide = -1;
+        int boundAtCollide = -1;
+        for (int f = 0; f < 900; f++) {
+            boolean jump = (f % 40) < 16;
+            run.step(new Input(false, true, false, false, true, jump));
+            boolean colliding = (run.player.collisionBits & 0x03) != 0;
+            if (colliding && firstCollide < 0) {
+                firstCollide = f;
+                boundAtCollide = run.camera.leftBound();
+            }
+        }
+        Asserts.that("过程中确实发生过侧面碰撞", firstCollide >= 0,
+                "firstCollide=" + firstCollide);
+        Asserts.that("撞墙后摄像机继续滚动", run.camera.leftBound() > boundAtCollide + 32,
+                "bound " + boundAtCollide + " -> " + run.camera.leftBound());
+        int screenX = Fixed.px(run.player.x) - run.camera.leftBound();
+        Asserts.that("玩家不会被甩出屏幕（screenX < 256）", screenX < 256, "screenX=" + screenX);
+    }
+
+    /**
+     * 复活后必须重新要回区域 BGM。
+     *
+     * <p>死亡曲（{@code DIE}）是一次性的，播完即静音。原版复活进关卡时音乐引擎
+     * 按区域重取曲目；本项目若不发这条事件，UI 层无从知道该换回来，
+     * 表现为「死一次背景音乐就没了」。
+     */
+    private static void respawnRestoresAreaMusic() {
+        System.out.println("[World] 复活要回区域 BGM");
+        World w = new World(LevelLoader.load(1, 1));
+        int marks = w.events.size();
+
+        // 走真实掉坑判死路径，等命数扣一次触发 respawn
+        w.player.y = Fixed.of(600, 0);
+        w.player.life = Player.Life.ALIVE;
+        int lives0 = w.lives;
+        for (int i = 0; i < 900 && w.lives == lives0; i++) {
+            w.step(Input.NONE);
+        }
+        Asserts.eq("已扣一命", w.lives, lives0 - 1);
+
+        boolean sawDie = false;
+        boolean sawRespawn = false;
+        for (int i = marks; i < w.events.size(); i++) {
+            World.Event e = w.events.get(i);
+            if (e.type == World.Event.Type.SOUND && "die".equals(e.detail)) {
+                sawDie = true;
+            }
+            if (e.type == World.Event.Type.SOUND && "respawn".equals(e.detail)) {
+                sawRespawn = true;
+            }
+        }
+        Asserts.that("死亡时发了 die 事件", sawDie, "没有 die 事件");
+        Asserts.that("复活时发了 respawn 事件", sawRespawn,
+                "没有 respawn 事件 → 死亡曲播完就永久静音");
     }
 
     /**
