@@ -16,8 +16,10 @@ package model;
  * </ul>
  * 把两者当成同一精度，轨迹会在几十帧内明显分叉。
  *
- * <p><b>仍缺的部分</b>：CHR 图块、关卡对象表、音乐数据<b>不在反汇编内</b>
- * （反汇编需外挂 CHR 与 iNES 头才能汇编），这些仍必须从 ROM 提取。
+ * <p><b>仍缺的部分</b>：CHR 图块位图<b>不在反汇编内</b>（反汇编只有代码与数据表，
+ * 图形在 CHR bank），仍必须从 ROM 提取。
+ * 关卡对象表与音乐数据已由 {@code tools/gen_area_data.py}、{@code tools/gen_songs.py}
+ * 从反汇编提取成功，不再属于缺口（见 04-detailed-design.md §5.2、§6.2）。
  */
 public final class Tuning {
 
@@ -29,9 +31,9 @@ public final class Tuning {
     public static final boolean PHYSICS_READY = true;
 
     /**
-     * 美术/关卡/音频是否可用：三者都只能从 ROM 本体提取。
-     * 反汇编里没有 CHR 图形位图、没有关卡对象表字节、没有 APU 音乐数据，
-     * 因此此项仍为 false，直到用户提供 ROM。
+     * 美术资产是否可用：<b>只剩 CHR 位图</b>需要 ROM 本体。
+     * 关卡对象表与音乐数据已从反汇编提取（见上），不归此开关管。
+     * 因此此项在用户提供 ROM 前保持 false。
      */
     public static final boolean ROM_ASSETS_APPROVED = false;
 
