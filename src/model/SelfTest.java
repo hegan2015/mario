@@ -1829,8 +1829,21 @@ public final class SelfTest {
         f0.flagTask = World.FlagTask.FIREWORKS;
         f0.fireworksCounter = -1;
         f0.flagTaskTick();
-        // asm:10479：尾数不是 1/3/6 时写 #$ff 标记「不放烟花」，不是 0
-        Asserts.eq("时间尾数 0 → 不放烟花（$ff 标记）", f0.fireworksCounter, 0xff);
+        // asm:10479：尾数不是 1/3/6 时写 #$ff 标记「不放烟花」，不是 0。
+        // 该字节在原版按**有符号**用（asm:10522 的 beq + bmi），故存 -1；
+        // 若存 0xff 会变成正 255，通过 stepRaiseFlag 的 `> 0` 检查，
+        // 实际放出 255 颗烟花、白加 127500 分。
+        Asserts.eq("时间尾数 0 → 不放烟花（$ff 记为 -1）", f0.fireworksCounter, -1);
+
+        // 回归：这个 -1 必须真的不触发烟花，而不只是存对了值。
+        int firedBefore = f0.fireworksFired;
+        int scoreBefore = f0.score;
+        for (int i = 0; i < 30; i++) {
+            f0.flagTask = World.FlagTask.RAISE_FLAG;
+            f0.flagTaskTick();
+        }
+        Asserts.eq("$ff 标记不产生任何烟花", f0.fireworksFired, firedBefore);
+        Asserts.eq("$ff 标记不产生烟花分", f0.score, scoreBefore);
 
         // 继续用刚才走过真实演出的 w，把剩下四步跑完：升旗 → 换分 → 等音乐 → 切关
         World run = w;

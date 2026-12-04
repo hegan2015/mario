@@ -114,13 +114,31 @@ public class World {
     public static final int DEATH_FREEZE_BOUND = 0xf0;
 
     /**
-     * 判「已掉出画面」的 y 下限（像素）。
+     * 判「已掉出画面」的 y 下限（像素）。<b>两档，取决于死因</b>。
      *
-     * <p>asm:5625-5627 判的是 {@code Player_Y_HighPos >= $02}，即 y ≥ 2×256 = 512 像素；
-     * 随后 asm:5646-5648 把门限抬到 {@code $06}（死亡音乐已起）＝ 1536 像素。
-     * 这里取后者，保证尸体确实落到底才开始扣命。
+     * <p>asm:5626-5648 {@code PlayerHole}：
+     * <pre>
+     * ldy #$04 / sty $07        ; 默认门限 = $04（4×256 = 1024px）
+     * ...
+     * HoleDie: inx              ; 掉坑 / 时间到才走到这里
+     * ...
+     * HoleBottom: ldy #$06
+     *             sty $07       ; 掉坑把门限抬到 $06（6×256 = 1536px）
+     * ChkHoleX: cmp $07         ; Player_Y_HighPos vs $07
+     * </pre>
+     * 撞敌死亡时子程序已是 {@code $0b}，{@code cpy #$0b / beq ChkHoleX} 直接跳过
+     * {@code HoleBottom}，所以门限<b>保持 $04</b>；只有掉坑才用 {@code $06}。
+     *
+     * <p>两者都取 {@code $06} 会让撞敌死亡多等 512px 下坠（约 2.5 秒），
+     * 死亡到重生的节奏明显拖沓。
      */
-    public static final int DEATH_FALL_LIMIT_PX = 6 * 256;
+    public static final int DEATH_FALL_LIMIT_PX = 4 * 256;
+
+    /** 掉坑的门限，asm:5646-5648 {@code HoleBottom: ldy #$06}，比撞敌死亡多等 2 屏。 */
+    public static final int DEATH_FALL_LIMIT_HOLE_PX = 6 * 256;
+
+    /** 本次死亡的 y 门限，由死因决定（撞敌/时间到 1024，掉坑 1536）。 */
+    private int deathFallLimitPx = DEATH_FALL_LIMIT_PX;
 
     /**
      * 受伤无敌计时初值，asm:11410-11411 {@code lda #$08 / sta InjuryTimer}。
@@ -1248,7 +1266,12 @@ public class World {
         } else if (lastDigit == 6) {
             fireworksCounter = 0;
         } else {
-            fireworksCounter = 0xff;                      // asm:10479 lda #$ff
+            // asm:10479 lda #$ff：原版把这个字节当**有符号数**用，$ff = -1。
+            // 判定处 asm:10522 是 `beq` + `bmi` 两条（0 与负数都不放），
+            // 所以这里必须存 -1 而不是 0xff：存 0xff 在 Java 里是正 255，
+            // 会通过 `> 0` 的检查，把「不放烟花」变成「放 255 颗」，
+            // 白加 127500 分（实测 1-1 通关分数因此涨到 143550）。
+            fireworksCounter = -1;
         }
         flagTask = FlagTask.TIME_SCORE;
     }
@@ -1284,8 +1307,8 @@ public class World {
             return;
         }
         if (fireworksCounter > 0) {
-            // asm:10524-10527 把 Fireworks 对象塞进 EnemyFrenzyBuffer，真正爆炸由
-            // asm:10414 RunFireworks 处理。这里直接结算一颗，并播烟花音效。
+            // asm:10522-10523 是 `beq` + `bmi` 两条：0 和负数都不放。
+            // 负数来自 asm:10479 的 `#$ff`，本移植存为 -1（见 stepGameTimerFireworks）。
             fireworksCounter--;
             fireworksFired++;
             emit(Event.Type.SOUND, "fireworks");
@@ -1600,6 +1623,8 @@ public class World {
         player.life = Player.Life.DYING;
         gameEngineSubroutine = SUB_PLAYER_DEATH;
         timerControl = TIMER_CONTROL_INIT;
+        // 掉坑：asm:5646-5648 HoleBottom 把门限抬到 $06
+        deathFallLimitPx = DEATH_FALL_LIMIT_HOLE_PX;
         emit(Event.Type.SOUND, "die");
     }
 
@@ -1630,6 +1655,8 @@ public class World {
         player.life = Player.Life.DYING;
         gameEngineSubroutine = SUB_PLAYER_DEATH;
         timerControl = TIMER_CONTROL_INIT;
+        // 撞敌/时间到：asm:5636 只把门限设成默认 $04，HoleBottom 的 $06 不执行
+        deathFallLimitPx = DEATH_FALL_LIMIT_PX;
         emit(Event.Type.SOUND, "die");
     }
 
@@ -1647,8 +1674,8 @@ public class World {
         }
         // 纯重力积分：无输入、无碰撞
         player.stepDeathPhysics();
-        // asm:5625-5627 / 5646-5648：掉到屏幕下方足够远，转扣命
-        if (Fixed.px(player.y) >= DEATH_FALL_LIMIT_PX) {
+        // asm:5626-5648：掉到本次死因对应的门限以下，转扣命
+        if (Fixed.px(player.y) >= deathFallLimitPx) {
             gameEngineSubroutine = SUB_PLAYER_LOSE_LIFE;
         }
     }
@@ -1692,5 +1719,6 @@ public class World {
         stompChainCounter = 0;
         stompTimer = 0;
         player.injuryTimer = 0;
+        deathFallLimitPx = DEATH_FALL_LIMIT_PX;
     }
 }
