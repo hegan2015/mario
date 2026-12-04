@@ -30,6 +30,9 @@ public final class AudioSelfTest {
         envelopeDecay();
         singleTrackPlayback();
         groundLoop();
+        everySongPlayable();
+        areaSongsDiffer();
+        switchingSongsHasNoResidue();
 
         System.exit(Asserts.summary());
     }
@@ -280,6 +283,132 @@ public final class AudioSelfTest {
         Asserts.eq("段序列不乱序", order.toString(), ints(MusicData.GROUND_SEQUENCE.length));
         Asserts.that("循环有鼓点", drumFrames > 0, "鼓通道全程未发声");
         System.out.println("  一圈 " + frames + " 帧（约 " + (frames / 60) + " 秒），鼓点 " + drumFrames + " 帧");
+    }
+
+    /**
+     * 每一首曲目都要能被取到并播得起来：三通道偏移不越出本曲窗口，
+     * 且不会读到别人的音符（历史上 SILENCE 的偏移写成 27 就踩过这个坑）。
+     */
+    private static void everySongPlayable() {
+        System.out.println("[Audio] 全部曲目可取可播");
+        int playable = 0;
+        List<String> bad = new ArrayList<>();
+        for (MusicPlayer.Song song : MusicPlayer.Song.values()) {
+            SongData.Song src = song.source();
+            if (src == null) {
+                bad.add(song + "(无 header)");
+                continue;
+            }
+            // 四通道偏移都必须落在字节池内；squ1 = -1 是「该通道不存在」的哨兵
+            // （见 load()：负偏移让通道首字节即结束），不是越界。
+            // lenOfs 是长度表的页基址，实际索引 = (lenByte & 7) + lenOfs，需保证 +7 不越表。
+            int adder = song == MusicPlayer.Song.TIME_UP ? 0x08 : 0x00;
+            boolean ok = src.sq2() >= 0 && src.sq2() < SongData.POOL_SIZE
+                    && src.tri() >= 0 && src.tri() < SongData.POOL_SIZE
+                    && src.noise() >= 0 && src.noise() < SongData.POOL_SIZE
+                    && src.sq1() >= -1 && src.sq1() < SongData.POOL_SIZE
+                    && src.lenOfs() >= 0
+                    && src.lenOfs() + adder + 7 < MusicData.LEN.length;
+            if (!ok) {
+                bad.add(song + "(偏移越界)");
+                continue;
+            }
+            MusicPlayer p = MusicPlayer.forSong(song);
+            // 能连续跑若干帧不抛异常、且段数至少 1，即视为可播
+            for (int i = 0; i < 30; i++) {
+                p.tickFrame();
+            }
+            if (p.segmentCount() < 1) {
+                bad.add(song + "(无段)");
+                continue;
+            }
+            playable++;
+        }
+        Asserts.that("每首曲目都能取到 header 且能播", bad.isEmpty(), "有问题: " + bad);
+        Asserts.that("可播曲目数 equals 枚举数量", playable == MusicPlayer.Song.values().length,
+                "playable=" + playable + " 枚举=" + MusicPlayer.Song.values().length);
+    }
+
+    /** 地下 / 城堡 / 水下三首区域曲必须是三份不同的数据，不能都指向同一段。 */
+    private static void areaSongsDiffer() {
+        System.out.println("[Audio] 三首区域曲互不相同");
+        SongData.Song water = MusicPlayer.Song.AREA_WATER.source();
+        SongData.Song under = MusicPlayer.Song.AREA_UNDERGROUND.source();
+        SongData.Song castle = MusicPlayer.Song.AREA_CASTLE.source();
+
+        Asserts.that("水下 ≠ 地下", !sameHeader(water, under), "两首 header 完全一致");
+        Asserts.that("地下 ≠ 城堡", !sameHeader(under, castle), "两首 header 完全一致");
+        Asserts.that("水下 ≠ 城堡", !sameHeader(water, castle), "两首 header 完全一致");
+
+        // 首音字节可能巧合相同（都是 0x82 这类「长度+音高」），
+        // 所以要比一段音符序列，不能只比第一个字节。
+        Asserts.that("水下与地下音符序列不同",
+                !sameRun(water.sq2(), under.sq2(), 16),
+                "前 16 字节完全相同，起点 " + water.sq2() + " / " + under.sq2());
+        Asserts.that("地下与城堡音符序列不同",
+                !sameRun(under.sq2(), castle.sq2(), 16),
+                "前 16 字节完全相同，起点 " + under.sq2() + " / " + castle.sq2());
+
+        // 区域曲表里 0 号是地面关，三首不能误标成地面关
+        Asserts.that("三首区域曲都不是地面关 BGM",
+                water != SongData.GROUNDLEVELPART1
+                        && under != SongData.GROUNDLEVELPART1
+                        && castle != SongData.GROUNDLEVELPART1, "有曲目被错标为地面关");
+    }
+
+    private static boolean sameHeader(SongData.Song a, SongData.Song b) {
+        return a.sq2() == b.sq2() && a.sq1() == b.sq1()
+                && a.tri() == b.tri() && a.noise() == b.noise()
+                && a.lenOfs() == b.lenOfs();
+    }
+
+    /** 从两个起点各取 n 字节，判断是否逐字节相同。 */
+    private static boolean sameRun(int a, int b, int n) {
+        for (int i = 0; i < n; i++) {
+            int ia = a + i;
+            int ib = b + i;
+            if (ia >= SongData.POOL_SIZE || ib >= SongData.POOL_SIZE) {
+                return false;               // 超出池子就无从比较，视为不同
+            }
+            if (SongData.POOL[ia] != SongData.POOL[ib]) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * 换曲不能带残留：把同一个实例从 A 曲切到 B 曲后，读到的音符必须落在 B 曲窗口内，
+     * 不能还停在 A 曲的偏移上。这是「SILENCE 偏移写错会读出别人音符」那类 bug 的护栏。
+     */
+    private static void switchingSongsHasNoResidue() {
+        System.out.println("[Audio] 换曲无残留");
+        MusicPlayer p = MusicPlayer.forSong(MusicPlayer.Song.AREA_UNDERGROUND);
+        for (int i = 0; i < 20; i++) {
+            p.tickFrame();
+        }
+        int underPos = p.sq2Pos();
+
+        p.play(MusicPlayer.Song.AREA_CASTLE);
+        int afterSwitch = p.sq2Pos();
+        Asserts.that("换曲后方波2 位置重置到新曲起点",
+                afterSwitch != underPos, "换曲后位置仍为 " + afterSwitch);
+
+        for (int i = 0; i < 20; i++) {
+            p.tickFrame();
+        }
+        SongData.Song castle = MusicPlayer.Song.AREA_CASTLE.source();
+        int pos = p.sq2Pos();
+        Asserts.that("换曲后位置落在城堡曲内",
+                pos >= castle.sq2() && pos < castle.sq2() + 64,
+                "pos=" + pos + " 城堡曲起点=" + castle.sq2());
+
+        // 切到静音曲：数据只有 $00，应立即播完而不是读到后面的音符
+        p.play(MusicPlayer.Song.SILENCE);
+        for (int i = 0; i < 10; i++) {
+            p.tickFrame();
+        }
+        Asserts.that("静音曲播完即停", p.finished(), "静音曲未在 10 帧内结束");
     }
 
     private static String ints(int n) {

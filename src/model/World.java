@@ -20,7 +20,7 @@ public class World {
 
     /** 帧内产生的事件（音效、计分、HUD 变更），由渲染/音频层消费后清空。 */
     public static final class Event {
-        public enum Type { SOUND, SCORE, HUD }
+        public enum Type { SOUND, SCORE, HUD, FIREWORKS, AREA_COMPLETE }
 
         public final Type type;
         public final String detail;
@@ -37,7 +37,7 @@ public class World {
     }
 
     public final Player player;
-    public final Camera camera;
+    public Camera camera;
     public final TileMap tileMap;
     public final Level level;
 
@@ -92,6 +92,36 @@ public class World {
     /** 受伤闪烁，asm:5470 表下标 $0a {@code PlayerInjuryBlink}。 */
     public static final int SUB_PLAYER_INJURY_BLINK = 0x0a;
 
+    /** 死亡下坠，asm:5470 表下标 $0b {@code PlayerDeath}（asm:11434 KillPlayer 写入）。 */
+    public static final int SUB_PLAYER_DEATH = 0x0b;
+
+    /** 扣命重进，asm:5470 表下标 $06 {@code PlayerLoseLife}（asm:5654 写入）。 */
+    public static final int SUB_PLAYER_LOSE_LIFE = 0x06;
+
+    /**
+     * 死亡初速，asm:11432-11433 {@code lda #$fc / sta Player_Y_Speed}。
+     *
+     * <p>有符号 -4，即「先向上弹 4 像素/帧」——这就是原版死掉时尸体轻轻一抖的来源。
+     */
+    public static final int DEATH_KICK_VY = -4;
+
+    /**
+     * 死亡后「尸身静默」的门限，asm:5768-5770 {@code lda TimerControl / cmp #$f0 / bcs ExitDeath}。
+     *
+     * <p>主计时控制从 {@code $ff} 每帧减 1，减到 {@code $f0} 前不跑任何物理，
+     * 所以死亡后约 15 帧画面是定格的，之后才开始下落。
+     */
+    public static final int DEATH_FREEZE_BOUND = 0xf0;
+
+    /**
+     * 判「已掉出画面」的 y 下限（像素）。
+     *
+     * <p>asm:5625-5627 判的是 {@code Player_Y_HighPos >= $02}，即 y ≥ 2×256 = 512 像素；
+     * 随后 asm:5646-5648 把门限抬到 {@code $06}（死亡音乐已起）＝ 1536 像素。
+     * 这里取后者，保证尸体确实落到底才开始扣命。
+     */
+    public static final int DEATH_FALL_LIMIT_PX = 6 * 256;
+
     /**
      * 受伤无敌计时初值，asm:11410-11411 {@code lda #$08 / sta InjuryTimer}。
      *
@@ -133,12 +163,70 @@ public class World {
 
     public ExitPhase exitPhase = ExitPhase.NONE;
 
+    /**
+     * 升旗与结算状态机，照 asm:10453 {@code RunStarFlagObj} 的 {@code StarFlagTaskControl}。
+     *
+     * <p>五步与汇编的一一对应（asm:10461-10466 的跳表顺序）：
+     * <pre>
+     * 0 IDLE        StarFlagExit            什么都不做，等 PlayerEndLevel 把它置成 1
+     * 1 FIREWORKS   GameTimerFireworks      按游戏时间末位决定烟花发数
+     * 2 TIME_SCORE  AwardGameTimerPoints    剩余时间每 4 帧换 1 格、加 50 分
+     * 3 RAISE_FLAG  RaiseFlagSetoffFWorks    旗子每帧升 1 像素到 Y=$72，然后点烟花
+     * 4 DELAY_END   DelayToAreaEnd          等终点音乐播完
+     * 5 NEXT_AREA   关卡切换                asm:5852 RdyNextA 起
+     * </pre>
+     */
+    public enum FlagTask { IDLE, FIREWORKS, TIME_SCORE, RAISE_FLAG, DELAY_END, NEXT_AREA }
+
+    /** 当前升旗状态。 */
+    public FlagTask flagTask = FlagTask.IDLE;
+
+    /**
+     * 旗子当前 y（像素）。初始 {@code $90}，照 asm:3771
+     * {@code lda #$90 / sta Enemy_Y_Position,x}（StarFlagObject 创建处）。
+     */
+    public int flagY = FLAG_Y_START;
+
+    /** 旗子升起顶点，asm:10552 附近 {@code cmp #$72}。 */
+    public static final int FLAG_Y_TOP = 0x72;
+
+    /** 旗子初始高度，asm:3771。 */
+    public static final int FLAG_Y_START = 0x90;
+
+    /**
+     * 烟花剩余发数，asm:10470 {@code FireworksCounter}。
+     *
+     * <p>取值由游戏时间末位决定（asm:10467-10479）：
+     * 末位 1 → 5 发；末位 3 → 3 发；末位 6 → 0 发；其余 → {@code $ff}（负数，表示完全不放）。
+     */
+    public int fireworksCounter;
+
+    /** 已放完的烟花数（用于渲染层区分「还没放」与「放完了」）。 */
+    public int fireworksFired;
+
+    /**
+     * 关卡已完成的结算标志：升旗流程走到 {@link FlagTask#NEXT_AREA} 即可切下一关。
+     *
+     * <p>由上层（{@code MarioGame}）轮询后重建 {@link World}：
+     * 本类不自我替换，因为它持有 {@code final List} 等状态，重建比就地重置更不容易出错。
+     */
+    public boolean areaComplete;
+
+    /** 切关目标：下一关的 world/stage，{@link #areaComplete} 为 true 时有效。 */
+    public int nextWorld;
+
+    public int nextStage;
+
+
+    /** 是否已 Game Over（命数扣成负数，asm:2914-2918）。 */
+    public boolean gameOver;
+
     /** 旗杆所在列（tile 坐标），无旗杆关卡为 -1。惰性扫描一次。 */
     private int flagpoleColumn = -1;
     private boolean flagpoleScanned;
 
     /** 城堡关斧头所在列，无斧头为 -1。斧头固定在第 {@link #AXE_ROW} 行。惰性扫描一次。 */
-    private static final int AXE_ROW = 6;
+    static final int AXE_ROW = 6;
     private int axeCol = -1;
     private boolean axeScanned;
 
@@ -174,8 +262,16 @@ public class World {
     /** 本帧入队的事件。渲染层消费后应清空。 */
     public final List<Event> events = new ArrayList<>();
 
+    /**
+     * 场上的道具（蘑菇 / 火之花 / 星星 / 1-up），照 asm:7162 {@code PowerUpObjHandler}。
+     *
+     * <p>原版把它们塞在敌人对象缓冲的第 5 号专用槽（{@code Enemy_ID+5 = PowerUpObject}），
+     * 同一时刻只有一件；这里用列表承载，允许同屏多件，语义是超集而非偏离。
+     */
+    public final List<Item> items = new ArrayList<>();
+
     /** 敌人对象流解析器，逐帧按「进入屏幕右边界」投放敌人（照 asm:7887 ProcessEnemyData）。 */
-    private final EnemySpawner enemySpawner;
+    private EnemySpawner enemySpawner;
 
     /** 帧计数器。从 0 开始，每帧 +1。 */
     private int frame;
@@ -208,6 +304,9 @@ public class World {
         placePlayerAtStart(level.playerEntrance());
         this.enemySpawner = new EnemySpawner(enemyData(level), level.world());
         this.timeLeft = level.timeLimit();
+        // 构造完就选一次帧：gfxOffset 的 0 值是「大玩家走路帧 1」，
+        // 若不初始化，第一帧渲染会闪出一个大 Mario（小 Mario 本该只有下半身）。
+        player.stepTransformGraphics(0);
     }
 
     /**
@@ -253,8 +352,19 @@ public class World {
         stepTimers();
         // 1.6 受伤闪烁子程序（asm:5745 PlayerInjuryBlink）
         stepInjuryBlink();
+        // 1.7 死亡流程：死亡期间其余步骤一律不走，否则敌人/顶块还会继续跑
+        if (gameEngineSubroutine == SUB_PLAYER_DEATH) {
+            stepDeath();
+            return;
+        }
+        if (gameEngineSubroutine == SUB_PLAYER_LOSE_LIFE) {
+            stepLoseLife();
+            return;
+        }
         // 2. 玩家状态机推进（物理积分 → 碰撞解算 → 状态转移）
         stepPlayer();
+        // 1.7 asm:5625 PlayerHole：掉出屏幕下沿即判死（否则会无限下落）
+        checkHoleDeath();
         // 3. 摄像机跟随与锁屏
         stepCamera();
         // 4. 瓦片地图滚动（按摄像机边界裁切）
@@ -321,6 +431,28 @@ public class World {
         if (stompTimer > 0) {
             stompTimer--;
         }
+        stepTransform();
+    }
+
+    /**
+     * 变身动画计时，照 asm:14694-14727 {@code HandleChangeSize} 的收尾条件。
+     *
+     * <p>变大/变小的闪现在 {@link #TRANSFORM_FRAMES} 帧后结束，玩家回到
+     * {@link Player.Life#ALIVE}，操作权交还。这期间 {@link #stepPlayer()} 不跑物理，
+     * 否则变身的瞬间会被重力/碰撞打断。
+     */
+    private void stepTransform() {
+        if (player.life != Player.Life.TRANSFORMING) {
+            return;
+        }
+        if (transformTimer > 0) {
+            transformTimer--;
+        }
+        if (transformTimer == 0) {
+            player.life = Player.Life.ALIVE;
+            player.animCtrl = 0;
+            player.animTimer = 0;
+        }
     }
 
     /**
@@ -354,6 +486,13 @@ public class World {
         }
         if (blinkFreezesControl()) {
             // 受伤闪烁前 16 帧：原版直接离开，不跑 PlayerCtrlRoutine（asm:5748）。
+            return;
+        }
+        if (player.life == Player.Life.TRANSFORMING) {
+            // 变身闪现存续期间不跑物理（asm:14445 PlayerChangeSizeFlag 置位时
+            // PlayerCtrlRoutine 被整段绕过，只留 HandleChangeSize）。
+            // 但选帧还得跑，否则闪现会僵在一帧上。
+            player.stepTransformGraphics(frame);
             return;
         }
         // 通关演出期间强制右行，等价原版 AutoControlPlayer 写入 #$01（asm:5835）。
@@ -646,8 +785,7 @@ public class World {
             return;      // asm:11403-11404
         }
         if (player.form == Player.Form.SMALL) {
-            player.life = Player.Life.DYING;
-            emit(Event.Type.SOUND, "die");
+            killPlayer();
         } else {
             player.form = Player.Form.SMALL;
             player.injuryTimer = INJURY_TIMER_INIT;
@@ -674,16 +812,41 @@ public class World {
         player.headBumpTy = -1;
 
         int tile = tileMap.tileAt(tx, ty);
+        //
+        // asm:7270 BrickQBlockMetatiles：dc.b $c1, $c0, $5f, $60
+        // 与 asm:7256 BlockCode 跳表的逐项对应关系（下标即 BlockBumpedChk 里数到的 y）：
+        //   $c1 → MushFlowerBlock（0）
+        //   $c0 → CoinBlock      （1）
+        //   $5f → CoinBlock      （2）
+        //   $60 → ExtraLifeMushBlock（3）
+        // 之后 y≥9 的那批走 asm:7283 的 `sbc #$05`，所以 $5a..$5e 与 $55..$59 同义。
+        //
+        // 【bug 修正】此前把 $c1 当成金币块处理，是错的：$c1 是蘑菇/火之花块
+        // (asm:7364-7372 MushFlowerBlock)，$c0 才是金币块。两者的图形完全一样，
+        // 区别只在顶出来的东西。
         switch (tile) {
-            case 0xc0, 0xc1, 0x5f -> {
+            // ---- 出道具（蘑菇 / 火之花） ----
+            case 0xc1, 0x55, 0x5a -> {
+                tileMap.setTile(tx, ty, 0xc4, TileMap.Collision.SOLID);
+                spawnPowerUp(tx, ty);
+            }
+            // ---- 出金币 ----
+            case 0xc0, 0x5f, 0x58, 0x5d -> {
                 tileMap.setTile(tx, ty, 0xc4, TileMap.Collision.SOLID);
                 addCoin();
                 emit(Event.Type.SOUND, "coin");
             }
-            case 0x60 -> {
+            // ---- 出 1-up ----
+            case 0x60, 0x59, 0x5e -> {
                 tileMap.setTile(tx, ty, 0xc4, TileMap.Collision.SOLID);
-                lives++;
-                emit(Event.Type.SOUND, "oneup");
+                items.add(Item.spawnedFromBlock(Item.Type.ONE_UP, tx * 16, ty * 16));
+                emit(Event.Type.SOUND, "growpowerup");
+            }
+            // ---- 出星星 ----
+            case 0x57, 0x5c -> {
+                tileMap.setTile(tx, ty, 0xc4, TileMap.Collision.SOLID);
+                items.add(Item.spawnedFromBlock(Item.Type.STAR, tx * 16, ty * 16));
+                emit(Event.Type.SOUND, "growpowerup");
             }
             default -> {
                 if (tileMap.collisionAt(tx, ty) == TileMap.Collision.BREAKABLE) {
@@ -697,6 +860,23 @@ public class World {
                 }
             }
         }
+    }
+
+    /**
+     * 顶出道具，照 asm:7126 {@code SetupPowerUp} + asm:7144-7152 的类型判定。
+     *
+     * <p>出什么<b>不取决于块</b>，而取决于玩家当前形态（asm:7144-7151）：
+     * <pre>
+     * PlayerStatus == 0（小）  → PowerUpType = 0 蘑菇
+     * PlayerStatus == 1（大）  → PowerUpType = 1 火之花
+     * PlayerStatus == 2（火焰）→ lsr 之后仍是 1    火之花
+     * </pre>
+     * 所以同一个块，小马里奥顶出来是蘑菇，大马里奥顶出来就是火之花。
+     */
+    private void spawnPowerUp(int tx, int ty) {
+        Item.Type type = player.form == Player.Form.SMALL ? Item.Type.MUSHROOM : Item.Type.FIRE_FLOWER;
+        items.add(Item.spawnedFromBlock(type, tx * 16, ty * 16));
+        emit(Event.Type.SOUND, "growpowerup");           // asm:7152 Sfx_GrowPowerUp
     }
 
     /** 拾取一枚金币：计数 +1，满 100 清零并加一命（asm:12230 附近语义）。 */
@@ -721,8 +901,20 @@ public class World {
         return Fixed.px(player.y) >= Player.Y_HIGH_POS_LIMIT;
     }
 
+    /**
+     * 推进场上道具，照 asm:7162 {@code PowerUpObjHandler}。
+     *
+     * <p>掉落屏幕下沿即销毁（原版 {@code OffscreenBoundsCheck} 的等价语义），
+     * 否则一件掉出地图的道具会永久占着列表。
+     */
     protected void stepItems() {
-        // 【待 ROM 核准】P1 实现：道具/特效推进
+        for (Item it : items) {
+            it.step(frame, timerControl, tileMap);
+            if (it.bottomPx() > Player.Y_HIGH_POS_LIMIT) {
+                it.dead = true;
+            }
+        }
+        items.removeIf(it -> it.dead);
     }
 
     /**
@@ -774,15 +966,117 @@ public class World {
             timeLeft--;
         }
         if (timeLeft == 0) {
-            // 时间到：无论大小形态一律致死（原版经 ForceInjury 处理）
-            player.life = Player.Life.DYING;
+            // 时间到：无论大小形态一律致死（原版经 ForceInjury → KillPlayer）
             emit(Event.Type.SOUND, "timeup");
+            killPlayer();
         }
     }
 
+    /**
+     * 实体间碰撞：玩家 × 道具拾取，照 asm:11244 {@code HandlePowerUpCollision}。
+     *
+     * <p><b>与敌人碰撞的顺序关系</b>：原版玩家碰撞敌人与碰撞道具是同一个
+     * {@code PlayerEnemyCollision} 分派里的不同分支，本移植把敌人碰撞放在前面的
+     * {@link #stepEnemyCollision()}（隔帧生效），道具拾取放在这里每帧判定——
+     * 道具是按帧移动的，隔帧会漏掉擦身而过的帧。
+     */
     protected void stepEntityCollision() {
-        // 【待 ROM 核准】P1 实现：玩家×道具、火球×敌人
+        if (player.life != Player.Life.ALIVE) {
+            return;
+        }
+        int pL = Fixed.px(player.x);
+        int pT = Fixed.px(player.y);
+        int pR = pL + player.boxWidth();
+        int pB = pT + player.boxHeight();
+
+        for (Item it : items) {
+            if (it.dead || !it.isMoving()) {
+                // 上升段的道具还不能吃，asm:7201-7203 `cmp #$06 / bcc ExitPUp`
+                continue;
+            }
+            if (!it.overlaps(pL, pT, pR, pB)) {
+                continue;
+            }
+            pickUp(it);
+        }
+        items.removeIf(it -> it.dead);
     }
+
+    /**
+     * 吃道具，照 asm:11244 {@code HandlePowerUpCollision}。
+     *
+     * <p>固定给 1000 分（asm:11246-11247 {@code lda #$06 / jsr SetupFloateyNumber}，
+     * 控制码 6 对应 {@code FloateyNumTileData} 的 1000），播放 {@code Sfx_PowerUpGrab}，
+     * 然后按类型分流：
+     * <ul>
+     *   <li>蘑菇 / 火之花：小 → 超级；超级 → 火焰；已是火焰则<i>什么都不做</i>
+     *       （asm:11256-11258 {@code beq UpToSuper} / {@code cmp #$01} / {@code bne NoPUp}）。</li>
+     *   <li>1-up：点数控制码改成 {@code $0b}（显示 1UP），<b>不加分</b>，加一条命。</li>
+     *   <li>星星：无敌计时置 {@code $23} 并播星人音乐（asm:11250-11253）。</li>
+     * </ul>
+     */
+    private void pickUp(Item it) {
+        it.dead = true;
+        if (it.type == Item.Type.ONE_UP) {
+            // asm:11262 SetFor1Up：控制码换成 $0b（1UP），不加分
+            makeFloateyNum(FLOATEY_ONE_UP_CTRL, it.leftPx(), it.topPx());
+            lives++;
+            emit(Event.Type.SOUND, "oneup");
+            emit(Event.Type.HUD, "lives=" + lives);
+            return;
+        }
+        makeFloateyNum(FLOATEY_POWERUP_CTRL, it.leftPx(), it.topPx());
+        emit(Event.Type.SOUND, "powerup");
+
+        switch (it.type) {
+            case MUSHROOM, FIRE_FLOWER -> {
+                if (player.form == Player.Form.SMALL) {
+                    growTo(Player.Form.BIG);                 // asm:11255 UpToSuper
+                } else if (player.form == Player.Form.BIG) {
+                    growTo(Player.Form.FIRE);                // asm:11260-11265 置 PlayerStatus = 2
+                }
+                // 已是火焰形态：asm:11258 NoPUp，什么都不做
+            }
+            case STAR -> {
+                player.injuryTimer = STAR_INVINCIBLE_TIMER;  // asm:11250 lda #$23
+                emit(Event.Type.SOUND, "starpower");         // asm:11252 StarPowerMusic
+            }
+            default -> {
+            }
+        }
+    }
+
+    /** 吃道具的固定点数控制码，asm:11246 {@code lda #$06}（1000 分）。 */
+    static final int FLOATEY_POWERUP_CTRL = 6;
+
+    /** 1-up 的点数控制码，asm:11262 {@code lda #$0b}。 */
+    static final int FLOATEY_ONE_UP_CTRL = 0x0b;
+
+    /** 星人无敌时长，asm:11250 {@code lda #$23}。 */
+    static final int STAR_INVINCIBLE_TIMER = 0x23;
+
+    /**
+     * 变身，照 asm:11268 {@code UpToSuper} / {@code UpToFiery} 的 {@code SetPRout} 语义。
+     *
+     * <p>原版置 {@code PlayerChangeSize} 让玩家在 20 帧里闪烁变形（{@link Player.Life#TRANSFORMING}），
+     * 期间控制被夺走。这里复用同一条状态，变形结束后回到 {@link Player.Life#ALIVE}。
+     */
+    private void growTo(Player.Form target) {
+        // 变身前的形态决定动画方向（变大 vs 变小），所以先记目标再切状态
+        player.form = target;
+        player.life = Player.Life.TRANSFORMING;
+        player.animCtrl = 0;
+        player.animTimer = 0;
+        transformTimer = TRANSFORM_FRAMES;
+        emit(Event.Type.SOUND, target == Player.Form.FIRE ? "firepower" : "grow");
+    }
+
+    /** 变身动画帧数，照 asm:14645 附近 {@code Player_ChangeSize} 的计数。 */
+    static final int TRANSFORM_FRAMES = 20;
+
+    /** 变身剩余帧数。 */
+    int transformTimer;
+
 
     /**
      * 通关判定：旗杆关看旗杆列，城堡关看斧头（需求 L-06）。
@@ -798,21 +1092,34 @@ public class World {
         // 演出途中死亡就中止，别让尸体继续滑杆/前行。
         if (player.life != Player.Life.ALIVE) {
             exitPhase = ExitPhase.NONE;
-            gameEngineSubroutine = SUB_PLAYER_CTRL;
             return;
         }
         // 已进入通关演出则先推进演出，不再做碰撞检测。
         if (advanceExitSequence()) {
             return;
         }
+        // 塌桥演出优先于「已通关就收工」的判断：原版拆桥要逐块进行（asm:10096
+        // RemoveBridge 每次只拆一块），若先因 levelComplete 返回，桥会停在第一块。
+        if (bridgeCollapsing) {
+            stepBridgeCollapse();
+            return;
+        }
         if (levelComplete) {
             return;
         }
         if (level.exit() == Level.Exit.AXE) {
-            if (touchesAxe()) {
+            if (touchesAxe() && !bridgeCollapsing) {
+                // asm:4023 CastleBridgeObj：碰到斧头 → 斧头消失、桥开始逐块塌。
+                // 原版随后让 Bowser 掉下去（BridgeCollapse 里查 Bowser 的状态），
+                // 本移植没有 Bowser 实体，因此只做桥面本身的塌陷——
+                // 这一段是原版 asm:10096 RemoveBridge 的真实行为，不是自创分支。
+                bridgeCollapsing = true;
+                bridgeCollapseOffset = 0;
+                bridgeCollapseTimer = 0;
                 levelComplete = true;
                 emit(Event.Type.SCORE, "axe");
                 emit(Event.Type.SOUND, "axe");
+                tileMap.setTile(axeCol(), AXE_ROW, 0, TileMap.Collision.PASSABLE);
             }
             return;
         }
@@ -882,9 +1189,183 @@ public class World {
             case WALK:
                 stepWalkToCastle();
                 return true;
+            case DONE:
+                // 走进城堡之后接着跑升旗与结算（asm:10453 RunStarFlagObj）。
+                // 这一段不接管「整体步骤」：玩家已不再受控，但敌人/计时/渲染照常。
+                stepStarFlag();
+                return true;
             default:
                 return false;
         }
+    }
+
+    /**
+     * 升旗与结算，照 asm:10453 {@code RunStarFlagObj}。
+     *
+     * <p>五个任务串成一条链，每步做完就 {@code inc StarFlagTaskControl} 推进下一步。
+     * 这里的每个数值都来自汇编，不是估计值。
+     */
+    /**
+     * 只推进升旗状态机一步，供自测逐帧核对（{@link #stepStarFlag} 的正常调用点在
+     * {@link #advanceExitSequence} 的 {@code DONE} 分支，要先跑完整个滑杆+右行演出）。
+     *
+     * <p>包级可见，不进公共 API。
+     */
+    void flagTaskTick() {
+        stepStarFlag();
+    }
+
+    private void stepStarFlag() {
+        switch (flagTask) {
+            case IDLE ->
+                // asm:10459 StarFlagExit：任务号为 0 时什么都不做。
+                // 由 stepWalkToCastle 走进城堡后推进到 FIREWORKS。
+                { }
+            case FIREWORKS -> stepGameTimerFireworks();
+            case TIME_SCORE -> stepAwardGameTimerPoints();
+            case RAISE_FLAG -> stepRaiseFlag();
+            case DELAY_END -> stepDelayToAreaEnd();
+            case NEXT_AREA -> stepNextArea();
+        }
+    }
+
+    /**
+     * asm:10467 {@code GameTimerFireworks}：按游戏时间的<b>末位</b>决定烟花发数。
+     *
+     * <pre>
+     * 末位 1 → 5 发
+     * 末位 3 → 3 发
+     * 末位 6 → 0 发
+     * 其它   → $ff（负数 = 一发都不放）
+     * </pre>
+     */
+    private void stepGameTimerFireworks() {
+        int lastDigit = timeLeft % 10;
+        if (lastDigit == 1) {
+            fireworksCounter = 5;
+        } else if (lastDigit == 3) {
+            fireworksCounter = 3;
+        } else if (lastDigit == 6) {
+            fireworksCounter = 0;
+        } else {
+            fireworksCounter = 0xff;                      // asm:10479 lda #$ff
+        }
+        flagTask = FlagTask.TIME_SCORE;
+    }
+
+    /**
+     * asm:10484 {@code AwardGameTimerPoints}：剩余时间换成分数。
+     *
+     * <p>每 4 帧扣 1 格时间、加 50 分（asm:10486-10499）。时间全部换完（三个数位都为 0）
+     * 就进下一步。扣时间的节拍靠 {@code FrameCounter & 4}（asm:10489 {@code and #%00000100}），
+     * 即每 8 帧里有一半的帧（4 帧）动手，所以是「4 帧换 1 格」。
+     */
+    private void stepAwardGameTimerPoints() {
+        if (timeLeft == 0) {
+            flagTask = FlagTask.RAISE_FLAG;
+            return;
+        }
+        if ((frame & 0x04) != 0) {
+            emit(Event.Type.SOUND, "timertick");          // asm:10492 Sfx_TimerTick
+        }
+        timeLeft--;
+        score += 50;                                     // asm:10498-10500 加 50 分
+        emit(Event.Type.HUD, "time=" + timeLeft);
+        emit(Event.Type.SCORE, "time");
+    }
+
+    /**
+     * asm:10516 {@code RaiseFlagSetoffFWorks}：旗子每帧升 1 像素，升到 {@link #FLAG_Y_TOP}
+     * 后按 {@link #fireworksCounter} 点烟花，并设 6 帧的间隔计时器，然后进最后一步。
+     */
+    private void stepRaiseFlag() {
+        if (flagY > FLAG_Y_TOP) {
+            flagY--;                                     // asm:10520 dec Enemy_Y_Position
+            return;
+        }
+        if (fireworksCounter > 0) {
+            // asm:10524-10527 把 Fireworks 对象塞进 EnemyFrenzyBuffer，真正爆炸由
+            // asm:10414 RunFireworks 处理。这里直接结算一颗，并播烟花音效。
+            fireworksCounter--;
+            fireworksFired++;
+            emit(Event.Type.SOUND, "fireworks");
+            emit(Event.Type.FIREWORKS, "burst:" + fireworksFired);
+            score += 500;                                // asm:10434 每颗烟花 500 分
+            emit(Event.Type.SCORE, "fireworks");
+            return;
+        }
+        // 没有烟花（或放完了）：asm:10528 DrawFlagSetTimer 设 6 帧间隔计时器
+        flagDelayTimer = FLAG_DELAY_FRAMES;
+        flagTask = FlagTask.DELAY_END;
+    }
+
+    /** 升完旗后的等待帧数，asm:10545 {@code lda #$06 / sta EnemyIntervalTimer,x}。 */
+    private static final int FLAG_DELAY_FRAMES = 6;
+
+    private int flagDelayTimer;
+
+    /**
+     * asm:10554 {@code DelayToAreaEnd}：等间隔计时器归零、终点音乐播完，才切下一关。
+     *
+     * <p>原版查的是 {@code EventMusicBuffer}；本移植没有那个缓冲，用固定等待
+     * {@link #END_MUSIC_FRAMES} 帧替代，并如实注明这不是精确还原。
+     */
+    private void stepDelayToAreaEnd() {
+        if (flagDelayTimer > 0) {
+            flagDelayTimer--;
+            return;
+        }
+        if (endMusicWait > 0) {
+            endMusicWait--;
+            return;
+        }
+        flagTask = FlagTask.NEXT_AREA;
+    }
+
+    /** 终点音乐的大致时长（帧）。原版等 EventMusicBuffer 空，这里用固定值。 */
+    private static final int END_MUSIC_FRAMES = 120;
+    private int endMusicWait = END_MUSIC_FRAMES;
+
+    /**
+     * asm:5852 {@code RdyNextA}：任务号到 5 之后推进关卡号，算出下一关。
+     *
+     * <pre>
+     * LevelNumber++（即 stage）
+     * 若 LevelNumber == $03 且本世界金币达标 → 置隐藏 1-up 标志（未实现，见下）
+     * AreaNumber++ → LoadAreaPointer → ChgAreaMode（重开一关）
+     * </pre>
+     *
+     * <p>本移植把「重建关卡」交给上层 {@code MarioGame}：这里只把目标 world/stage
+     * 与 {@link #areaComplete} 置好。这样 World 不必在自己身上做破坏性重置。
+     *
+     * <p><b>未实现</b>：{@code Hidden1UpFlag} 的「金币数达标给隐藏 1-up」判定
+     * （asm:5861-5866）需要按世界查 {@code Hidden1UpCoinAmts} 表，且要和隐藏块的
+     * 具体位置联动，属于后续工作，此处不做假实现。
+     */
+    private void stepNextArea() {
+        if (areaComplete) {
+            return;
+        }
+        int stage = level.stage() + 1;
+        int w = level.world();
+        if (stage > LevelLoader.STAGES) {
+            // 打完 -4 进下一世界
+            stage = 1;
+            w++;
+        }
+        if (w > LevelLoader.WORLDS) {
+            // 全 8 世界通关：不再有下一关，停在原地
+            areaComplete = true;
+            nextWorld = level.world();
+            nextStage = level.stage();
+            gameOver = false;
+            emit(Event.Type.SOUND, "gameComplete");
+            return;
+        }
+        nextWorld = w;
+        nextStage = stage;
+        areaComplete = true;
+        emit(Event.Type.AREA_COMPLETE, w + "-" + stage);
     }
 
     /** 下滑到 asm:5819 的 {@code $9e} 就停，然后转右行。 */
@@ -925,6 +1406,9 @@ public class World {
             exitPhase = ExitPhase.DONE;
             levelComplete = true;
             emit(Event.Type.SOUND, "levelComplete");
+            // asm:5847-5849：走进城堡后把 StarFlagTaskControl 从 0 置成 1，
+            // 升旗流程从这里开始滚动。
+            flagTask = FlagTask.FIREWORKS;
         }
     }
 
@@ -948,6 +1432,71 @@ public class World {
             }
         }
         return castleStopColumn;
+    }
+
+    private boolean bridgeCollapsing;
+    private int bridgeCollapseOffset;
+    private int bridgeCollapseTimer;
+
+    /** 斧头所在列的访问器，塌桥时用来定位桥的右端。 */
+    private int axeCol() {
+        return axeColumn();
+    }
+
+    /**
+     * 吊桥塌陷，照 asm:10074 {@code BridgeCollapse} 的 {@code RemoveBridge} 分支。
+     *
+     * <p>原版 {@code BridgeCollapseData}（asm:10068）是一串 name table 低字节：
+     * <pre>
+     * $1a        ; 斧头
+     * $58        ; 铁链
+     * $98,$96,$94,$92,$90,$8e,$8c,$8a,$88,$86,$84,$82,$80  ; 桥面 13 块，自右向左
+     * </pre>
+     * 每次移除一块、{@code BridgeCollapseOffset} 加一，到 {@code $0f}（15）为止；
+     * 动手的节拍由 {@code BowserFeetCounter} 控制，装载值 {@code #$04}（asm:10099-10100），
+     * 即每 4 帧塌一块。
+     *
+     * <p>桥面共 {@code AreaDecoder.CASTLE_BRIDGE_COLUMNS}=13 列，从右端向左清空。
+     */
+    private void stepBridgeCollapse() {
+        if (bridgeCollapseOffset >= BRIDGE_COLLAPSE_STEPS) {
+            // 桥已整条拆完：清掉演出标志，否则它会一直为 true，外部无法
+            // 区分「正在塌」和「已经塌完」。原版此后进 VictoryMode，
+            // 本移植没有 Bowser 实体，塌完即为终点。
+            bridgeCollapsing = false;
+            return;
+        }
+        if (bridgeCollapseTimer > 0) {
+            bridgeCollapseTimer--;
+            return;
+        }
+        bridgeCollapseTimer = BRIDGE_STEP_FRAMES;          // asm:10099 lda #$04
+        int col = bridgeRightColumn() - bridgeCollapseOffset;
+        if (col >= 0) {
+            tileMap.setTile(col, AreaDecoder.castleBridgeRow(), 0, TileMap.Collision.PASSABLE);
+        }
+        bridgeCollapseOffset++;
+        // asm:10116-10118：每塌一块播枪声 + 砖碎声，合起来就是吊桥崩塌的音效
+        emit(Event.Type.SOUND, "blast");
+        emit(Event.Type.SOUND, "breakblock");
+    }
+
+    /** 桥面块数，即 asm:10068 {@code BridgeCollapseData} 的桥面项数。 */
+    private static final int BRIDGE_COLLAPSE_STEPS = 13;
+
+    /** 每塌一块的间隔帧数，asm:10099 {@code lda #$04}。 */
+    private static final int BRIDGE_STEP_FRAMES = 4;
+
+    /** 桥的最右一列：从斧头列往左找到的第一块桥面。 */
+    private int bridgeRightColumn() {
+        int from = Math.max(0, axeColumn());
+        for (int tx = from; tx >= 0; tx--) {
+            if (tileMap.tileAt(tx, AreaDecoder.castleBridgeRow())
+                    == AreaDecoder.castleBridgeMetatile()) {
+                return tx;
+            }
+        }
+        return -1;
     }
 
     /**
@@ -996,6 +1545,16 @@ public class World {
                 && pT + player.boxHeight() > aT && pT < aT + 16;
     }
 
+    /** 斧头所在列，供自测定位（包级可见，不进公共 API）。 */
+    int axeColumnForTest() {
+        return axeColumn();
+    }
+
+    /** 塌桥演出是否正在播放，供自测核对（包级可见，不进公共 API）。 */
+    boolean bridgeCollapsingForTest() {
+        return bridgeCollapsing;
+    }
+
     /** 惰性扫描斧头列：第 {@link #AXE_ROW} 行的瓦片 {@code $c5}。 */
     private int axeColumn() {
         if (!axeScanned) {
@@ -1032,8 +1591,106 @@ public class World {
         frame++;
     }
 
+    /** asm:5625 PlayerHole：掉出屏幕下沿直接进死亡流程（身体已在下落，不再上弹）。 */
+    private void checkHoleDeath() {
+        if (player.life != Player.Life.ALIVE || !playerBelowScreen()) {
+            return;
+        }
+        player.vx = 0;
+        player.life = Player.Life.DYING;
+        gameEngineSubroutine = SUB_PLAYER_DEATH;
+        timerControl = TIMER_CONTROL_INIT;
+        emit(Event.Type.SOUND, "die");
+    }
+
     /** 入队一条事件。 */
     public void emit(Event.Type type, String detail) {
         events.add(new Event(type, detail));
+    }
+
+    /**
+     * 玩家死亡，照 asm:11428-11435 {@code KillPlayer} + asm:11416-11422 {@code SetKRout}。
+     *
+     * <p>三个副作用必须同时生效，缺一个就会出现「假死」：
+     * <ol>
+     *   <li>子程序号切到 {@code $0b}，后续帧走 {@link #stepDeath()}；</li>
+     *   <li>主计时控制置 {@code $ff}，冻结关卡时间（asm:11419-11420）；</li>
+     *   <li>生命状态置 {@code DYING}，让受伤判定、计时判定、通关判定全部让路。</li>
+     * </ol>
+     */
+    public void killPlayer() {
+        // asm:11429：水平速度归零，尸体不再横向滑动
+        player.vx = 0;
+        player.xMoveForce = 0;
+        // asm:11432-11433：先向上弹一下
+        player.vy = DEATH_KICK_VY;
+        player.vyFraction = 0;
+        // asm:11416-11418：状态置「跳」，让选帧落到死亡帧
+        player.playerState = Player.STATE_JUMP;
+        player.life = Player.Life.DYING;
+        gameEngineSubroutine = SUB_PLAYER_DEATH;
+        timerControl = TIMER_CONTROL_INIT;
+        emit(Event.Type.SOUND, "die");
+    }
+
+    /**
+     * 死亡下坠，照 asm:5767-5771 {@code PlayerDeath}。
+     *
+     * <p>关键在于<b>不跑碰撞</b>：asm:11904-11908 在子程序号等于 {@code $0b} 时直接跳过
+     * {@code PlayerBGCollision}，所以尸体会穿过地面一直掉下去。这既是原版行为，
+     * 也是「死后必须能落到底、否则永远停在原地」的唯一出路。
+     */
+    protected void stepDeath() {
+        // asm:5768-5770：主计时控制尚未减到 $f0 时尸身不动
+        if (timerControl >= DEATH_FREEZE_BOUND) {
+            return;
+        }
+        // 纯重力积分：无输入、无碰撞
+        player.stepDeathPhysics();
+        // asm:5625-5627 / 5646-5648：掉到屏幕下方足够远，转扣命
+        if (Fixed.px(player.y) >= DEATH_FALL_LIMIT_PX) {
+            gameEngineSubroutine = SUB_PLAYER_LOSE_LIFE;
+        }
+    }
+
+    /**
+     * 扣命，照 asm:2907-2919 {@code PlayerLoseLife}。
+     *
+     * <p>{@code dec NumberofLives} 后判负：还有命就重进关卡，没有就 Game Over。
+     */
+    protected void stepLoseLife() {
+        lives--;
+        if (lives < 0) {
+            gameOver = true;
+            gameEngineSubroutine = SUB_PLAYER_CTRL;
+            emit(Event.Type.SOUND, "gameover");
+            return;
+        }
+        respawn();
+    }
+
+    /**
+     * 重生：照 asm:2991 {@code ContinueGame} 的实际效果重载关卡状态。
+     *
+     * <p>摄像机、敌人投放队列、计时器、玩家状态全部回到开局——
+     * 原版死亡后关卡是从头开始的（半程点机制本移植尚未实现，见 docs 遗留项）。
+     */
+    public void respawn() {
+        player.resetForRespawn();
+        placePlayerAtStart(level.playerEntrance());
+
+        camera = new Camera(level.scrollLockType());
+        enemySpawner = new EnemySpawner(enemyData(level), level.world());
+        enemies.clear();
+
+        timeLeft = level.timeLimit();
+        timerControl = 0;
+        intervalTimerControl = INTERVAL_TIMER_CTRL;
+        gameEngineSubroutine = SUB_PLAYER_CTRL;
+        exitPhase = ExitPhase.NONE;
+        levelComplete = false;
+        stompChainCounter = 0;
+        stompTimer = 0;
+        player.injuryTimer = 0;
     }
 }

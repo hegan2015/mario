@@ -7,10 +7,13 @@ import java.awt.RenderingHints;
 import java.awt.event.KeyAdapter;
 import java.awt.event.KeyEvent;
 import java.awt.image.BufferedImage;
+import java.util.List;
 
 import javax.swing.JFrame;
 import javax.swing.JPanel;
 import javax.swing.Timer;
+
+import model.Level;
 
 import model.FrameClock;
 import model.Input;
@@ -40,11 +43,14 @@ public final class MarioGame extends JPanel {
     private World world;
 
     /**
-     * 背景音乐。地面关 33 段循环（{@code asm:15984-15993}）。
+     * 背景音乐。按关卡类型自动选曲：地面关 33 段循环，地下/城堡/水下关播各自的区域曲。
      *
      * <p>播放器在独立 daemon 线程里出音；没有声卡时会自动打印一行并停下，不影响游戏。
      */
-    private final audio.MusicPlayer music = audio.MusicPlayer.groundLoop();
+    private audio.MusicPlayer music;
+
+    /** 已消费到的事件序号，避免同一事件被重复触发配乐。 */
+    private int eventCursor;
 
     /** 键盘采样结果，由 UI 线程写、逻辑线程读。 */
     private volatile boolean left, right, up, down, run, jump;
@@ -112,7 +118,23 @@ public final class MarioGame extends JPanel {
         setFocusable(true);
         this.renderer = new Renderer(chr);
         this.world = new World(LevelLoader.load(1, 1));
+        this.music = audio.MusicPlayer.forSong(areaSongOf(world.level));
         installKeyBindings();
+    }
+
+    /**
+     * 按关卡背景选 BGM，对照 {@code asm:15896-15900} 的 AreaMusicOffsets 分流。
+     *
+     * <p>地面关走 33 段循环的那一套，其余三种各一首区域曲。之前只有地面关 BGM，
+     * 所以地下关、城堡关、水下关全在放地面音乐。
+     */
+    static audio.MusicPlayer.Song areaSongOf(Level level) {
+        return switch (level.background()) {
+            case UNDERGROUND -> audio.MusicPlayer.Song.AREA_UNDERGROUND;
+            case CASTLE -> audio.MusicPlayer.Song.AREA_CASTLE;
+            case UNDERWATER -> audio.MusicPlayer.Song.AREA_WATER;
+            default -> audio.MusicPlayer.Song.AREA_GROUND;
+        };
     }
 
     /**
@@ -186,7 +208,39 @@ public final class MarioGame extends JPanel {
         int steps = clock.advance(elapsed);
         Input in = new Input(left, right, up, down, run, jump);
         advanceWorld(world, steps, in);
+        playPendingEvents();
         repaint();
+    }
+
+    /**
+     * 把 World 本帧产生的声音事件翻成配乐/音效。
+     *
+     * <p>只消费新增事件（{@link #eventCursor} 之后的），否则同一个 "die" 会在
+     * 死亡动画的每一帧重放一遍。事件是 {@code World.events} 里追加的，永不清理，
+     * 所以游标必须是单调递增的绝对下标——不能用「清空列表」那种做法，
+     * 那会连带丢掉自测依赖的事件历史。
+     */
+    void playPendingEvents() {
+        List<World.Event> evs = world.events;
+        while (eventCursor < evs.size()) {
+            World.Event e = evs.get(eventCursor++);
+            if (e.type == World.Event.Type.SOUND) {
+                applySound(e.detail);
+            }
+        }
+    }
+
+    /** 声音事件 → 配乐。只处理有对应曲子的，音效留给音频层后续接入。 */
+    private void applySound(String detail) {
+        switch (detail) {
+            case "die" -> music.play(audio.MusicPlayer.Song.DIE);
+            case "levelComplete", "gameComplete" ->
+                    music.play(audio.MusicPlayer.Song.LEVEL_COMPLETE);
+            case "timeup" -> music.play(audio.MusicPlayer.Song.TIME_UP);
+            case "starpower" -> music.play(audio.MusicPlayer.Song.AREA_STAR);
+            case "oneup" -> music.play(audio.MusicPlayer.Song.VICTORY);
+            default -> { }        // 其余是短音效（币、踩、碎砖），不占配乐通道
+        }
     }
 
     /**

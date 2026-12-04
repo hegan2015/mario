@@ -38,6 +38,9 @@ public final class SelfTest {
         stompChainScoring();
         kickedShellScoring();
         flagpoleGrabFreezesTimer();
+        deathLifecycle();
+        powerUpItems();
+        flagRaiseAndNextArea();
 
         System.exit(Asserts.summary());
     }
@@ -125,8 +128,9 @@ public final class SelfTest {
     /** 水平物理表（smbdis.asm:6027-6036）。 */
     private static void tuningHorizontal() {
         Asserts.that("PHYSICS_READY 已放行", Tuning.PHYSICS_READY, "应为 true");
-        Asserts.that("ROM_ASSETS_APPROVED 仍为 false", !Tuning.ROM_ASSETS_APPROVED,
-                "无 ROM 不应放行资源");
+        Asserts.that("ROM_ASSETS_APPROVED 仍为 false（CHR 位图只能来自 ROM）",
+                !Tuning.ROM_ASSETS_APPROVED,
+                "仓库不分发版权像素，无 ROM 不应放行资源");
 
         Asserts.eq("X 亚像素 1px=16 单位（4.4 定点）", Tuning.X_SUBPIXEL, 16);
 
@@ -1246,12 +1250,25 @@ public final class SelfTest {
         Asserts.eq("抓杆后子程序号切到 FlagpoleSlide", show.gameEngineSubroutine,
                 World.SUB_FLAGPOLE_SLIDE);
         int frozen = show.timeLeft;
-        for (int i = 0; i < 600; i++) {
+        // 只跑演出前段（滑杆约 133 帧）。这一段对应 asm:6441 的
+        // 「子程序号 < 8 时计时器不递减」，不能跑满到换分阶段——
+        // 那之后 timeLeft 会被 AwardGameTimerPoints 有意扣减。
+        for (int i = 0; i < 100; i++) {
             show.step(Input.NONE);
         }
-        Asserts.eq("演出期间 600 帧计时器不变", show.timeLeft, frozen);
-        Asserts.eq("演出走完后子程序号切到 PlayerEndLevel", show.gameEngineSubroutine,
+        Asserts.eq("滑杆演出期间计时器不变", show.timeLeft, frozen);
+        Asserts.eq("滑杆期间子程序号仍为 FlagpoleSlide", show.gameEngineSubroutine,
+                World.SUB_FLAGPOLE_SLIDE);
+
+        // 把演出跑到底：滑完 → 右行进城堡 → 升旗五步 → 剩余时间换成分数。
+        for (int i = 0; i < 1500; i++) {
+            show.step(Input.NONE);
+        }
+        Asserts.eq("滑完杆后子程序号切到 PlayerEndLevel", show.gameEngineSubroutine,
                 World.SUB_PLAYER_END_LEVEL);
+        Asserts.eq("换分结束后游戏时间归零", show.timeLeft, 0);
+        Asserts.that("换分使分数增长", show.score > 0, "score=" + show.score);
+        Asserts.that("升旗流程走到切关", show.areaComplete, "flagTask=" + show.flagTask);
 
         // 时间到 100 时播一次警告音（asm:6452-6460）。
         // 原版在递减「之前」比对当前显示，所以 101→100 之后的那一轮才播。
@@ -1615,6 +1632,274 @@ public final class SelfTest {
             return false;
         } catch (IllegalArgumentException e) {
             return true;
+        }
+    }
+
+
+    /**
+     * 死亡流程闭环，照 asm:11428 KillPlayer / asm:5767 PlayerDeath / asm:2907 PlayerLoseLife。
+     *
+     * <p>回归的是「撞敌后永久假死」：life 置 DYING 却没有任何后续，
+     * 玩家变成一具还能移动的尸体，撞到墙就永远卡住——用户实测报的「走一会走不动」。
+     */
+    private static void deathLifecycle() {
+        World w = new World(LevelLoader.load(1, 1));
+        Player p = w.player;
+
+        // 1) 小 Mario 撞敌即死：复制 hurtPlayer 的判定前置（无敌计时为 0、子程序为常规控制）
+        p.form = Player.Form.SMALL;
+        p.life = Player.Life.ALIVE;
+        w.gameEngineSubroutine = World.SUB_PLAYER_CTRL;
+        w.killPlayer();
+        Asserts.that("致死即置 DYING", p.life == Player.Life.DYING, "life=" + p.life);
+        Asserts.that("致死切到死亡子程序 $0b", w.gameEngineSubroutine == 0x0b,
+                "sub=" + w.gameEngineSubroutine);
+        Asserts.that("致死竖直速度 $fc(-4) 向上弹", p.vy == -4, "vy=" + p.vy);
+        Asserts.that("致死清零水平速度", p.vx == 0, "vx=" + p.vx);
+
+        // 2) 死亡前 15 帧冻结（TimerControl 从 $ff 减到 $f0 之前不下落）
+        int y0 = p.y;
+        w.step(Input.NONE);
+        Asserts.that("死亡冻结期位置不变", p.y == y0, "y=" + p.y + " y0=" + y0);
+        Asserts.that("死亡冻结期子程序仍为 $0b", w.gameEngineSubroutine == 0x0b,
+                "sub=" + w.gameEngineSubroutine);
+
+        // 3) 掉出屏幕下沿后扣命并重生回出生点
+        int lives0 = w.lives;
+        for (int i = 0; i < 500 && p.life != Player.Life.ALIVE; i++) {
+            w.step(Input.NONE);
+        }
+        Asserts.that("死亡后回到存活", p.life == Player.Life.ALIVE, "life=" + p.life);
+        Asserts.that("死亡扣一条命", w.lives == lives0 - 1, "lives=" + w.lives);
+        Asserts.that("重生回出生 x=40", Fixed.px(p.x) == 0x28, "x=" + Fixed.px(p.x));
+        Asserts.that("重生回地面 y=176", Fixed.px(p.y) == 0xb0, "y=" + Fixed.px(p.y));
+        Asserts.that("重生退回小 Mario", p.form == Player.Form.SMALL, "form=" + p.form);
+        Asserts.that("重生子程序回常规控制", w.gameEngineSubroutine == World.SUB_PLAYER_CTRL,
+                "sub=" + w.gameEngineSubroutine);
+
+        // 4) 掉坑判死（asm:5625 PlayerHole）：否则会无限下落
+        World w2 = new World(LevelLoader.load(1, 1));
+        w2.player.y = Fixed.of(600, 0);
+        w2.player.life = Player.Life.ALIVE;
+        w2.step(Input.NONE);
+        Asserts.that("掉出屏幕下沿判死", w2.player.life == Player.Life.DYING,
+                "life=" + w2.player.life);
+    }
+
+    /**
+     * 道具实体：$c1 蘑菇块 / $5f 金币块 / 隐藏 1-up 的产出与拾取。
+     *
+     * <p>数值全部来自 asm:7126 {@code SetupPowerUp} 与 asm:11244
+     * {@code HandlePowerUpCollision}，不是编的。
+     */
+    private static void powerUpItems() {
+        System.out.println("[World] 道具实体");
+
+        // 道具从块顶升起，rise 16 像素后才可交互（asm:7157-7161 的 state 到 $11）
+        Item m = Item.spawnedFromBlock(Item.Type.MUSHROOM, 100, 96);
+        TileMap map = new TileMap(32, 15);
+        Asserts.eq("蘑菇种类码 = $00（PowerUpType）", m.type.code, 0x00);
+        Asserts.that("刚生成时处于上升段、不可吃", m.isRising() && !m.isMoving(),
+                "moving=" + m.isMoving() + " rising=" + m.isRising());
+
+        int guard = 0;
+        while (m.isRising() && guard++ < 200) {
+            m.step(0, 0, map);
+        }
+        Asserts.that("上升 16 像素后转为可移动", m.isMoving(), "上升未结束，state=" + m.state);
+
+        // 吃蘑菇：小 → 大，并加 1000 分（asm:11246-11247 控制码 6）
+        World w = new World(LevelLoader.load(1, 1));
+        w.player.form = Player.Form.SMALL;
+        w.player.life = Player.Life.ALIVE;
+        int score0 = w.score;
+        Item ready = Item.spawnedFromBlock(Item.Type.MUSHROOM, 0, 0);
+        while (ready.isRising() && guard++ < 400) {
+            ready.step(0, 0, map);
+        }
+        // 直接把道具挪到玩家身上，避免依赖关卡地形把玩家送到蘑菇旁
+        ready.x = w.player.x;
+        ready.y = w.player.y;
+        w.items.add(ready);
+        w.step(Input.NONE);
+        Asserts.that("吃蘑菇后变大", w.player.form == Player.Form.BIG, "form=" + w.player.form);
+        // 1000 分走 FloateyNum（asm:1289-1313 的 5 帧延迟落账），不是即时加
+        for (int i = 0; i < 8; i++) {
+            w.step(Input.NONE);
+        }
+        Asserts.that("吃蘑菇加 1000 分", w.score - score0 >= 1000,
+                "加分=" + (w.score - score0));
+        Asserts.that("蘑菇被移除", w.items.isEmpty(), "剩余 " + w.items.size() + " 个道具");
+
+        // 大火吃火花 → 火球马里奥（asm:11258-11262：status 已为 1 时置 $02）
+        World w2 = new World(LevelLoader.load(1, 1));
+        w2.player.form = Player.Form.BIG;
+        w2.player.life = Player.Life.ALIVE;
+        Item flower = Item.spawnedFromBlock(Item.Type.FIRE_FLOWER, 0, 0);
+        int g2 = 0;
+        while (flower.isRising() && g2++ < 400) {
+            flower.step(0, 0, map);
+        }
+        flower.x = w2.player.x;
+        flower.y = w2.player.y;
+        w2.items.add(flower);
+        w2.step(Input.NONE);
+        Asserts.that("大火吃火花变火球马里奥", w2.player.form == Player.Form.FIRE, "form=" + w2.player.form);
+
+        // 1-up 蘑菇加命而不变身（asm:11253 SetFor1Up）
+        World w3 = new World(LevelLoader.load(1, 1));
+        w3.player.form = Player.Form.SMALL;
+        w3.player.life = Player.Life.ALIVE;
+        int lives0 = w3.lives;
+        Item oneUp = Item.spawnedFromBlock(Item.Type.ONE_UP, 0, 0);
+        int g3 = 0;
+        while (oneUp.isRising() && g3++ < 400) {
+            oneUp.step(0, 0, map);
+        }
+        oneUp.x = w3.player.x;
+        oneUp.y = w3.player.y;
+        w3.items.add(oneUp);
+        w3.step(Input.NONE);
+        Asserts.eq("1-up 加一条命", w3.lives, lives0 + 1);
+        Asserts.that("1-up 不变身", w3.player.form == Player.Form.SMALL, "form=" + w3.player.form);
+
+        // 顶 $c1 块出道具：这是 Bug3 的直接回归
+        World w4 = new World(LevelLoader.load(1, 1));
+        for (int tx = 0; tx < w4.tileMap.width() && w4.items.isEmpty(); tx++) {
+            for (int ty = 0; ty < w4.tileMap.height(); ty++) {
+                if (w4.tileMap.tileAt(tx, ty) == 0xc1) {
+                    w4.player.headBumpTx = tx;
+                    w4.player.headBumpTy = ty;
+                    w4.stepBlockBump();
+                    break;
+                }
+            }
+        }
+        Asserts.that("顶 $c1 块有道具产出", !w4.items.isEmpty(),
+                "1-1 里顶了 $c1 块却没有道具");
+        if (!w4.items.isEmpty()) {
+            Asserts.that("$c1 块产出的是蘑菇或火花",
+                    w4.items.get(0).type == Item.Type.MUSHROOM
+                            || w4.items.get(0).type == Item.Type.FIRE_FLOWER,
+                    "type=" + w4.items.get(0).type);
+        }
+    }
+
+    /**
+     * 旗杆之后的演出链：烟花 → 计时换分 → 升旗 → 收尾 → 切下一关。
+     *
+     * <p>状态机照 asm:10453 {@code RunStarFlagObj} 的五步子程序表。
+     */
+    private static void flagRaiseAndNextArea() {
+        System.out.println("[World] 升旗与切关");
+
+        // 走真实路径：抓住旗杆 → 滑下 → 右行进城堡 → 升旗五步。
+        // 不直接改 exitPhase/flagTask，否则测的是自造的中间态而不是游戏本身。
+        World w = new World(LevelLoader.load(1, 1));
+        int poleCol = -1;
+        for (int tx = 0; tx < w.tileMap.width(); tx++) {
+            if (w.tileMap.tileAt(tx, 0) == 0x24) {
+                poleCol = tx;
+                break;
+            }
+        }
+        Asserts.that("1-1 能扫到旗杆列", poleCol >= 0, "poleCol=" + poleCol);
+        w.player.x = Fixed.of(poleCol * 16 - w.player.boxWidth(), 0);
+        w.player.y = Fixed.of(0x18, 0);
+        int g0 = 0;
+        while (!w.levelComplete && g0++ < 2000) {
+            w.step(Input.NONE);
+        }
+        Asserts.that("抓杆后演出走到本关完成", w.levelComplete, "跑了 " + g0 + " 帧仍未完成");
+        Asserts.that("进城堡后升旗流程启动", w.flagTask != World.FlagTask.IDLE,
+                "flagTask 仍为 IDLE");
+
+        // 时间尾数决定烟花数（asm:10459-10468），只接受 0..6
+        World f = new World(LevelLoader.load(1, 1));
+        f.timeLeft = 343;                       // 尾数 3 → 3 发
+        f.exitPhase = World.ExitPhase.DONE;
+        f.flagTask = World.FlagTask.FIREWORKS;
+        f.fireworksCounter = -1;
+        f.flagTaskTick();
+        Asserts.eq("时间尾数 3 → 3 发烟花", f.fireworksCounter, 3);
+
+        World f0 = new World(LevelLoader.load(1, 1));
+        f0.timeLeft = 340;                      // 尾数 0 → 不发
+        f0.exitPhase = World.ExitPhase.DONE;
+        f0.flagTask = World.FlagTask.FIREWORKS;
+        f0.fireworksCounter = -1;
+        f0.flagTaskTick();
+        // asm:10479：尾数不是 1/3/6 时写 #$ff 标记「不放烟花」，不是 0
+        Asserts.eq("时间尾数 0 → 不放烟花（$ff 标记）", f0.fireworksCounter, 0xff);
+
+        // 继续用刚才走过真实演出的 w，把剩下四步跑完：升旗 → 换分 → 等音乐 → 切关
+        World run = w;
+        int guard = 0;
+        while (!run.areaComplete && guard++ < 4000) {
+            run.step(Input.NONE);
+        }
+        Asserts.that("五步状态机能走到切关", run.areaComplete,
+                "卡在 " + run.flagTask + "，又跑了 " + guard + " 帧");
+        Asserts.eq("计时被换分换空", run.timeLeft, 0);
+        Asserts.that("剩余时间确实换成了分数", run.score > 0, "score=" + run.score);
+        Asserts.eq("旗帜升到杆顶", run.flagY, World.FLAG_Y_TOP);
+
+        // 切关：World 只算出下一关的坐标，不自我重建（重建由上层做，见 stepNextArea 注释）
+        Asserts.that("走完五步后标记本关结束", run.areaComplete, "areaComplete 未置起");
+        Asserts.eq("1-1 之后 world 不变", run.nextWorld, 1);
+        Asserts.eq("1-1 之后是 1-2", run.nextStage, 2);
+
+        // 下一关确实是地下关：按 World 算出的坐标加载，核对关型
+        Level after = LevelLoader.load(run.nextWorld, run.nextStage);
+        Asserts.that("1-2 是地下关", after.background() == Level.Background.UNDERGROUND,
+                "bg=" + after.background());
+
+        // 新开一局的 1-2：计时取自关卡时限，玩家落在出生点且存活
+        World fresh = new World(after);
+        Asserts.eq("1-2 计时为关卡时限", fresh.timeLeft, after.timeLimit());
+        Asserts.that("1-2 玩家在出生点附近", Fixed.px(fresh.player.x) < 100,
+                "x=" + Fixed.px(fresh.player.x));
+        Asserts.that("1-2 玩家存活", fresh.player.life == Player.Life.ALIVE,
+                "life=" + fresh.player.life);
+
+        // 1-4 → 2-1：跨世界推进（asm:5852-5856 LevelNumber 到 3 后进下一世界）
+        World last = new World(LevelLoader.load(1, 4));
+        last.exitPhase = World.ExitPhase.DONE;
+        last.flagTask = World.FlagTask.NEXT_AREA;
+        int g2 = 0;
+        while (!last.areaComplete && g2++ < 100) {
+            last.flagTaskTick();
+        }
+        Asserts.eq("1-4 之后进第 2 世界", last.nextWorld, 2);
+        Asserts.eq("1-4 之后是 2-1", last.nextStage, 1);
+
+        // 斧头塌桥：城堡关碰斧头进入塌桥演出
+        World castle = null;
+        for (Level lv : LevelLoader.all()) {
+            if (lv.exit() == Level.Exit.AXE) {
+                castle = new World(lv);
+                break;
+            }
+        }
+        Asserts.that("存在斧头出口的城堡关", castle != null, "32 关里没有斧头关");
+        if (castle != null) {
+            int axeCol = castle.axeColumnForTest();
+            Asserts.that("城堡关能扫到斧头列", axeCol >= 0, "axeCol=" + axeCol);
+            // 把玩家放到斧头格上，让真实的碰撞判定触发，不直接改状态字段
+            castle.player.x = Fixed.of(axeCol * 16 + 4, 0);
+            castle.player.y = Fixed.of(World.AXE_ROW * 16 + 4, 0);
+            castle.step(Input.NONE);
+            Asserts.that("碰到斧头后桥开始塌", castle.bridgeCollapsingForTest(),
+                    "bridgeCollapsing=false");
+            int g3 = 0;
+            while (castle.bridgeCollapsingForTest() && g3++ < 300) {
+                castle.step(Input.NONE);
+            }
+            Asserts.that("桥塌完（逐块塌完而非一帧消失）", !castle.bridgeCollapsingForTest(),
+                    "300 帧后仍在塌");
+            Asserts.that("塌桥用了多帧", g3 > 1, "只用了 " + g3 + " 帧，像是一帧全塌");
+            Asserts.that("桥塌完后城堡关判定完成", castle.levelComplete,
+                    "levelComplete=false");
         }
     }
 }

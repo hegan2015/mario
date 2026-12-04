@@ -238,6 +238,16 @@ public final class AreaDecoder {
     private static final int CASTLE_BRIDGE_METATILE = 0x89;
     /** 吊桥长度被原版固定为 12（asm:4032 {@code ldy #$0c}），共 13 列。 */
     private static final int CASTLE_BRIDGE_COLUMNS = 13;
+
+    /** 城堡吊桥在第几行（供 {@link World} 的塌桥推进读取）。 */
+    static int castleBridgeRow() {
+        return CASTLE_BRIDGE_ROW;
+    }
+
+    /** 城堡吊桥的 metatile 值（供 {@link World} 的塌桥推进读取）。 */
+    static int castleBridgeMetatile() {
+        return CASTLE_BRIDGE_METATILE;
+    }
     /** 侧向管的四种横截面：竖井 / 上半 / 下半。asm:3795-3808 */
     private static final int[] SIDE_PIPE_SHAFT = {0x15, 0x14, 0x00, 0x00};
     private static final int[] SIDE_PIPE_TOP = {0x15, 0x1e, 0x1d, 0x1c};

@@ -11,6 +11,10 @@ import javax.sound.sampled.SourceDataLine;
  * 音符切换只发生在帧边界。这里照搬「每帧更新通道状态、帧内连续合成」，
  * 时间网格因此与原版一致。
  *
+ * <p><b>支持哪些曲目</b>：{@link #play(Song)} / {@link #forSong} 可按
+ * {@link SongData} 里任意一首曲的 header 驱动播放，不再写死地面关数据。
+ * {@link #groundLoop()} 保留为兼容入口，行为与改造前完全一致（33 段顺序循环）。
+ *
  * <p><b>三条数据通路的差异（最容易写错的地方）</b>，见 asm:16028-16051 的格式定义：
  * <ul>
  *   <li><b>方波2 / 三角波</b>：bit7=1 是独立的长度字节（{@code ProcessLengthData}，
@@ -28,17 +32,29 @@ import javax.sound.sampled.SourceDataLine;
  * （asm:15756-15760），所以索引从 7 递减到 0，音量 8→7→6→…→0，之后保持 0。
  * 这就是原版那种短促衰减，不是自创的等比衰减。
  *
- * <p><b>鼓</b>：asm:15870 起分三档，写的是硬件寄存器——
+ * <p><b>鼓</b>：asm:15870-15905 分三档，写的是硬件寄存器——
  * {@code $400C}=音量（{@code $1c} 恒定音量 12）、{@code $400E}=噪声周期索引、
- * {@code $400F}=长度计数器装载值。发声时长按 NES 长度计数器表换算。
+ * {@code $400F}=长度计数器装载值。写完寄存器之后就没有任何软件计数器参与收尾
+ * （{@code Noise_BeatLenCounter} 只决定<em>下一次换拍</em>的时刻，asm:15858），
+ * 所以发声时长完全由 NES 硬件长度计数器决定，它以帧序列器的半帧时钟递减，
+ * NTSC 下 14913 个 CPU 周期一次 ≈ 120Hz。因此装载值对应表项 N 只等于
+ * N 个<b>半帧</b> = N/2 个 60Hz 帧：装 {@code $18}→表项 2→1 帧，
+ * 装 {@code $58}→表项 10→5 帧。<b>把装载值直接当 60Hz 帧数是错的（长两倍）。</b>
+ *
+ * <p><b>哪些曲子有鼓</b>：asm:15854-15857 {@code lda AreaMusicBuffer / and #%11110011 /
+ * beq ExitMusicHandler}——只有区域曲会进噪声例程，地下关（$04）、城堡关（$08）
+ * 以及全部事件曲（播放事件曲时 {@code AreaMusicBuffer} 被清 0，asm:15631）都没有鼓。
  *
  * <p><b>仍非逐采样等价</b>：脉冲波是理想方波、三角波是 16 级阶梯、噪声用 LFSR 近似，
  * 没有模拟 NES 的模拟低通与混响。音高、节奏、段落与原版一致，波形不等价。
+ * 原版的 {@code WaterEventMusEnvData} / {@code EndOfCastleMusicEnvData} 两套包络，
+ * 以及 death 音乐不衰减包络等细节尚未移植，统一用 {@code AreaMusicEnvData}。
  */
 public final class MusicPlayer {
 
     /**
-     * NES 长度计数器装载表（{@code $400F} 的 bit7-3 作索引），NTSC 帧数。
+     * NES 长度计数器装载表（{@code $400F} 的 bit7-3 作索引），单位是<b>半帧</b>：
+     * 长度计数器由帧序列器的半帧时钟驱动，NTSC 约 120Hz。
      * 硬件规格参数，不是 ROM 数据。
      */
     private static final int[] NES_LENGTH = {
@@ -54,7 +70,12 @@ public final class MusicPlayer {
         4, 8, 16, 32, 64, 96, 128, 160, 202, 254, 380, 508, 762, 1016, 2034, 4068,
     };
 
-    /** 鼓的三档：静音 / 短 / 强 / 长，对应 asm:15875-15897 的分支。 */
+    /** 地面关数据块（{@link MusicData#GROUND_MUSIC}）在 {@link SongData#POOL} 里的起点。 */
+    public static final int GROUND_BEGIN = SongData.GROUNDLEVELPART1.sq2();
+    /** 地面关数据块的终点（不含），即 {@code CastleMusData} 起点。 */
+    public static final int GROUND_END = SongData.CASTLEMUSDATA;
+
+    /** 鼓的三档：静音 / 短 / 强 / 长，对应 asm:15873-15897 的分支。 */
     enum Beat { SILENT, SHORT, STRONG, LONG }
 
     /**
@@ -96,16 +117,166 @@ public final class MusicPlayer {
         };
     }
 
-    /** 装载值 → 发声帧数（{@code $400F} 的 bit7-3 → NES 长度表）。 */
+    /** 装载值 → NES 长度计数器表项（{@code $400F} 的 bit7-3 → 长度表），单位是半帧（120Hz）。 */
     static int lengthFrames(int load) {
         return NES_LENGTH[(load >> 3) & 0x1f];
+    }
+
+    /** 半帧数 → 60Hz 帧数（向上取整，与原版最多差 1 帧）。 */
+    static int framesAt60(int halfFrames) {
+        return (halfFrames + 1) / 2;
+    }
+
+    /** 装载值 → 实际发声的 60Hz 帧数。 */
+    static int soundingFrames(int load) {
+        return framesAt60(lengthFrames(load));
+    }
+
+    /**
+     * 一段可播放数据：字节来源（整池或地面关切片）+ 四个通道绝对偏移 + 长度表偏移。
+     *
+     * <p>偏移是相对 {@link #data} 的绝对下标；{@link #dataEnd} 是本曲的上界（不含），
+     * 通道读越界时按「数据结束」处理，绝不会绕回别的曲目（这就是防「读到别人音符」的闸门）。
+     *
+     * @param song  曲目（地面关分段来自 {@link MusicData.Track} 时为 null）
+     * @param drums 该段是否驱动噪声通道，照 asm:15854-15857
+     */
+    public record Segment(SongData.Song song, int[] data, int dataEnd,
+                          int sq2, int squ1, int tri, int noise, int lenOfs, boolean drums) {
+
+        /** 实际可读上界（数组长度与曲目上界取小）。 */
+        public int limit() {
+            return Math.min(dataEnd, data.length);
+        }
+    }
+
+    /**
+     * 曲目窗口上界：本曲最后一个字节的下一个下标。
+     *
+     * <p>地面关各段的 header 偏移会指向后续段里共享的噪声块（如 P1 的 noise 落在
+     * P2A 起点之后），所以整块地面关用同一个窗口 {@code [73, 492)}；其余曲目取
+     * 「下一首曲的起点」，正好是 ROM 里相邻两首的分界。
+     */
+    public static int windowEnd(SongData.Song song) {
+        int start = song.sq2();
+        if (start >= GROUND_BEGIN && start < GROUND_END) {
+            return GROUND_END;                 // 地面关共享噪声块，整块同窗口
+        }
+        int best = SongData.POOL_SIZE;
+        for (SongData.Song other : SongData.ALL) {
+            int s = other.sq2();
+            if (s > start && s < best) {
+                best = s;
+            }
+        }
+        return best;
+    }
+
+    /**
+     * 该曲是否驱动噪声通道（鼓），照 asm:15854-15857 与 asm:15631：
+     * 地下关、城堡关、以及全部事件曲都不进噪声例程。
+     */
+    public static boolean drumsFor(SongData.Song song) {
+        if (song == SongData.UNDERGROUNDMUS || song == SongData.CASTLEMUS || song == SongData.SILENCE) {
+            return false;
+        }
+        for (SongData.Song event : SongData.EVENT_INDEX) {
+            if (event == song) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** 曲目 header → 播放器分段（唯一的偏移换算点）。 */
+    public static Segment segmentOf(SongData.Song song) {
+        // time-up 曲的长度表偏移要再加 NoteLengthTblAdder=$08（asm:15633-15637）。
+        int adder = song == SongData.TIMERUNNINGOUT ? 0x08 : 0x00;
+        return new Segment(song, SongData.POOL, windowEnd(song),
+                song.sq2(), song.sq1(), song.tri(), song.noise(),
+                song.lenOfs() + adder, drumsFor(song));
+    }
+
+    /** 地面关分段（{@link MusicData.Track}）→ 播放器分段；偏移相对 419 字节切片。 */
+    public static Segment segmentOf(MusicData.Track track) {
+        return new Segment(null, MusicData.GROUND_MUSIC, MusicData.GROUND_MUSIC.length,
+                track.sq2(), track.squ1(), track.tri(), track.noise(), track.lenOfs(), true);
+    }
+
+    /** 地面关 33 段（顺序见 {@link MusicData#GROUND_SEQUENCE}）。 */
+    public static Segment[] groundSegments() {
+        MusicData.Track[] tracks = MusicData.GROUND_SEQUENCE;
+        Segment[] segs = new Segment[tracks.length];
+        for (int i = 0; i < tracks.length; i++) {
+            segs[i] = segmentOf(tracks[i]);
+        }
+        return segs;
+    }
+
+    /**
+     * ui 层可直接使用的曲目句柄。
+     *
+     * <p>事件曲来自 {@link SongData#EVENT_INDEX}（asm:15966-15973），区域曲来自
+     * {@link SongData#AREA_INDEX}（asm:15975-15982）。{@link #AREA_GROUND} 是地面关
+     * BGM，播放时展开为 33 段循环。
+     *
+     * <p><b>注意</b>：1-UP、变身/道具提示在原版是<b>音效</b>
+     * （{@code Sfx_ExtraLife} 等，asm:566 / asm:1302 / asm:15510 起的音效例程），
+     * 不是音乐曲目，所以这里没有对应常量；要播这些音效需要另做音效通道。
+     */
+    public enum Song {
+        /** 死亡（EVENT_INDEX[0]）。 */
+        DIE(SongData.DEATHMUS),
+        /** GAME OVER（EVENT_INDEX[1]）。 */
+        GAME_OVER(SongData.GAMEOVERMUS),
+        /** 胜利（EVENT_INDEX[2]，原版会自我循环，见 asm:15709；这里按事件曲播一次）。 */
+        VICTORY(SongData.VICTORYMUS),
+        /** 城堡过关（EVENT_INDEX[3]）。 */
+        WIN_CASTLE(SongData.WINCASTLEMUS),
+        /** 备用 GAME OVER（EVENT_INDEX[4]，与 [1] 同一份数据）。 */
+        ALT_GAME_OVER(SongData.GAMEOVERMUS),
+        /** 关卡通过（EVENT_INDEX[5]）。 */
+        LEVEL_COMPLETE(SongData.ENDOFLEVELMUS),
+        /** 时间到（EVENT_INDEX[6]，长度表偏移另加 $08，播放更快）。 */
+        TIME_UP(SongData.TIMERUNNINGOUT),
+        /** 静音（EVENT_INDEX[7] / AREA_INDEX[7]，数据只有 $00）。 */
+        SILENCE(SongData.SILENCE),
+        /** 地面关 BGM（AREA_INDEX[0]），33 段循环。 */
+        AREA_GROUND(SongData.GROUNDLEVELPART1),
+        /** 水下关（AREA_INDEX[1]）。 */
+        AREA_WATER(SongData.WATERMUS),
+        /** 地下关（AREA_INDEX[2]，无鼓）。 */
+        AREA_UNDERGROUND(SongData.UNDERGROUNDMUS),
+        /** 城堡关（AREA_INDEX[3]，无鼓）。 */
+        AREA_CASTLE(SongData.CASTLEMUS),
+        /** 无敌星（AREA_INDEX[4] / [6]）。 */
+        AREA_STAR(SongData.STAR_CLOUD),
+        /** 进关小前奏（AREA_INDEX[5]）。 */
+        AREA_PIPE_LEADIN(SongData.GROUNDLEVELLEADIN);
+
+        private final SongData.Song source;
+
+        Song(SongData.Song source) {
+            this.source = source;
+        }
+
+        /** 对应的原始 header。 */
+        public SongData.Song source() {
+            return source;
+        }
+
+        /** 该曲在区域曲表里（而不是事件曲表）。 */
+        public boolean area() {
+            return name().startsWith("AREA_");
+        }
     }
 
     /**
      * 方波通道状态（方波2 与方波1 共用结构，取数规则不同）。
      */
     private static final class Pulse {
-        static final int[] DATA = MusicData.GROUND_MUSIC;
+        int[] data = MusicData.GROUND_MUSIC;
+        int limit = data.length;
 
         int pos;
         int lenCounter;
@@ -118,17 +289,29 @@ public final class MusicPlayer {
         boolean altReg;       // 方波1 的 AltRegContentFlag 是否已装载
         double phase;
 
-        void reset(int offset, boolean square1) {
-            pos = offset;
+        void reset(int offset, int[] data, int limit, boolean square1) {
+            this.data = data;
+            this.limit = limit;
+            pos = Math.max(offset, 0);
             lenCounter = 1;
             lenBuffer = 1;
             period = -1;
             envCtrl = 0;
             vol = 0;
             this.square1 = square1;
-            ended = false;
+            // header 偏移 $00 表示该通道整条跳过（asm:15765 beq HandleTriangleMusic），
+            // SongData 把这种情况编码成 -1。
+            ended = offset < 0;
             altReg = false;
             phase = 0;
+        }
+
+        /** 曲终时把通道置静音（原版 asm:15724-15731 清控制寄存器）。 */
+        void stop() {
+            ended = true;
+            period = -1;
+            vol = 0;
+            envCtrl = 0;
         }
 
         void tick(int lenOfs) {
@@ -152,10 +335,10 @@ public final class MusicPlayer {
         }
 
         private int nextByte() {
-            if (pos >= DATA.length) {
-                return -1;             // 越界：当作终止符处理，绝不回绕到别的段
+            if (pos >= limit) {
+                return -1;             // 越界：当作终止符处理，绝不回绕到别的曲目
             }
-            return DATA[pos++] & 0xff;
+            return data[pos++] & 0xff;
         }
 
         /** 方波2：bit7=长度字节，$00=整段终止（asm:15696-15748）。 */
@@ -236,7 +419,8 @@ public final class MusicPlayer {
 
     /** 三角波通道（asm:15811-15852）：无音量控制，$00 跳过音符而不是终止。 */
     private static final class Tri {
-        static final int[] DATA = MusicData.GROUND_MUSIC;
+        int[] data = MusicData.GROUND_MUSIC;
+        int limit = data.length;
 
         int pos;
         int lenCounter;
@@ -245,13 +429,20 @@ public final class MusicPlayer {
         boolean ended;
         double phase;
 
-        void reset(int offset) {
+        void reset(int offset, int[] data, int limit) {
+            this.data = data;
+            this.limit = limit;
             pos = offset;
             lenCounter = 1;
             lenBuffer = 1;
             period = -1;
             ended = false;
             phase = 0;
+        }
+
+        void stop() {
+            ended = true;
+            period = -1;
         }
 
         void tick(int lenOfs) {
@@ -264,21 +455,21 @@ public final class MusicPlayer {
             if (lenCounter > 0) {
                 return;
             }
-            if (pos >= DATA.length) {
+            if (pos >= limit) {
                 ended = true;
                 return;
             }
-            int b = DATA[pos++] & 0xff;
+            int b = data[pos++] & 0xff;
             if (b == 0x00) {
                 return;                // asm:15818 beq LoadTriCtrlReg：跳过本音符
             }
             if ((b & 0x80) != 0) {
                 lenBuffer = MusicData.lengthOf(b, lenOfs);   // 三角波走 ProcessLengthData
-                if (pos >= DATA.length) {
+                if (pos >= limit) {
                     ended = true;
                     return;
                 }
-                b = DATA[pos++] & 0xff;
+                b = data[pos++] & 0xff;
                 if (b == 0x00) {
                     return;
                 }
@@ -305,62 +496,92 @@ public final class MusicPlayer {
 
     /** 噪声通道（鼓），照 asm:15854-15905。 */
     private static final class Noise {
-        static final int[] DATA = MusicData.GROUND_MUSIC;
+        int[] data = MusicData.GROUND_MUSIC;
+        int limit = data.length;
 
         int pos;
         int loopback;
         int beatLen;
         int periodIdx = -1;
-        int framesLeft;
+        /** 剩余发声<b>半帧</b>数：硬件长度计数器以 120Hz 递减。 */
+        int halfFrames;
+        boolean halfPhase;
+        boolean enabled = true;
         int lfsr = 0x7fff;
         boolean ended;
         double phase;
 
-        void reset(int offset) {
+        void reset(int offset, int[] data, int limit, boolean drums) {
+            this.data = data;
+            this.limit = limit;
             pos = offset;
             loopback = offset;         // NoiseDataLoopbackOfs = header 的噪声偏移
             beatLen = 1;
             periodIdx = -1;
-            framesLeft = 0;
+            halfFrames = 0;
+            halfPhase = false;
+            enabled = drums;
             ended = false;
             phase = 0;
         }
 
+        void stop() {
+            ended = true;
+            periodIdx = -1;
+            halfFrames = 0;
+        }
+
         void tick(int lenOfs) {
-            if (ended) {
+            if (ended || !enabled) {
+                // 原版地下/城堡关与事件曲整段跳过噪声例程（asm:15854-15857），
+                // 这时也不改 $400C，等于沿用上一次的噪声状态；这里直接静音。
                 return;
             }
+            // 硬件长度计数器按半帧时钟递减：每两帧减一（见类注释里的换算依据）
+            if (halfPhase && halfFrames > 0) {
+                halfFrames--;
+            }
+            halfPhase = !halfPhase;
+            // 换拍间隔：Noise_BeatLenCounter 每帧 dec（asm:15858）
             if (beatLen > 0) {
                 beatLen--;
             }
             if (beatLen > 0) {
                 return;
             }
-            if (framesLeft > 0) {
-                framesLeft--;
-            }
             int b;
+            int guard = 0;
             while (true) {
-                if (pos >= DATA.length) {
-                    pos = loopback;    // 防御：绝不越界读进后面的曲子
+                if (pos >= limit) {
+                    pos = loopback;    // 防御：绝不越界读进后面的曲目
                 }
-                b = DATA[pos++] & 0xff;
+                b = data[pos++] & 0xff;
                 if (b != 0x00) {
                     break;
                 }
                 pos = loopback;        // asm:15866 数据为 0 → 重装噪声块偏移
+                if (++guard > data.length) {
+                    enabled = false;   // 全零块在原版会死循环，这里防御性关闭
+                    periodIdx = -1;
+                    halfFrames = 0;
+                    return;
+                }
             }
             Beat beat = classifyBeat(b);
             beatLen = MusicData.lengthOfAlt(b, lenOfs);
             periodIdx = beatPeriodIndex(beat);
-            framesLeft = beat == Beat.SILENT ? 0 : lengthFrames(beatLengthLoad(beat));
+            halfFrames = beat == Beat.SILENT ? 0 : lengthFrames(beatLengthLoad(beat));
             if (beatLen == 0) {
                 beatLen = 1;
             }
         }
 
+        boolean active() {
+            return enabled && periodIdx >= 0 && halfFrames > 0;
+        }
+
         double sample(double invRate) {
-            if (periodIdx < 0 || framesLeft <= 0) {
+            if (!active()) {
                 return 0;
             }
             int cpuPeriod = NOISE_PERIODS[periodIdx & 0x0f];
@@ -378,7 +599,7 @@ public final class MusicPlayer {
     private final Pulse squ1 = new Pulse();
     private final Tri tri = new Tri();
     private final Noise noise = new Noise();
-    private MusicData.Track[] sequence;
+    private Segment[] sequence;
     private int seqIndex;
     private boolean looping;
     private boolean finished;
@@ -388,28 +609,111 @@ public final class MusicPlayer {
 
     /** 单段播放（不回绕），用于单段试听与自测。 */
     public MusicPlayer(MusicData.Track track) {
-        this.sequence = new MusicData.Track[] {track};
-        this.looping = false;
-        load(0);
+        this(new Segment[] {segmentOf(track)}, false);
+    }
+
+    /** 单段播放（不回绕）：任意曲目/任意分段。 */
+    public MusicPlayer(Segment segment) {
+        this(new Segment[] {segment}, false);
+    }
+
+    private MusicPlayer(Segment[] segments, boolean loop) {
+        setSequence(segments, loop);
     }
 
     /** 地面关 33 段完整循环，照 asm:15642-15656 与 asm:15984-15993。 */
     public static MusicPlayer groundLoop() {
-        MusicPlayer p = new MusicPlayer(MusicData.GROUND_SEQUENCE[0]);
-        p.sequence = MusicData.GROUND_SEQUENCE;
-        p.looping = true;
-        p.load(0);
-        return p;
+        return new MusicPlayer(groundSegments(), true);
+    }
+
+    /** 任意一首曲目，播一次即停（事件曲语义，asm:15706-15731）。 */
+    public static MusicPlayer forSong(SongData.Song song) {
+        return new MusicPlayer(segmentOf(song));
+    }
+
+    /** 按 ui 层的曲目句柄取播放器：{@link Song#AREA_GROUND} 展开为 33 段循环，其余播一次。 */
+    public static MusicPlayer forSong(Song song) {
+        return song == Song.AREA_GROUND ? groundLoop() : forSong(song.source());
+    }
+
+    /**
+     * ui 层统一入口，等价于 {@code forSong(Song)}。
+     *
+     * <pre>{@code
+     * MusicPlayer music = MusicPlayer.forSong(MusicPlayer.Song.DIE);
+     * }</pre>
+     *
+     * <p>需要复用同一个实例（避免每首曲都新开一条播放线程）时用实例方法
+     * {@link #play(Song)}。
+     */
+    public static MusicPlayer forCue(Song song) {
+        return forSong(song);
+    }
+
+    /** 任意分段序列；{@code loop} 为 true 时读完一段回到下一段（末段回到首段）。 */
+    public static MusicPlayer forSequence(Segment[] segments, boolean loop) {
+        return new MusicPlayer(segments, loop);
+    }
+
+    /** 区域音乐索引（{@code SongData.AREA_INDEX}，0..7），播一次即停。 */
+    public static MusicPlayer forArea(int areaIndex) {
+        return forSong(at(SongData.AREA_INDEX, areaIndex, "区域"));
+    }
+
+    /** 事件音乐索引（{@code SongData.EVENT_INDEX}，0..7），播一次即停。 */
+    public static MusicPlayer forEvent(int eventIndex) {
+        return forSong(at(SongData.EVENT_INDEX, eventIndex, "事件"));
+    }
+
+    private static SongData.Song at(SongData.Song[] table, int index, String what) {
+        if (index < 0 || index >= table.length) {
+            throw new IllegalArgumentException(what + "曲索引越界：" + index);
+        }
+        return table[index];
+    }
+
+    private void setSequence(Segment[] segments, boolean loop) {
+        if (segments.length == 0) {
+            throw new IllegalArgumentException("曲目序列不能为空");
+        }
+        sequence = segments.clone();
+        looping = loop;
+        load(0);
     }
 
     private void load(int index) {
         seqIndex = index;
-        MusicData.Track t = sequence[index];
-        squ2.reset(t.sq2(), false);
-        squ1.reset(t.squ1(), true);
-        tri.reset(t.tri());
-        noise.reset(t.noise());
+        Segment s = sequence[index];
+        int limit = s.limit();
+        squ2.reset(s.sq2(), s.data(), limit, false);
+        squ1.reset(s.squ1(), s.data(), limit, true);   // squ1 < 0：偏移为负，首字节即结束
+        tri.reset(s.tri(), s.data(), limit);
+        noise.reset(s.noise(), s.data(), limit, s.drums());
         finished = false;
+    }
+
+    private void finish() {
+        finished = true;
+        squ2.stop();
+        squ1.stop();
+        tri.stop();
+        noise.stop();
+    }
+
+    /** 实例复用：切到另一首曲目，从曲首开始播一次。 */
+    public synchronized MusicPlayer play(SongData.Song song) {
+        setSequence(new Segment[] {segmentOf(song)}, false);
+        return this;
+    }
+
+    /** 实例复用：按曲目句柄切曲（{@link Song#AREA_GROUND} 为 33 段循环）。 */
+    public synchronized MusicPlayer play(Song song) {
+        if (song == Song.AREA_GROUND) {
+            setSequence(groundSegments(), true);
+        } else {
+            play(song.source());
+        }
+        return this;
     }
 
     /** 回到曲首。 */
@@ -422,21 +726,22 @@ public final class MusicPlayer {
         if (finished) {
             return;
         }
-        squ2.tick(sequence[seqIndex].lenOfs());
-        squ1.tick(sequence[seqIndex].lenOfs());
-        tri.tick(sequence[seqIndex].lenOfs());
-        noise.tick(sequence[seqIndex].lenOfs());
+        Segment seg = sequence[seqIndex];
+        squ2.tick(seg.lenOfs());
+        squ1.tick(seg.lenOfs());
+        tri.tick(seg.lenOfs());
+        noise.tick(seg.lenOfs());
         // 方波2 读到 $00 即本段结束（asm:15706 EndOfMusicData → MusicLoopBack）
         if (squ2.ended) {
             if (looping) {
                 load((seqIndex + 1) % sequence.length);
             } else {
-                finished = true;
+                finish();
             }
         }
     }
 
-    /** 循环播放是否还在继续（单段播完为 false）。 */
+    /** 播完为 true（循环播放只有被 stop 前不会变 true）。 */
     public synchronized boolean finished() {
         return finished;
     }
@@ -444,6 +749,33 @@ public final class MusicPlayer {
     /** 当前段编号（自测用）。 */
     public synchronized int segmentIndex() {
         return seqIndex;
+    }
+
+    /** 当前段的总段数（自测用）。 */
+    public synchronized int segmentCount() {
+        return sequence.length;
+    }
+
+    /** 当前段对应的曲目；地面关分段返回 null。 */
+    public synchronized SongData.Song currentSong() {
+        return sequence[seqIndex].song();
+    }
+
+    /** 当前段各方波/三角/噪声读指针（自测用：核对换曲后没有残留偏移）。 */
+    public synchronized int sq2Pos() {
+        return squ2.pos;
+    }
+
+    public synchronized int squ1Pos() {
+        return squ1.pos;
+    }
+
+    public synchronized int triPos() {
+        return tri.pos;
+    }
+
+    public synchronized int noisePos() {
+        return noise.pos;
     }
 
     /** 当前段的方波2 周期（自测用；-1 表示静音）。 */
@@ -463,7 +795,7 @@ public final class MusicPlayer {
 
     /** 鼓是否正在发声（自测用）。 */
     public synchronized boolean drumActive() {
-        return noise.periodIdx >= 0 && noise.framesLeft > 0;
+        return noise.active();
     }
 
     /** 合成一帧的采样到 {@code out}。 */

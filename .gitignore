@@ -8,8 +8,9 @@ tools/rom/
 # 公开仓库不得分发。本地自用可自行下载到 tools/ref/（见 docs/05 §0）。
 tools/ref/
 
-# 编译产物
+# 编译产物（out/ 是 run.sh 的输出；out-* 是分套自测的临时输出目录）
 out/
+out-*/
 
 # 差分测试产物（基准 CSV 来自 ROM，不可入库）
 probe/out/
@@ -18,7 +19,7 @@ probe/out/
 # 系统垃圾
 .DS_Store
 
-# 本地临时工作区：生成器脚本、探针、诊断截图（不属于交付物）
-# 注意：src/audio/SongData.java 由 scratch/gen_songs.py 生成，生成器本身
-# 若需长期保留可移入 tools/；注释里引用该路径只作溯源说明。
+# 本地临时工作区：探针、诊断截图（不属于交付物）
+# 生成器已长期保留在 tools/ 并入库：gen_area_data.py、gen_songs.py、
+# extract_levels.py（1-1 版面校验用）。数据类生成物禁止手改，改脚本重生成。
 scratch/

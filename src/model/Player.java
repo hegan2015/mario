@@ -112,6 +112,33 @@ public final class Player {
     /** 本帧算出的动画计时设置（原版 {@code PlayerAnimTimerSet}），由加速度下标决定。 */
     public int animTimerSet;
 
+    /**
+     * 原版 {@code PlayerAnimTimer}（$0781）：归零时装帧并重载 {@link #animTimerSet}
+     * （asm:14667-14670）。asm 由 Timers 区统一自减（asm:786-798），这里等价实现。
+     */
+    public int animTimer;
+
+    /**
+     * 原版 {@code PlayerAnimCtrl}：当前动画帧序号，在 0..extent 间循环
+     * （asm:14671-14677，extent 取 {@code FourFrameExtent}=3 / 攀爬 {@code ThreeFrameExtent}=2）。
+     */
+    public int animCtrl;
+
+    /** 原版 {@code FireballThrowingTimer}：非零表示正在播投火球帧（asm:6300-6303）。 */
+    public int fireballThrowTimer;
+
+    /**
+     * 原版 {@code PlayerGfxOffset}（asm:14488 写入）：本帧 {@code PlayerGraphicsTable}
+     * 的字节偏移。由 {@link #resolveGraphics} 每帧算出，渲染层只读不猜。
+     */
+    public int gfxOffset;
+
+    /** 本帧 {@code Left_Right_Buttons} 快照，供选帧用（asm:14607-14609 要读它）。 */
+    private int lastLRButtons;
+
+    /** 本帧 A 键快照（asm:14648-14650 游泳动画判定要读）。 */
+    private boolean aHeld;
+
     /** 原版 {@code Player_X_Scroll}：本帧水平位移量，供 ScrollHandler 用作滚动量。 */
     public int xScroll;
 
@@ -206,6 +233,11 @@ public final class Player {
         //    必须排在水平之前——起跳会把 Player_State 改成 1，而 X_Physics 要用它选档。
         playerPhysicsSub(in, prev);
 
+        // asm:7236-7247 SaveJoypadData 算出的 Left_Right_Buttons，选帧也要读（asm:14608）。
+        // 含 asm:5573-5582 的「地面 + 下 + 左右同按 → 方向位作废」，选帧读的是同一份。
+        lastLRButtons = leftRightButtons(joypadBits(in));
+        aHeld = (joypadBits(in) & Tuning.PAD_A) != 0;
+
         // 1) 水平：加速/摩擦/转向（SKID），夹到 MAX_RIGHT_SPEED / MAX_LEFT_SPEED
         if (playerState != STATE_CLIMB) {
             updateHorizontal(in);
@@ -219,6 +251,75 @@ public final class Player {
 
         // 4) 状态转移
         updateState();
+
+        // 5) 选帧（asm:14436 PlayerGfxHandler → ProcessPlayerAction）。
+        //    放在状态转移之后：ProcessPlayerAction 读的是本帧的 Player_State。
+        resolveGraphics(w.frame());
+    }
+
+    /**
+     * 变身闪存的选帧驱动，供 {@link World} 在玩家状态为 {@link Life#TRANSFORMING}
+     * 时单独调用（那期间 {@link #step} 整段不跑，否则物理会打断闪现）。
+     *
+     * @param frameCounter 世界帧计数，用来做 asm:14697 的 {@code and #$03} 门控
+     */
+    public void stepTransformGraphics(int frameCounter) {
+        resolveGraphics(frameCounter);
+    }
+
+    /**
+     * asm:14586-14688 选帧，并把结果写进 {@link #gfxOffset}。
+     *
+     * <p>动画推进按 asm:14663-14679 {@code AnimationControl}：{@code PlayerAnimTimer}
+     * 归零时装帧、把 {@code PlayerAnimTimerSet} 重载进来、{@code PlayerAnimCtrl} 自增
+     * 到上限回零。计时器本身的每帧自减来自 asm:790-800 的 frame-timer 区
+     * （{@code PlayerAnimTimer = $0781}，落在 Timers=$0780 起 21 个之内）。
+     *
+     * <p>变身走 asm:14694-14727 {@code HandleChangeSize}：每 4 帧推进一拍（asm:14697
+     * {@code and #$03}），到 10 归零并清 {@code PlayerChangeSizeFlag}。
+     */
+    private void resolveGraphics(int frameCounter) {
+        if (animTimer != 0) {
+            animTimer--;                                  // asm:796-798 DecTimers
+        }
+        if (life == Life.TRANSFORMING) {
+            // asm:14445-14446 PlayerChangeSizeFlag 置位即走 HandleChangeSize，
+            // 此时不做常规选帧（asm:14442-14446 的分支顺序）。
+            int ctrl = (frameCounter & 3) == 0 ? (animCtrl + 1) % 10 : animCtrl;
+            animCtrl = ctrl;
+            gfxOffset = PlayerSprite.changeSizeOffset(form == Form.SMALL, ctrl);
+            return;
+        }
+        if (life == Life.DYING) {
+            // asm:14483-14485 PlayerKilled 走 ldY #$0e 单独取表，不经过常规姿势选帧。
+            // 缺这条会把死亡画成跳跃帧（死亡动画原地不动），渲染只信任 gfxOffset。
+            gfxOffset = PlayerSprite.killedOffset();
+            return;
+        }
+        int lrButtons = lastLRButtons;
+        int pose = PlayerSprite.poseIndex(playerState, swimming, crouching, vx,
+                lrButtons, xSpeedAbs, movingDir, facingDir);
+        // asm:14645-14650：游泳时 jump/swim 计时器、animCtrl、A 键三者皆空则不推进
+        // 动画（静止漂浮时冻结帧号）。
+        boolean swimIdle = pose == PlayerSprite.Y_SWIM
+                && jumpSwimTimer == 0 && animCtrl == 0 && !aHeld;
+
+        int mode = PlayerSprite.animationMode(pose, playerState, vy != 0, swimIdle);
+        if (mode == PlayerSprite.MODE_RESET) {
+            animCtrl = 0;                                 // asm:14620-14621
+        }
+        // AnimationControl asm:14663-14679 的顺序不能反：先 jsr GetCurrentAnimOffset
+        // 用「推进前」的 animCtrl 求偏移并压栈，再判 timer 是否归零决定推进，
+        // 最后 pla 取回偏移。若先推进再取偏移，整段动画会比原版晚一帧。
+        gfxOffset = PlayerSprite.gfxOffset(pose, form == Form.SMALL, animCtrl);
+        // MODE_HOLD（下落/静止漂浮）根本不碰计时器，只有 MODE_CYCLE 才推进。
+        if (mode != PlayerSprite.MODE_CYCLE || animTimer != 0) {
+            return;                                       // asm:14668 bne ExAnimC
+        }
+        animTimer = animTimerSet;                         // asm:14669-14670
+        int next = animCtrl + 1;
+        // asm:14674-14677 cmp $00 / bcc：next < extent 才继续，否则回 0
+        animCtrl = next < PlayerSprite.frameExtent(pose) ? next : 0;
     }
 
     /** 手柄位图，位序与原版 {@code SavedJoypadBits} 一致。 */
@@ -231,6 +332,19 @@ public final class Player {
         if (in.left) b |= Tuning.PAD_LEFT;
         if (in.right) b |= Tuning.PAD_RIGHT;
         return b;
+    }
+
+    /**
+     * 原版 {@code Left_Right_Buttons}：含 asm:5573-5582 的「地面 + 下 + 左右同按
+     * → 方向位全部作废」。水平物理与选帧必须读同一份，否则会出现「画面在滑步、
+     * 人在往前走」。
+     */
+    private int leftRightButtons(int pad) {
+        int lr = pad & 0x03;
+        if (onGround() && (pad & Tuning.PAD_DOWN) != 0 && lr != 0) {
+            return 0;
+        }
+        return lr;
     }
 
     /**
@@ -321,13 +435,7 @@ public final class Player {
         }
 
         final int pad = joypadBits(in);
-        int lr = pad & 0x03;
-
-        // asm:5573-5582：地面且「下」与左右同按时，方向位全部作废（蹲下优先）。
-        // 注意原版同时清空 Up_Down_Buttons，故此刻 CrouchingFlag 也为 0（原版怪癖，照搬）。
-        if (onGround() && (pad & Tuning.PAD_DOWN) != 0 && lr != 0) {
-            lr = 0;
-        }
+        int lr = leftRightButtons(pad);
 
         computeSpeedLimits(pad, lr);
 
@@ -840,5 +948,76 @@ public final class Player {
         Tuning.requireApproved();
         int[] row = Tuning.bboxRow(bboxCtrl());
         return row[3] - row[1];
+    }
+
+    /**
+     * 死亡后重生：把玩家复位到「刚进关卡」的状态。
+     *
+     * <p>照 asm:2907 PlayerLoseLife → asm:2991 ContinueGame 的实际效果：
+     * 关卡从头重载、玩家回出生点、<b>形态强制退回小 Mario</b>
+     * （原版死亡会清空道具，大 Mario / 火 Mario 死后重来一律是小 Mario）。
+     *
+     * <p>必须显式复位每一个速度累加器：只要漏掉 xSubPixel 或 yDummy，
+     * 重生后第一帧就会带着上一局的亚像素余量瞬移几像素。
+     */
+    /**
+     * 死亡下坠的物理积分，照 asm:5767 {@code PlayerDeath} 走的那条路。
+     *
+     * <p><b>只做重力</b>：不读输入、不做碰撞。原版 asm:11904-11908 在子程序号等于
+     * {@code $0b} 时直接跳过 {@code PlayerBGCollision}，所以尸体会穿过地面掉下去。
+     * 少了这条「跳过碰撞」，尸体会站在地上不动，永远等不到扣命。
+     */
+    public void stepDeathPhysics() {
+        // asm:5923-5925：重力大小由 JumpSwimSub 按 vy 正负选，死亡不吃可变跳跃高度，
+        // 恒用下落重力。必须在这里显式钉住——selectVerticalForce 只在活人状态机里跑，
+        // 死亡期间不跑，verticalForce 会残留死前的值（开局直接判死时就是 0），
+        // 于是尸体带着 vy=-4 匀速飞出屏幕，永远够不到 DEATH_FALL_LIMIT_PX。
+        verticalForce = verticalForceDown;
+        imposeGravity();
+    }
+
+    public void resetForRespawn() {
+        vx = 0;
+        xMoveForce = 0;
+        xSubPixel = 0;
+        xSpeedAbs = 0;
+        xScroll = 0;
+
+        vy = 0;
+        vyFraction = 0;
+        yDummy = 0;
+        verticalForce = 0;
+        verticalForceDown = Tuning.INIT_VERTICAL_FORCE_DOWN;
+        jumpSwimTimer = 0;
+        jumpOriginY = 0;
+
+        playerState = STATE_FALL;
+        phys = Phys.FALL;
+        life = Life.ALIVE;
+        form = Form.SMALL;
+        timer = 0;
+
+        facing = 1;
+        facingDir = 1;
+        movingDir = 1;
+        runningTimer = 0;
+        runningSpeed = 0;
+
+        animTimerSet = 0;
+        animTimer = 0;
+        animCtrl = 0;
+        gfxOffset = 0;
+        fireballThrowTimer = 0;
+
+        crouching = false;
+        swimming = false;
+        whirlpool = false;
+        landedThisFrame = false;
+        injuryTimer = 0;
+        collisionBits = Tuning.COLLISION_BITS_FREE;
+        headBumpTx = -1;
+        headBumpTy = -1;
+        lastLRButtons = 0;
+        aHeld = false;
     }
 }

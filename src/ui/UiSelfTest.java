@@ -11,7 +11,9 @@ import model.Fixed;
 import model.FloateyNum;
 import model.Input;
 import model.Level;
+import model.Levels;
 import model.Player;
+import model.PlayerSprite;
 import model.TileMap;
 import model.Tuning;
 import model.World;
@@ -51,6 +53,7 @@ public final class UiSelfTest {
         chrLoadDecoding();
         chrBytesParsing();
         realChrChangesScreen();
+        walkAnimationAdvances();
 
         System.out.println();
         System.out.println("  合计：通过 " + passed + " / 失败 " + failed);
@@ -506,6 +509,70 @@ public final class UiSelfTest {
 
     private static void check(String label, boolean cond, String detail) {
         if (cond) ok(label); else bad(label, detail);
+    }
+
+    /**
+     * 走路动画必须真的在推进：同一次右行中，{@code gfxOffset} 要出现多个不同值，
+     * 且每个用到的 CHR 图块号都能在 {@link SpriteArt} 里取到点阵。
+     *
+     * <p>为什么必须单测：{@code Player.resolveGraphics} 的选帧逻辑早就写好了，
+     * 但渲染器曾经完全不读 {@code gfxOffset}，导致走路永远是同一帧。
+     * 这条断言把「选帧」与「渲染取数」两端串起来，任一端断开都会失败。
+     */
+    private static void walkAnimationAdvances() {
+        System.out.println("[Renderer] 走路动画推进");
+        World w = new World(Levels.world11());
+        Input right = new Input(false, true, false, false, true, false);
+
+        java.util.Set<Integer> offsets = new java.util.LinkedHashSet<>();
+        java.util.Set<Integer> tiles = new java.util.LinkedHashSet<>();
+        for (int i = 0; i < 90; i++) {
+            w.step(right);
+            int off = w.player.gfxOffset;
+            offsets.add(off);
+            for (int r = 0; r < 4; r++) {
+                int[] row = PlayerSprite.rowTiles(off, r);
+                tiles.add(row[0]);
+                tiles.add(row[1]);
+            }
+        }
+        check("右行 90 帧内 gfxOffset 出现多个值（走路帧在换）",
+                offsets.size() >= 2, "只见到 " + offsets.size() + " 个值: " + offsets);
+
+        int missing = 0;
+        StringBuilder miss = new StringBuilder();
+        for (int t : tiles) {
+            if (PlayerSprite.isEmpty(t)) {
+                continue;                       // $fc 是留空块，渲染时跳过，不需要点阵
+            }
+            if (SpriteArt.pattern(t) == null) {
+                missing++;
+                if (miss.length() < 80) {
+                    miss.append(Integer.toHexString(t)).append(' ');
+                }
+            }
+        }
+        check("走路用到的每个图块都有点阵", missing == 0,
+                "缺 " + missing + " 个: " + miss);
+
+        // 空行必须在渲染时被跳过：小 Mario 站立帧上两行是 $fc
+        World small = new World(level(Level.Background.OVERWORLD));
+        small.player.form = Player.Form.SMALL;
+        small.player.stepTransformGraphics(0);
+        int off = small.player.gfxOffset;
+        check("小玩家站立帧上两行为空（16×16 精灵）",
+                PlayerSprite.isRowEmpty(off, 0) && PlayerSprite.isRowEmpty(off, 1),
+                "row0/row1 不空, gfxOffset=" + Integer.toHexString(off));
+
+        // 死亡帧必须切换：活着与死亡不能画同一帧
+        World dead = new World(level(Level.Background.OVERWORLD));
+        int aliveOff = dead.player.gfxOffset;
+        dead.player.life = Player.Life.DYING;
+        dead.player.stepTransformGraphics(0);
+        check("死亡帧与存活帧不同", dead.player.gfxOffset != aliveOff,
+                "都是 " + Integer.toHexString(aliveOff));
+        check("死亡帧等于 killedOffset", dead.player.gfxOffset == PlayerSprite.killedOffset(),
+                "actual=" + Integer.toHexString(dead.player.gfxOffset));
     }
 
     /** 整张铺满同一个实心 metatile 的关卡，用于判定瓦片渲染是否真的走了 CHR。 */

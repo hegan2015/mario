@@ -7,6 +7,7 @@ import model.Fixed;
 import model.FloateyNum;
 import model.Level;
 import model.Player;
+import model.PlayerSprite;
 import model.Tuning;
 import model.World;
 
@@ -131,16 +132,14 @@ public final class Renderer {
         if (p.injuryTimer != 0 && (world.frame() & 1) != 0) {
             return;
         }
-        // 精灵点阵在 CHR ROM 里不存在，这里按经典轮廓自绘（见 SpriteArt）。
         // 必须减去摄像机左边界：player.x 是世界坐标，不是屏幕坐标。
         // 漏掉这一项会让玩家永远钉在画面最左边（滚动后直接飘出屏幕）。
         int px = Fixed.px(p.x) - world.camera.leftBound();
-        boolean big = p.form != Player.Form.SMALL;
-        String[] rows = SpriteArt.rows(big);
-        // 玩家 y 是「脚底」所在的屏幕 y：World 会把玩家稳定停在地面表面上
-        // （1-1 实测 y=176，而地块第 11 行正好画在 y=176）。所以精灵要向上画，
-        // 若按 y 往下画，Mario 会陷进地里半个身子。
-        int py = Fixed.px(p.y) - rows.length;
+        // 精灵占据固定 16×32 的框（4 行 × 2 列，每格 8×8），脚底对齐：
+        // player.y 是脚底所在的屏幕 y（World 把玩家稳定停在地面表面上，1-1 实测 y=176，
+        // 而地块第 11 行正好画在 y=176）。小 Mario 的上面两行是 $fc，自然留空，
+        // 视觉上正好 16 高并贴地；按 y 往下画则会陷进地里半个身子。
+        int py = Fixed.px(p.y) - SpriteArt.frameHeight();
         // 精灵配色取自关卡精灵子调色板，不是自创 RGB。asm:2257 起的地面关表里
         // 子调色板 4 为 {$0f,$16,$27,$18}：$16 红、$27 橙棕，正是小/大 Mario 的红帽红衫；
         // 子调色板 6 为 {$0f,$16,$30,$27}：红 + 白，是火焰 Mario 的白背带裤。
@@ -149,19 +148,41 @@ public final class Renderer {
             case SMALL, BIG -> 4;
             case FIRE -> 6;
         };
-        for (int y = 0; y < rows.length; y++) {
-            String row = rows[y];
-            for (int x = 0; x < row.length(); x++) {
-                int idx = SpriteArt.indexOf(row.charAt(x));
-                if (idx == 0) {
-                    continue;                    // 透明像素
-                }
-                int tx = px + x;
-                int ty = py + y;
-                if (tx < 0 || ty < 0 || tx >= SCREEN_W || ty >= SCREEN_H) {
+        // 真查表：帧的组合关系由 model 的 PlayerGraphicsTable 决定（asm:14400-14431），
+        // 渲染层只问「这个图块号长什么样」。gfxOffset 由 Player.resolveGraphics
+        // 按 asm:14586-14688 逐帧算出，所以走路/跳跃/滑行/蹲下/爬杆会真的换帧。
+        for (int row = 0; row < 4; row++) {
+            int[] tiles = PlayerSprite.rowTiles(p.gfxOffset, row);
+            for (int col = 0; col < 2; col++) {
+                int tile = tiles[col];
+                // $fc 是空位：原版 CHR 里该图块本身就是全透明（asm:15001-15037
+                // 的 DrawOneSpriteRow 不做跳过判断），占位点阵必须显式跳过。
+                if (PlayerSprite.isEmpty(tile)) {
                     continue;
                 }
-                img.setRGB(tx, ty, NesPalette.color(chr.paletteTable(), spritePalette, idx));
+                int[] pat = SpriteArt.pattern(tile);
+                if (pat == null) {
+                    continue;                // 未登记的点阵：跳过而不是画黑块
+                }
+                int baseX = px + col * SpriteArt.TILE;
+                int baseY = py + row * SpriteArt.TILE;
+                for (int y = 0; y < SpriteArt.TILE; y++) {
+                    int ty = baseY + y;
+                    if (ty < 0 || ty >= SCREEN_H) {
+                        continue;
+                    }
+                    for (int x = 0; x < SpriteArt.TILE; x++) {
+                        int idx = pat[y * SpriteArt.TILE + x];
+                        if (idx == 0) {
+                            continue;        // 透明像素
+                        }
+                        int tx = baseX + x;
+                        if (tx < 0 || tx >= SCREEN_W) {
+                            continue;
+                        }
+                        img.setRGB(tx, ty, NesPalette.color(chr.paletteTable(), spritePalette, idx));
+                    }
+                }
             }
         }
     }
