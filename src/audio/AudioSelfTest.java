@@ -70,7 +70,7 @@ public final class AudioSelfTest {
     /**
      * 全曲库 {@link SongData} 与播放器数据 {@link MusicData} 必须同源。
      *
-     * <p>SongData 由 {@code scratch/gen_songs.py} 从 asm:15965-16297 生成（池 1349
+     * <p>SongData 由 {@code tools/gen_songs.py} 从 asm:15965-16297 生成（池 1349
      * 字节逐字节照抄）；MusicData.GROUND_MUSIC 是它的 {@code [73, 492)} 切片。这里
      * 交叉核对：切片边界、手写 {@code GROUND_SEQUENCE} 与 asm 的 33 段表是否一致、
      * 每首曲的通道偏移是否落在池内。

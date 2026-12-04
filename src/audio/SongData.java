@@ -1,7 +1,7 @@
 package audio;
 
 /**
- * 全部曲目数据，由 {@code scratch/gen_songs.py} 从 smbdis.asm 自动生成。
+ * 全部曲目数据，由 {@code tools/gen_songs.py} 从 smbdis.asm 自动生成。
  *
  * <p>字节池逐字节照抄 asm:16053-16297（{@code Star_CloudMData}..{@code VictoryMusData}，
  * 1349 字节，不含 asm:16298 的 3 字节 unused space），header 照抄 asm:16003-16024，

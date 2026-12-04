@@ -308,8 +308,17 @@ Input 由 UI 层每帧采样一次，logic 层只读。
 | 时间单位 | 【待 ROM 核准】 |
 | 连续踩敌人 | 递增（100→200→400→800→1000→…） |
 | 旗杆高度 | 依高度分档 |
+| 踢静止的壳 | `StompChainCounter + 3` 对应的分档（asm:11367-11374） |
+| 壳/砖块砸死敌人 | Goomba 100、HammerBro 1000、其余 200（asm:11185-11193） |
+
+**踩敌计分不在敌人身上结算**：踩中那一帧只记「点数控制码」到浮空数字槽，
+5 帧后才真正加进分数（asm:1284-1313 `FloateyNumbersRoutine`）。控制码 =
+`StompChainCounter + StompTimer`，两值各在踩中/落地时自增/清零（asm:11503-11508、
+asm:12024）。踢壳走另一分支：控制码 = `StompChainCounter + 3`，**不动**这两个计数器，
+也不给玩家 `-4` 反弹（直接 `rts`）。
 
 **必须与 ROM 核准**：连踩递增的序列与封顶值、旗杆分档阈值。
+（`FloateyNumTileData` 表已按 asm:1263-1276 核准，见 `World.FLOATEY_POINTS`。）
 
 ---
 
