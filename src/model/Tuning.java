@@ -73,12 +73,57 @@ public final class Tuning {
     public static final int[] MAX_RIGHT_SPEED = {40, 24, 16, 12};
 
     /**
-     * 「摩擦」/加速度表。原版没有独立的加速度常量：
-     * 按住方向键时把该值加进小数累加器，不按方向时用另一档减速。
+     * 加速度/摩擦表，<b>无符号 8 位</b>，索引为 X_Physics 算出的 temp 值。
      * 出处 smbdis.asm:6034 {@code FrictionData: $e4, $98, $d0}。
-     * 有符号值：-28（走）, -104（跑/高速）, -48（其他）。
+     * <ul>
+     *   <li>[0] $e4=228：跑步加速（按 B 或已有跑步动量）</li>
+     *   <li>[1] $98=152：走路加速（走路/水/空中慢速）</li>
+     *   <li>[2] $d0=208：减速（超速但无跑步动量时）</li>
+     * </ul>
+     * <b>不是有符号数</b>：ImposeFriction 把它当 16 位加数（High=0）ADC/SBC 到
+     * 「速度:亚分数」对上；朝向≠运动方向时整 16 位左移一位
+     * （asm:6187-6188 {@code asl FrictionAdderLow / rol FrictionAdderHigh}）即翻倍。
+     * 注意与 {@link #MAX_LEFT_SPEED} 相反：那张表是<b>按有符号</b>比较的。
      */
-    public static final int[] FRICTION_DATA = {-28, -104, -48};
+    public static final int[] FRICTION_DATA = {0xe4, 0x98, 0xd0};
+
+    /** 加速度下标分档：abs>=此值走跑步档。asm:6202 {@code cmp #$1c}。 */
+    public static final int X_SPEED_ANIM_RUN = 0x1c;
+
+    /** 加速度下标分档：abs>=此值但 <{@link #X_SPEED_ANIM_RUN} 走一档。asm:6205 {@code cmp #$0e}。 */
+    public static final int X_SPEED_ANIM_WALK = 0x0e;
+
+    /** 低于此速度按反向键会瞬间清零速度并掉头（ProcSkid）。asm:6215 {@code cmp #$0b}。 */
+    public static final int SKID_CANCEL_SPEED = 0x0b;
+
+    /** 空中判定「已够快」门限，够快则不再走减速档。asm:6141 {@code cmp #$19}。 */
+    public static final int AIR_FAST_SPEED = 0x19;
+
+    /** 玩家入场子程序号，命中时右行最大速度改用下标 3。asm:6178 {@code cmp #$07}。 */
+    public static final int GES_PLAYER_ENTRANCE = 0x07;
+
+    // ---- 手柄位与原版 SavedJoypadBits 一一对应（asm:5570 附近的分位用法） ----
+
+    /** A 键（跳）。asm 中按 {@code %10000000} 取。 */
+    public static final int PAD_A = 0x80;
+    /** B 键（跑）。asm 中按 {@code %01000000} 取。 */
+    public static final int PAD_B = 0x40;
+    /** 上。{@code %00001000}。 */
+    public static final int PAD_UP = 0x08;
+    /** 下。{@code %00000100}。 */
+    public static final int PAD_DOWN = 0x04;
+    /** 左。{@code %00000010}。 */
+    public static final int PAD_LEFT = 0x02;
+    /** 右。{@code %00000001}。 */
+    public static final int PAD_RIGHT = 0x01;
+
+    /**
+     * 玩家碰撞位初值：全 1 表示两侧都未被挡。
+     * 出处 smbdis.asm:11923-11924 {@code lda #$ff / sta Player_CollisionBits}。
+     * 横向碰撞发生时按 asm:12348-12351 清掉对应位；哪一位对应左/右
+     * 尚未由反汇编定论，留待碰撞解算任务核对（当前实现只用它做「顶墙不加速」）。
+     */
+    public static final int COLLISION_BITS_FREE = 0xff;
 
     /** 跑步计时器值，按下 B 时置入。出处 smbdis.asm:6169 {@code lda #$0a}。 */
     public static final int RUN_TIMER = 0x0a;

@@ -23,6 +23,7 @@ public final class SelfTest {
         inputEdges();
         frameOrder();
         frameClock();
+        horizontalPhysics();
 
         System.exit(Asserts.summary());
     }
@@ -130,9 +131,10 @@ public final class SelfTest {
 
         int[] friction = Tuning.FRICTION_DATA;
         Asserts.eq("FrictionData 长度 3", friction.length, 3);
-        Asserts.eq("Friction[0] = $e4 = -28", friction[0], -28);
-        Asserts.eq("Friction[1] = $98 = -104", friction[1], -104);
-        Asserts.eq("Friction[2] = $d0 = -48", friction[2], -48);
+        // 无符号 8 位，直接做 16 位加数；按有符号读成 -28/-104/-48 是误读
+        Asserts.eq("Friction[0] = $e4 = 228（跑步）", friction[0], 0xe4);
+        Asserts.eq("Friction[1] = $98 = 152（走路）", friction[1], 0x98);
+        Asserts.eq("Friction[2] = $d0 = 208（减速）", friction[2], 0xd0);
 
         Asserts.eq("跑动计时器 = $0a", Tuning.RUN_TIMER, 0x0a);
         Asserts.eq("跑动速度阈值 = $21", Tuning.RUN_SPEED_THRESHOLD, 0x21);
@@ -385,6 +387,140 @@ public final class SelfTest {
         Asserts.eq("巨量延时被限制在 MAX_STEPS_PER_CALL",
                 burst, FrameClock.MAX_STEPS_PER_CALL);
         Asserts.eq("触顶后积压被丢弃", c3.pendingNanos(), 0);
+    }
+
+    /**
+     * 水平物理（smbdis.asm 6027-6036 / 6119-6272 / 7541-7588）。
+     *
+     * <p>断言的期望值都可由表值与加速度<b>手算</b>出来，不是抄来的经验值，
+     * 每条上方写明算术过程，便于回查。
+     */
+    private static void horizontalPhysics() {
+        System.out.println("[Player] 水平物理（MaxLeftXSpdData/MaxRightXSpdData/FrictionData）");
+
+        final Input RIGHT = new Input(false, true, false, false, false, false);
+        final Input RIGHT_B = new Input(false, true, false, false, true, false);
+        final Input LEFT = new Input(true, false, false, false, false, false);
+
+        // ---- 1) 走路上限 24，加速度 152/帧 ----
+        // 24*256=6144；6144/152≈40.4 帧 → 60 帧必然到顶。
+        Player p = grounded();
+        Asserts.eq("起步首帧只进亚分数，不产生整像素位移", p.x, 0);
+        p.updateHorizontal(RIGHT);
+        Asserts.eq("首帧速度仍为 0", p.vx, 0);
+        Asserts.eq("首帧亚分数 = FRICTION_DATA[1] = 152", p.xMoveForce, 152);
+
+        for (int i = 0; i < 60; i++) {
+            p.updateHorizontal(RIGHT);
+        }
+        Asserts.eq("走路满速 = MaxRightXSpdData[1] = 24", p.vx, 24);
+        Asserts.eq("走路 |速度| 同上", p.xSpeedAbs, 24);
+        Asserts.eq("走路动画计时 = PlayerAnimTmrData[1] = 4", p.animTimerSet, 4);
+        Asserts.eq("按住右 → MovingDir=1", p.movingDir, 1);
+        Asserts.eq("按住右 → facingDir=1", p.facingDir, 1);
+        Asserts.eq("渲染朝向 +1", p.facing, 1);
+
+        // ---- 2) 满速位移速率：vx=24 → $00=1，$01=(24&$0f)<<4=128 ----
+        // 300 帧 xSubPixel 累计 300*128=38400，38400/256=150 次进位；
+        // 位移 = 300*1 + 150 = 450 像素。
+        int x0 = p.x;
+        for (int i = 0; i < 300; i++) {
+            p.updateHorizontal(RIGHT);
+        }
+        Asserts.eq("满速行走 300 帧位移 450 像素（1.5/帧）",
+                p.x - x0, 450 * Tuning.X_SUBPIXEL);
+
+        // ---- 3) 跑步上限 40 ----
+        // 40*256=10240；10240/228≈44.9 帧。
+        Player r = grounded();
+        for (int i = 0; i < 80; i++) {
+            r.updateHorizontal(RIGHT_B);
+        }
+        Asserts.eq("跑步满速 = MaxRightXSpdData[0] = 40", r.vx, 40);
+        Asserts.eq("跑步动画计时 = PlayerAnimTmrData[0] = 2", r.animTimerSet, 2);
+        Asserts.eq("按 B → RunningTimer 保持 10", r.runningTimer, Tuning.RUN_TIMER);
+
+        // vx=40 → $00=2，$01=(40&$0f)<<4=128 → 300 帧 = 300*2+150 = 750 像素
+        int rx0 = r.x;
+        for (int i = 0; i < 300; i++) {
+            r.updateHorizontal(RIGHT_B);
+        }
+        Asserts.eq("满速跑 300 帧位移 750 像素（2.5/帧）",
+                r.x - rx0, 750 * Tuning.X_SUBPIXEL);
+
+        // ---- 4) 松手减速：每帧 152，40 帧后落到 0 并停住 ----
+        // 24*256=6144，6144-40*152=64>0 → vx 归 0，此后 beq SetAbsSpd 不再变化。
+        Player s = grounded();
+        for (int i = 0; i < 60; i++) {
+            s.updateHorizontal(RIGHT);
+        }
+        for (int i = 0; i < 60; i++) {
+            s.updateHorizontal(Input.NONE);
+        }
+        Asserts.eq("松手后速度归零", s.vx, 0);
+        Asserts.eq("松手后 |速度| 归零", s.xSpeedAbs, 0);
+        int sx = s.x;
+        for (int i = 0; i < 60; i++) {
+            s.updateHorizontal(Input.NONE);
+        }
+        Asserts.eq("零速后不再漂移（不会反向加速）", s.x, sx);
+
+        // ---- 5) 低速反向键瞬间掉头 + 清零（ProcSkid 分支）----
+        // abs=8 < SKID_CANCEL_SPEED=11 → movingDir 被置成 facingDir 且速度清零，
+        // 随后按左键施加 152，16 位结果 -152 → 高字节 -1。
+        Player k = grounded();
+        k.vx = 8;
+        k.facingDir = 1;
+        k.movingDir = 1;
+        k.updateHorizontal(LEFT);
+        Asserts.eq("低速反向键：当帧速度 = -1", k.vx, -1);
+        Asserts.eq("低速反向键：facingDir 改左(2)", k.facingDir, 2);
+        Asserts.eq("低速反向键：MovingDir 按新速度改左(2)", k.movingDir, 2);
+        Asserts.eq("渲染朝向 -1", k.facing, -1);
+
+        // ---- 6) 顶墙按方向键不加速 ----
+        // ImposeFriction 入口 and Player_CollisionBits：右侧被挡（bit0=0）→ 视为无输入。
+        Player w = grounded();
+        w.collisionBits = Tuning.COLLISION_BITS_FREE & ~Tuning.PAD_RIGHT;
+        for (int i = 0; i < 30; i++) {
+            w.updateHorizontal(RIGHT);
+        }
+        Asserts.eq("右侧被挡时按右不产生速度", w.vx, 0);
+
+        // ---- 7) 空中不施加摩擦，但速度上限照旧由 abs 决定 ----
+        // Player_State≠0 且 abs<AIR_FAST_SPEED → ChkRFast（y=1,temp=1），
+        // 无方向输入时 LRAir 直接跳过 ImposeFriction，速度不变。
+        Player a = new Player();
+        a.onGround = false;
+        a.phys = Player.Phys.FALL;
+        a.movingDir = 1;
+        a.facingDir = 1;
+        a.vx = 10;
+        int ax = a.x;
+        for (int i = 0; i < 30; i++) {
+            a.updateHorizontal(Input.NONE);
+        }
+        Asserts.eq("空中无输入时速度不变", a.vx, 10);
+        Asserts.that("空中仍按速度产生位移", a.x != ax, "x 未变");
+
+        // ---- 8) 地面下键优先：下+右 时方向位作废 ----
+        // asm:5573-5582：地面按下「下」且有左右 → Left_Right_Buttons 清零。
+        Player c = grounded();
+        Input DOWN_RIGHT = new Input(false, true, false, true, false, false);
+        for (int i = 0; i < 30; i++) {
+            c.updateHorizontal(DOWN_RIGHT);
+        }
+        Asserts.eq("下+右：地面方向位作废，不加速", c.vx, 0);
+    }
+
+    /** 站在地上、朝右、静止的玩家。 */
+    private static Player grounded() {
+        Player p = new Player();
+        p.onGround = true;
+        p.phys = Player.Phys.GROUND;
+        p.facingDir = 1;
+        p.movingDir = 1;
+        return p;
     }
 
     /** 让累加器跑 {@code calls} 次，每次喂 {@code nanos}，返回逻辑总步数。 */
