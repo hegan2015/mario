@@ -334,18 +334,18 @@ public final class Renderer {
             if (e instanceof Goomba g && g.flattened()) {
                 // 踩扁的 Goomba 只有 8 高，贴在 16 高判定盒的底边
                 blit(img, EnemyArt.goombaFlat(), EnemyArt.W, EnemyArt.GOOMBA_FLAT_H,
-                        ex, ey + EnemyArt.GOOMBA_H - EnemyArt.GOOMBA_FLAT_H, EnemyArt.PALETTE);
+                        ex, ey + EnemyArt.GOOMBA_H - EnemyArt.GOOMBA_FLAT_H, EnemyArt.GOOMBA_PALETTE);
             } else if (e instanceof Koopa k && k.state() != Koopa.State.WALKING) {
                 // 壳（静止或被踢滑行）只占 16 高，boxHeight() 已随状态缩到 SHELL_H，
                 // 顶边跟着下移（Koopa.stomp 里 y8 += BOX_H - SHELL_H），故仍画在 y 处。
                 blit(img, EnemyArt.shell(), EnemyArt.W, EnemyArt.SHELL_H,
-                        ex, ey, EnemyArt.PALETTE);
+                        ex, ey, EnemyArt.KOOPA_PALETTE);
             } else if (e instanceof Koopa) {
                 blit(img, EnemyArt.koopa(phase), EnemyArt.W, EnemyArt.KOOPA_H,
-                        ex, ey, EnemyArt.PALETTE);
+                        ex, ey, EnemyArt.KOOPA_PALETTE);
             } else {
                 blit(img, EnemyArt.goomba(phase), EnemyArt.W, EnemyArt.GOOMBA_H,
-                        ex, ey, EnemyArt.PALETTE);
+                        ex, ey, EnemyArt.GOOMBA_PALETTE);
             }
         }
     }

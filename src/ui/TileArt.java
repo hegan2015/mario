@@ -234,32 +234,164 @@ public final class TileArt {
         return (gy + gx / 3) % 4 == 0 ? 2 : 1;
     }
 
-    /** 云 / 灌木的条纹比叶簇稀（每 5 行一道），免得云看起来像树冠。 */
-    private static int shadeOfFoliage(int gx, int gy) {
-        return (gy + gx / 3) % 5 == 0 ? 2 : 1;
-    }
-
-    /**
-     * 树冠 / 云 / 灌木共用的半椭圆范围：心在 metatile 下沿中点 (7.5, 16)，
-     * 横向半径 8、纵向半径 16。纵向按 16 缩放是关键——树冠的 tile
-     * （{@code $b8/$b9}）只落在 metatile 的<b>上</b>半格，若按圆形算半径，
-     * 上半格会整片落到圆外、画成空白。
-     */
-    private static boolean insideDome(int gx, int gy) {
-        double dx = (gx - 7.5) / 8.0;
-        double dy = (gy - 16.0) / 16.0;
+    /** 椭圆内判定：心 (cx, cy)，半径 (rx, ry)。 */
+    private static boolean inEllipse(double x, double y,
+                                     double cx, double cy, double rx, double ry) {
+        double dx = (x - cx) / rx;
+        double dy = (y - cy) / ry;
         return dx * dx + dy * dy <= 1.0;
     }
 
+    // ---------------------------------------------------------------- 云 / 灌木
+    //
+    // 云和灌木在 ROM 里就是同一批 tile（$25、$35-$3c），只靠调色板组分开：
+    //   Palette2 组 = 白云（索引 1 白、2 浅蓝），Palette0 组 = 绿灌木（1 绿、2 深绿）。
+    // 所以形状只能写一份。一朵云占 3×2 个 metatile，实心区落在云内的
+    // x 8..39、y 0..23；灌木用的就是它的上半（y 0..15），下半正好落在草地里。
+
+    /** tile 在整朵云里的横向偏移。gx 已含象限的 +8，这里只补 metatile 的起点。 */
+    private static int foliageOriginX(int tile) {
+        return switch (tile) {
+            case 0x35, 0x39 -> 0;      // 左格
+            case 0x38, 0x3c -> 32;     // 右格
+            default -> 16;             // $25/$36/$37/$3a/$3b 都在中格
+        };
+    }
+
+    /** tile 在整朵云里的纵向偏移：云底那一行（$39-$3c）落在 metatile 上半，要补 16。 */
+    private static int foliageOriginY(int tile) {
+        return switch (tile) {
+            case 0x39, 0x3a, 0x3b, 0x3c -> 16;
+            default -> 0;
+        };
+    }
+
     /**
-     * 云下沿用的倒置半椭圆：心在 metatile 上沿中点 (7.5, 0)，
-     * 横向半径 8、纵向半径 16。云底那一行（{@code $39-$3c}）的 tile
-     * 全落在上半格，形状必须「上宽下窄」才收得住脚，正立椭圆会画成倒扣。
+     * 云 / 灌木的实心范围，坐标是整朵云内的像素坐标。
+     *
+     * <p>由三个鼓包拼成：中央鼓包最高最宽，左右两个鼓包低 8 像素、只从两侧鼓出来，
+     * 三个鼓包交界处的内凹自动成为分瓣的凹口。所有数字都受 tile 掩码约束：
+     * <ul>
+     *   <li>y0..7 只有中格（x16..31），所以中央鼓包的 rx=8.5 是上限——
+     *       再大一点 x15/x32 就被判成实心，可那两列没有 tile，描边会缺失；</li>
+     *   <li>y8..23 才有左右格（x8..39），所以左右鼓包的顶端不能高过 y8；</li>
+     *   <li>y24..31 没有任何 tile，因此下沿一律算「外面」，云的底边才是完整的一道黑线。</li>
+     * </ul>
      */
-    private static boolean insideDomeUpsideDown(int gx, int gy) {
-        double dx = (gx - 7.5) / 8.0;
-        double dy = gy / 16.0;
-        return dx * dx + dy * dy <= 1.0;
+    private static boolean foliageSolid(int x, int y) {
+        if (y < 0 || y > 23) {
+            return false;                  // 云只占 y0..23，再往下是地面，不是云的延续
+        }
+        // 掩码外一律算「外面」：几何圆可以画出界，但界外没有 tile 可画，
+        // 若还判成实心，贴边那一列就判不出轮廓，云的侧边会豁一道口子。
+        if (y < 8 ? (x < 16 || x > 31) : (x < 8 || x > 39)) {
+            return false;
+        }
+        return inEllipse(x, y, 23.5, 13, 8.5, 13.5)   // 中央鼓包
+                || inEllipse(x, y, 14, 16, 6.5, 9)     // 左鼓包
+                || inEllipse(x, y, 33, 16, 6.5, 9);    // 右鼓包
+    }
+
+    /**
+     * 云 / 灌木一个像素：外面透明，外轮廓描一道黑边，内部主体色，贴着下沿压浅蓝阴影。
+     *
+     * <p>描边走「四邻是否在实心区内」，所以凹口、圆弧、底边都会被描到；
+     * 阴影按「往下 3 行还在不在实心区内」判，于是它跟着底部弧线走，
+     * 不会在左右两侧留下竖条。
+     */
+    private static int cloudPixel(int tile, int gx, int gy) {
+        int x = foliageOriginX(tile) + gx;
+        int y = foliageOriginY(tile) + gy;
+        if (!foliageSolid(x, y)) {
+            return 0;
+        }
+        if (!foliageSolid(x - 1, y) || !foliageSolid(x + 1, y)
+                || !foliageSolid(x, y - 1) || !foliageSolid(x, y + 1)) {
+            return 3;                     // 外轮廓（含三个鼓包之间的凹口）
+        }
+        return foliageSolid(x, y + 3) ? 1 : 2;
+    }
+
+    // ------------------------------------------------------------------- 树冠
+    //
+    // 树冠只有一列 metatile 宽（$b8-$bd 走 Palette0 绿色组）。上段 $b8/$b9 是两团
+    // 叶球、中段 $ba/$bb 整宽、底段 $bc/$bd 收圆角——高树的第二格用
+    // [$ba,$bc,$bb,$bd]，所以 $ba/$bb 在两种树里都是「中间那一格」，可以按 tile 号定形状。
+
+    /** 树冠上缘：两团叶球，叶球中心在 (4,7) 与 (12,7)，只取上半个，中间留凹口。 */
+    private static boolean treeCapSolid(int gx, int gy) {
+        // 叶球比一格宽（半径 6.5），两侧会被 metatile 边界切掉；越界一律算「外面」，
+        // 否则贴边那一列判不出轮廓，树冠侧面就少一道黑边。
+        if (gx < 0 || gx > 15) {
+            return false;
+        }
+        return inEllipse(gx, gy, 4, 7, 6.5, 7.5)
+                || inEllipse(gx, gy, 12, 7, 6.5, 7.5);
+    }
+
+    /** 树冠底段：整宽，最后两行把左右下角收圆。localY 是底段内的行号 0..7。 */
+    private static boolean treeFootSolid(int gx, int localY) {
+        if (gx < 0 || gx > 15) {
+            return false;          // 越界算外面，左右两列才描得出轮廓
+        }
+        if (localY == 6) {
+            return gx >= 1 && gx <= 14;
+        }
+        if (localY == 7) {
+            return gx >= 2 && gx <= 13;
+        }
+        return true;
+    }
+
+    /**
+     * 树冠一个像素。
+     *
+     * <p>$b8/$b9 在 metatile 上半格（gy 0..7），$bc/$bd 在下半格（gy 8..15），
+     * 底段必须先把 gy 折成 0..7 再判圆角——照原样用 gy 会永远命中不到收角那两行。
+     * 描边只朝真正露在外面的方向看：跨段的那一边一律算实心，
+     * 否则上下两段交界会横着裂出一道黑线。
+     */
+    private static int treePixel(int tile, int gx, int gy) {
+        boolean cap = tile == 0xb8 || tile == 0xb9;
+        boolean foot = tile == 0xbc || tile == 0xbd;
+        int localY = gy & 7;
+
+        if (cap && !treeCapSolid(gx, gy)) {
+            return 0;
+        }
+        if (foot && !treeFootSolid(gx, localY)) {
+            return 0;
+        }
+
+        boolean edge = (cap && (!treeCapSolid(gx, gy - 1) || !treeCapSolid(gx - 1, gy)
+                        || !treeCapSolid(gx + 1, gy)))
+                || (foot && (!treeFootSolid(gx, localY + 1) || !treeFootSolid(gx - 1, localY)
+                        || !treeFootSolid(gx + 1, localY)))
+                || (!cap && !foot && (gx == 0 || gx == 15));   // 中段只管左右两条直边
+        if (edge) {
+            return 3;
+        }
+        // 叶球与底段的下沿压一道深色，整片绿才有体积感。
+        if (cap && gy >= 6) {
+            return 2;
+        }
+        if (foot && localY >= 5) {
+            return 2;
+        }
+        if (!cap && !foot) {
+            return treeMidPixel(gx, localY);   // 中段：斜向叶纹，不是一根纯色绿柱子
+        }
+        return 1;
+    }
+
+    /**
+     * 树冠中段一个像素：沿 {@code leaf} 那道 4 行周期的斜向叶纹走，和蘑菇盖、云下的笔触一致。
+     *
+     * <p>吃 {@code localY}（0..7）而不是 gy：$ba/$bb 在高树里既落在 $0f 上半格（gy 0..7）
+     * 又落在 $0d 下半格（gy 8..15），归一后两处纹路才接得上，不会在格子交界错行。
+     */
+    private static int treeMidPixel(int gx, int localY) {
+        return leaf(gx, localY);
     }
 
     /** 单个像素的调色板索引。gx/gy 是 16×16 metatile 内的坐标。 */
@@ -298,7 +430,8 @@ public final class TileArt {
                 yield (gy <= 1 || gx <= 1) ? 1 : 2;
             }
 
-            // 问号块：外框 + 左上高光 + 中间一个「?」（用索引 0 在亮底上挖出笔画）
+            // 问号块：外框 + 左上高光 + 中间一个「?」（用索引 3 的深色挖出笔画；
+            // 这里不能写 0：0 是透明，会在块中央透出天空）
             case QUESTION -> {
                 if (gy == 0 || gx == 0 || gy == 15 || gx == 15) {
                     yield 3;
@@ -312,7 +445,7 @@ public final class TileArt {
                         || (gy == 7 && gx >= 7 && gx <= 9)
                         || ((gy == 8 || gy == 9) && gx == 7)
                         || (gy == 11 && gx == 7);
-                yield hook ? 0 : 1;
+                yield hook ? 3 : 1;      // 「?」用调色板里的黑，不能写 0（0 是透明，会透出天空）
             }
 
             // 用过的问号块：外框 + 一道十字凹槽，和问号块在画面上能分开
@@ -480,13 +613,8 @@ public final class TileArt {
                 yield gx % 4 == 0 ? 2 : 1;
             }
 
-            // 树冠上缘：以 metatile 底部为心的半椭圆，弧外露天空。
-            // 圆心必须落在下方、且 gy 方向按 16 缩放，否则只覆盖下半格
-            // （$b8/$b9 落在 metatile 的<b>上</b>半格）会出现整片空白。
-            case TREE_TOP -> insideDome(gx, gy) ? leaf(gx, gy) : 0;
-
-            // 树冠下缘：整块实心，底边压一道深色
-            case TREE_BOTTOM -> gy == 15 ? 3 : leaf(gx, gy);
+            // 树冠：$b8/$b9 顶上两团叶球，$ba/$bb 中段整宽，$bc/$bd 收圆角
+            case TREE_TOP, TREE_BOTTOM -> treePixel(tile, gx, gy);
 
             // 树干平台：左/右端由 tile 号决定要不要描边；上半主体色、下半亮色
             case LEDGE -> {
@@ -555,11 +683,8 @@ public final class TileArt {
                 yield dx * dx + dy * dy <= 56.0 ? 1 : 3;   // 拱内纯黑，拱外砖墙
             }
 
-            // 云与灌木：与树冠同一个半椭圆，下半格压深色当阴影
-            case FOLIAGE -> insideDome(gx, gy) ? (gy >= 14 ? 3 : shadeOfFoliage(gx, gy)) : 0;
-            // 云的下沿（$39-$3c 落在云底行的上半格）：倒置半椭圆，越往下越窄
-            case FOLIAGE_BOTTOM -> insideDomeUpsideDown(gx, gy)
-                    ? (gy >= 14 ? 3 : shadeOfFoliage(gx, gy)) : 0;
+            // 云与灌木：$25/$35-$38 是主干那两格，$39-$3c 是云底那两格
+            case FOLIAGE, FOLIAGE_BOTTOM -> cloudPixel(tile, gx, gy);
 
             // 水面 / 岩浆顶：顶上一道深色，下面三层波浪高光
             case WATER -> {
@@ -679,7 +804,7 @@ public final class TileArt {
                 }
                 int mx = 2 + (tile & 3) * 3;
                 int my = 2 + ((tile >> 2) & 3) * 3;
-                yield (gx / 2 == mx / 2 && gy / 2 == my / 2) ? 0 : 1;
+                yield (gx / 2 == mx / 2 && gy / 2 == my / 2) ? 3 : 1;
             }
         };
     }

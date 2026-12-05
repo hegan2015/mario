@@ -312,6 +312,14 @@ public final class ChrSheet {
                     continue;
                 }
                 int srcIndex = px[(y / scale) * TILE_SIZE + (x / scale)];
+                // 颜色 0 是 NES 的通用背景色（$3F00）：硬件上它显示的是屏幕底色，
+                // 不是某个固定色。这里直接跳过、让已经铺好的底色透出来，和精灵层
+                // （Renderer 画精灵时同样跳过 0）一个口径。
+                // 早先照 NesPalette 的 $0f 画成不透明黑，云、树、山这些「边缘不规则」的
+                // 图块周围就全被填成黑框，画面上一眼就是方块。
+                if (srcIndex == 0) {
+                    continue;
+                }
                 dst.setRGB(tx, ty, color(subPalette, srcIndex));
             }
         }
