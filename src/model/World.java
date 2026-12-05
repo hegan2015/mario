@@ -272,13 +272,39 @@ public class World {
     /**
      * 烟花剩余发数，asm:10470 {@code FireworksCounter}。
      *
-     * <p>取值由游戏时间末位决定（asm:10467-10479）：
-     * 末位 1 → 5 发；末位 3 → 3 发；末位 6 → 0 发；其余 → {@code $ff}（负数，表示完全不放）。
+     * <p>取值就是游戏时间的<b>末位本身</b>（asm:10467-10478 {@code SetFWC} 把 A
+     * 直接存进来）：末位 1 → 1 发、3 → 3 发、6 → 6 发；其余存 {@code $ff}
+     * （负数，表示完全不放）。
      */
     public int fireworksCounter;
 
-    /** 已放完的烟花数（用于渲染层区分「还没放」与「放完了」）。 */
+    /**
+     * 星星旗对象的 {@code Enemy_State}，asm:10469-10478 的 {@code ldy #$05/#$03/#$00}
+     * 再 {@code sty Enemy_State,x}。
+     *
+     * <p>它唯一的作用是给 {@link #FIREWORKS_X_POS}/{@link #FIREWORKS_Y_POS} 加偏移，
+     * 让「几个烟花」正好用掉表的末尾几项（1 发 → 用最后 1 项，6 发 → 用全部 6 项）。
+     * 原版这里写 {@code adc Enemy_State,y} 并自注 "possibly not necessary"。
+     */
+    public int fireworksState;
+
+    /** 已放出的烟花数（含正在炸的，用于渲染层与自测计数）。 */
     public int fireworksFired;
+
+    /** 正在炸的烟花，照 asm:8628 {@code InitFireworks} 生成的 enemy object。 */
+    public final List<Firework> fireworks = new ArrayList<>();
+
+    /** 两发烟花之间的最小间隔，asm:8631 {@code lda #$20 / sta FrenzyEnemyTimer}。 */
+    static final int FIREWORKS_INTERVAL = 0x20;
+
+    /** 爆炸位置表，asm:8627 {@code FireworksXPosData}。 */
+    static final int[] FIREWORKS_X_POS = {0x00, 0x30, 0x60, 0x60, 0x00, 0x20};
+
+    /** 爆炸位置表，asm:8628 {@code FireworksYPosData}。 */
+    static final int[] FIREWORKS_Y_POS = {0x60, 0x40, 0x70, 0x40, 0x60, 0x30};
+
+    /** {@link #FIREWORKS_INTERVAL} 的倒计时。 */
+    private int fireworksTimer;
 
     /**
      * 关卡已完成的结算标志：升旗流程走到 {@link FlagTask#NEXT_AREA} 即可切下一关。
@@ -495,6 +521,8 @@ public class World {
         //     必须排在计时器之前：原版 asm:5334 FlagpoleRoutine 先于 asm:5335 RunGameTimer，
         //     抓杆后子程序号被改成 4，计时器这一帧就直接冻结、不再递减。
         stepLevelExit();
+        // 10.5 过关烟花爆炸推进（asm:10410 RunFireworks，独立于升旗状态机）
+        stepFireworksBursts();
         // 11. 关卡计时递减
         stepTimer();
         // 12. 帧计数 +1
@@ -1531,20 +1559,27 @@ public class World {
      * asm:10467 {@code GameTimerFireworks}：按游戏时间的<b>末位</b>决定烟花发数。
      *
      * <pre>
-     * 末位 1 → 5 发
-     * 末位 3 → 3 发
-     * 末位 6 → 0 发
+     * 末位 1 → 1 发（Enemy_State = 5）
+     * 末位 3 → 3 发（Enemy_State = 3）
+     * 末位 6 → 6 发（Enemy_State = 0）
      * 其它   → $ff（负数 = 一发都不放）
      * </pre>
+     *
+     * <p>发数就是末位本身，不是别的换算：asm:10469-10478 的 {@code SetFWC} 是
+     * {@code sta FireworksCounter}，A 一直是刚读出的末位。{@code ldy} 那三行设的是
+     * {@code Enemy_State}（爆炸位置的表偏移），不参与发数。
      */
     private void stepGameTimerFireworks() {
         int lastDigit = timeLeft % 10;
         if (lastDigit == 1) {
-            fireworksCounter = 5;
+            fireworksCounter = 1;
+            fireworksState = 5;
         } else if (lastDigit == 3) {
             fireworksCounter = 3;
+            fireworksState = 3;
         } else if (lastDigit == 6) {
-            fireworksCounter = 0;
+            fireworksCounter = 6;
+            fireworksState = 0;
         } else {
             // asm:10479 lda #$ff：原版把这个字节当**有符号数**用，$ff = -1。
             // 判定处 asm:10522 是 `beq` + `bmi` 两条（0 与负数都不放），
@@ -1552,7 +1587,9 @@ public class World {
             // 会通过 `> 0` 的检查，把「不放烟花」变成「放 255 颗」，
             // 白加 127500 分（实测 1-1 通关分数因此涨到 143550）。
             fireworksCounter = -1;
+            fireworksState = 0;
         }
+        fireworksTimer = 0;      // 进这一步时 FrenzyEnemyTimer 早已归零，允许立刻放第一发
         flagTask = FlagTask.TIME_SCORE;
     }
 
@@ -1579,7 +1616,8 @@ public class World {
 
     /**
      * asm:10516 {@code RaiseFlagSetoffFWorks}：旗子每帧升 1 像素，升到 {@link #FLAG_Y_TOP}
-     * 后按 {@link #fireworksCounter} 点烟花，并设 6 帧的间隔计时器，然后进最后一步。
+     * 后按 {@link #fireworksCounter} 点烟花（两发之间隔 {@link #FIREWORKS_INTERVAL} 帧），
+     * 放完设 6 帧间隔计时器，然后进最后一步。
      */
     private void stepRaiseFlag() {
         if (flagY > FLAG_Y_TOP) {
@@ -1589,17 +1627,59 @@ public class World {
         if (fireworksCounter > 0) {
             // asm:10522-10523 是 `beq` + `bmi` 两条：0 和负数都不放。
             // 负数来自 asm:10479 的 `#$ff`，本移植存为 -1（见 stepGameTimerFireworks）。
-            fireworksCounter--;
-            fireworksFired++;
-            emit(Event.Type.SOUND, "fireworks");
-            emit(Event.Type.FIREWORKS, "burst:" + fireworksFired);
-            score += 500;                                // asm:10434 每颗烟花 500 分
-            emit(Event.Type.SCORE, "fireworks");
+            // 与原版一致：这一帧只是把 Fireworks 塞进 frenzy 队列，
+            // 真正生成与计分由 stepFireworksBursts 负责。
+            spawnFireworkIfDue();
             return;
         }
         // 没有烟花（或放完了）：asm:10528 DrawFlagSetTimer 设 6 帧间隔计时器
         flagDelayTimer = FLAG_DELAY_FRAMES;
         flagTask = FlagTask.DELAY_END;
+    }
+
+    /**
+     * asm:8628 {@code InitFireworks}：受 {@code FrenzyEnemyTimer}（32 帧）节流，
+     * 到点就 {@code dec FireworksCounter} 并生成一发烟花。
+     *
+     * <p>位置：{@code 旗杆X - 48 + FireworksXPosData[counter + state]}、
+     * {@code FireworksYPosData[counter + state]}。表共 6 项，靠 {@link #fireworksState}
+     * 让 N 发正好用掉末尾 N 项——这也是原版那行 "possibly not necessary" 的 {@code adc}
+     * 真正在干的事：不加它，6 发表会越界、1 发也不会落在最后一个位置。
+     */
+    private void spawnFireworkIfDue() {
+        if (fireworksTimer > 0) {
+            fireworksTimer--;
+            return;
+        }
+        fireworksTimer = FIREWORKS_INTERVAL;
+        fireworksCounter--;                              // asm:8636 dec FireworksCounter
+        int idx = fireworksCounter + fireworksState;
+        if (idx < 0 || idx >= FIREWORKS_X_POS.length) {
+            idx = Math.max(0, Math.min(idx, FIREWORKS_X_POS.length - 1));
+        }
+        int poleCol = flagpoleColumn();
+        int x = (poleCol < 0 ? 0 : poleCol * Tuning.TILE) - 0x30 + FIREWORKS_X_POS[idx];
+        fireworks.add(new Firework(x, FIREWORKS_Y_POS[idx]));
+        fireworksFired++;
+        emit(Event.Type.FIREWORKS, "burst:" + fireworksFired);
+    }
+
+    /**
+     * 烟花爆炸推进，照 asm:10410 {@code RunFireworks}：每 8 帧换一帧图案，
+     * 画满 3 帧后播 Sfx_Blast 并加 500 分（{@code FireworksSoundScore}）。
+     *
+     * <p>与升旗状态机无关：飞出最后一发后旗子流程立刻往下走，爆炸自己在这条
+     * 独立列表里继续播完——原版也是同一个道理（object buffer 里各跑各的）。
+     */
+    public void stepFireworksBursts() {
+        for (Firework fw : fireworks) {
+            if (fw.step()) {
+                emit(Event.Type.SOUND, "fireworks");     // asm:10431 Sfx_Blast
+                score += 500;                            // asm:10433-10434 500 分
+                emit(Event.Type.SCORE, "fireworks");
+            }
+        }
+        fireworks.removeIf(fw -> !fw.alive());
     }
 
     /** 升完旗后的等待帧数，asm:10545 {@code lda #$06 / sta EnemyIntervalTimer,x}。 */

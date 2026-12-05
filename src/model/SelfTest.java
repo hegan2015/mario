@@ -2213,6 +2213,20 @@ public final class SelfTest {
         f.fireworksCounter = -1;
         f.flagTaskTick();
         Asserts.eq("时间尾数 3 → 3 发烟花", f.fireworksCounter, 3);
+        Asserts.eq("尾数 3 的 Enemy_State = 3", f.fireworksState, 3);
+
+        // asm:10468-10474：装进 FireworksCounter 的就是「时间末位本身」——
+        // 尾数 1 → 1 发、尾数 6 → 6 发。这里曾是移植错误（1 → 5 发、6 → 0 发），
+        // 玩家看到的就是「过关不放烟花」。
+        Asserts.eq("时间尾数 1 → 1 发烟花", fireworkCountFor(1), 1);
+        Asserts.eq("时间尾数 6 → 6 发烟花", fireworkCountFor(6), 6);
+        Asserts.eq("尾数 1 的 Enemy_State = 5", fireworkStateFor(1), 5);
+        Asserts.eq("尾数 6 的 Enemy_State = 0", fireworkStateFor(6), 0);
+        Asserts.eq("时间尾数 8 → 不放烟花", fireworkCountFor(8), -1);
+
+        // 真放一遍：位置取自 FireworksXPosData/YPosData，32 帧一发，
+        // 每发画 3 帧爆炸、24 帧后炸完才响 + 计 500 分。
+        fireworkBursts();
 
         World f0 = new World(LevelLoader.load(1, 1));
         f0.timeLeft = 340;                      // 尾数 0 → 不发
@@ -2308,6 +2322,133 @@ public final class SelfTest {
             Asserts.that("桥塌完后城堡关判定完成", castle.levelComplete,
                     "levelComplete=false");
         }
+    }
+
+    /** 时间尾数为 {@code digit} 时进 GameTimerFireworks 一步，返回发数（$-1$ = 不放）。 */
+    private static int fireworkCountFor(int digit) {
+        World w = new World(LevelLoader.load(1, 1));
+        w.timeLeft = digit;
+        w.exitPhase = World.ExitPhase.DONE;
+        w.flagTask = World.FlagTask.FIREWORKS;
+        w.fireworksCounter = 0;
+        w.flagTaskTick();
+        return w.fireworksCounter;
+    }
+
+    /** 同上，返回原版 star flag object 的 Enemy_State（决定烟花用表里哪几项）。 */
+    private static int fireworkStateFor(int digit) {
+        World w = new World(LevelLoader.load(1, 1));
+        w.timeLeft = digit;
+        w.exitPhase = World.ExitPhase.DONE;
+        w.flagTask = World.FlagTask.FIREWORKS;
+        w.fireworksCounter = 0;
+        w.flagTaskTick();
+        return w.fireworksState;
+    }
+
+    /**
+     * 烟花的真放一遍：位置、节拍、动画帧数与结算时机。
+     *
+     * <p>照 asm:8628 {@code InitFireworks}（32 帧一发、位置查两张表）与
+     * asm:10410 {@code RunFireworks}（每 8 帧换一帧图，第 3 帧后炸完 → Sfx_Blast + 500 分）。
+     */
+    private static void fireworkBursts() {
+        System.out.println("[World] 过关烟花：位置、节拍、爆炸结算");
+
+        World w = new World(LevelLoader.load(1, 1));
+        w.timeLeft = 346;                        // 尾数 6 → 6 发，Enemy_State = 0
+        w.exitPhase = World.ExitPhase.DONE;
+        w.flagTask = World.FlagTask.FIREWORKS;
+        w.fireworksCounter = 0;
+        w.flagTaskTick();
+        Asserts.eq("尾数 6 → 6 发（发数就是末位）", w.fireworksCounter, 6);
+        Asserts.eq("尾数 6 的 Enemy_State = 0（表项从头用起）", w.fireworksState, 0);
+
+        int poleCol = -1;
+        for (int tx = 0; tx < w.tileMap.width(); tx++) {
+            if (w.tileMap.tileAt(tx, 0) == 0x24) {
+                poleCol = tx;
+                break;
+            }
+        }
+        Asserts.that("1-1 扫到旗杆列", poleCol >= 0, "poleCol=" + poleCol);
+
+        // 旗子升到顶之后 RaiseFlagSetoffFWorks 才点烟花（asm:10520）。
+        w.flagY = World.FLAG_Y_TOP;
+        w.flagTask = World.FlagTask.RAISE_FLAG;
+        w.flagTaskTick();
+        Asserts.eq("第一发立刻生成（进这一步时节流计时器已归零）", w.fireworksFired, 1);
+        Asserts.eq("发数减到 5", w.fireworksCounter, 5);
+
+        // 位置 = 旗杆世界坐标 − $30 + FireworksXPosData[counter + state]，
+        // 首发 idx = 5 → X 偏移 $20、Y = $30（asm:13078 两张位置表）。
+        Firework first = w.fireworks.get(0);
+        int polePx = poleCol * Tuning.TILE;
+        Asserts.eq("首发 X = 旗杆 − $30 + 表项 5($20)", first.x, polePx - 0x30 + 0x20);
+        Asserts.eq("首发 Y = 表项 5($30)", first.y, 0x30);
+
+        // 节拍：两发之间隔 32 帧（FrenzyEnemyTimer），第 33 次推进才来下一发。
+        for (int i = 0; i < World.FIREWORKS_INTERVAL; i++) {
+            w.flagTaskTick();
+        }
+        Asserts.eq("32 帧内只有一发", w.fireworksFired, 1);
+        w.flagTaskTick();
+        Asserts.eq("第 33 帧来第二发", w.fireworksFired, 2);
+        Asserts.eq("第二发用表项 4（Y = $60）", w.fireworks.get(1).y, 0x60);
+
+        // 动画：8 帧一换图，第 24 帧炸完并结算（asm:10410 RunFireworks）。
+        Firework fw = new Firework(0, 0);
+        Asserts.eq("起始画第 0 帧", fw.gfxIndex(), 0);
+        for (int i = 0; i < 8; i++) {
+            fw.step();
+        }
+        Asserts.eq("8 帧后画第 1 帧", fw.gfxIndex(), 1);
+        Asserts.that("8 帧后还在", fw.alive(), "第 8 帧就结束了");
+        for (int i = 0; i < 8; i++) {
+            fw.step();
+        }
+        Asserts.eq("16 帧后画第 2 帧", fw.gfxIndex(), 2);
+        for (int i = 0; i < 7; i++) {
+            fw.step();
+        }
+        Asserts.that("23 帧时还没炸完", fw.alive(), "第 23 帧就已结束");
+        Asserts.that("第 24 帧炸完", fw.step(), "第 24 帧应返回炸完");
+        Asserts.that("炸完后不再活", !fw.alive(), "炸完后 alive() 仍为 true");
+        Asserts.that("炸完后 step 不再报炸完", !fw.step(), "已炸完还在回报炸完");
+
+        // 分数与音效都记在炸完那一刻（asm:10428 FireworksSoundScore），不是生成时。
+        World s = new World(LevelLoader.load(1, 1));
+        s.flagY = World.FLAG_Y_TOP;
+        s.flagTask = World.FlagTask.RAISE_FLAG;
+        s.fireworksCounter = 1;
+        s.fireworksState = 5;
+        s.flagTaskTick();
+        Asserts.eq("装填一发准备炸", s.fireworksFired, 1);
+        int scoreBefore = s.score;
+        boolean heardEarly = false;
+        for (int i = 0; i < 23; i++) {
+            s.step(Input.NONE);
+            for (World.Event e : s.events) {
+                if (e.type == World.Event.Type.SOUND && "fireworks".equals(e.detail)) {
+                    heardEarly = true;
+                }
+            }
+            s.events.clear();
+        }
+        Asserts.eq("炸完前不计分", s.score, scoreBefore);
+        Asserts.that("炸完前不响", !heardEarly, "第 23 帧内就响了");
+
+        s.step(Input.NONE);
+        Asserts.eq("炸完计 500 分", s.score, scoreBefore + 500);
+        boolean heard = false;
+        for (World.Event e : s.events) {
+            if (e.type == World.Event.Type.SOUND && "fireworks".equals(e.detail)) {
+                heard = true;
+            }
+        }
+        Asserts.that("炸完响 Sfx_Blast", heard, "没有 fireworks 音效事件");
+        Asserts.eq("炸完后对象回收", s.fireworks.size(), 0);
+        s.events.clear();
     }
 
     /** B 键：只按 B、不给方向，避免顺带让玩家跑起来干扰落点。 */

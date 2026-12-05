@@ -6,6 +6,7 @@ import model.Camera;
 import model.BrickChunk;
 import model.Enemy;
 import model.Fireball;
+import model.Firework;
 import model.Fixed;
 import model.FloateyNum;
 import model.Goomba;
@@ -71,6 +72,9 @@ public final class Renderer {
         drawEnemies(img, world);
         drawFireballs(img, world);
         drawPlayer(img, world);
+        // 过关烟花：原版是敌人缓冲里的独立对象（asm:10410 RunFireworks），
+        // 这里画在最上层——爆炸 16×16 覆盖旗杆/城堡，盖住玩家也不影响观察。
+        drawFireworks(img, world);
         drawFloateyNums(img, world);
         drawHud(img, world);
         drawVictoryMessage(img, victoryMsg);
@@ -343,6 +347,28 @@ public final class Renderer {
                 blit(img, EnemyArt.goomba(phase), EnemyArt.W, EnemyArt.GOOMBA_H,
                         ex, ey, EnemyArt.PALETTE);
             }
+        }
+    }
+
+    /**
+     * 画过关烟花爆炸，照 asm:10410 {@code RunFireworks} + asm:14268
+     * {@code DrawExplosion_Fireworks}。
+     *
+     * <p><b>为什么直接复用 {@link FireballArt#explosion}</b>：原版这一个例程被火球爆炸
+     * 与烟花共用，取的都是 {@code ExplosionTiles} 那三帧（asm:14256），所以两条路径
+     * 的点阵本来就该一样。
+     *
+     * <p>坐标口径：{@code Firework.x} 已是世界像素（旗杆世界坐标 − 0x30 + 表偏移），
+     * 故横坐标减摄像机左界；{@code y} 是屏幕像素（原版 Enemy_Y_HighPos = 1），直接可用。
+     */
+    private void drawFireworks(BufferedImage img, World world) {
+        int left = world.camera.leftBound();
+        for (Firework fw : world.fireworks) {
+            int sx = fw.x - left;
+            int sy = fw.y;
+            blit(img, FireballArt.explosion(fw.gfxIndex()),
+                    FireballArt.EXPLODE_W, FireballArt.EXPLODE_W,
+                    sx, sy, FireballArt.PALETTE);
         }
     }
 
