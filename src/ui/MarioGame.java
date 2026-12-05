@@ -38,6 +38,16 @@ public final class MarioGame extends JPanel {
 
     private static final long serialVersionUID = 1L;
 
+    /**
+     * 窗口必须由本类持有强引用。
+     *
+     * <p>此前 {@code main} 里只有一个局部变量 {@code f}：lambda 返回后 {@code JFrame}
+     * 不再有强引用，一旦 GC 回收 Window 及其实例（peer），窗口就消失，EDT 随之结束，
+     * JVM 以 0 退出——表现是「启动后窗口闪一下就没了，日志里没有任何异常」。
+     * 静态字段让窗口活到 {@code EXIT_ON_CLOSE} 为止。
+     */
+    private static JFrame window;
+
     private final FrameClock clock = new FrameClock();
     private final Renderer renderer;
     private World world;
@@ -430,7 +440,8 @@ public final class MarioGame extends JPanel {
 
     public static void main(String[] args) {
         javax.swing.SwingUtilities.invokeLater(() -> {
-            JFrame f = new JFrame("SMB · ←→移动  Z/空格/↑跳跃  Shift跑  音乐:地面关");
+            window = new JFrame("SMB · ←→移动  Z/空格/↑跳跃  Shift跑  音乐:地面关");
+            JFrame f = window;
             MarioGame game = new MarioGame();
             f.setContentPane(game);
             f.setDefaultCloseOperation(JFrame.EXIT_ON_CLOSE);
