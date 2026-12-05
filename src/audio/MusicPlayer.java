@@ -65,8 +65,10 @@ public final class MusicPlayer {
     /**
      * NES 噪声通道 16 档定时器周期（CPU 时钟周期），{@code $400E} 低 4 位作索引。
      * 硬件规格参数。周期越小，LFSR 时钟越快、噪声越「尖」。
+     *
+     * <p>包级可见：{@code Sfx} 的碎砖音效也直接写这个寄存器，必须用同一张表。
      */
-    private static final int[] NOISE_PERIODS = {
+    static final int[] NOISE_PERIODS = {
         4, 8, 16, 32, 64, 96, 128, 160, 202, 254, 380, 508, 762, 1016, 2034, 4068,
     };
 
@@ -821,16 +823,18 @@ public final class MusicPlayer {
     /** 合成一帧的采样到 {@code out}。 */
     public synchronized void render(short[] out, int frames) {
         double invRate = 1.0 / MusicData.SAMPLE_RATE;
-        // 音效占用哪条通道，就先算它的采样，随后把那条通道的配乐波形换成它。
-        // 这正是原版 Sfx_* 塞 SoundQueue 的效果：通道被顶掉，音乐数据照走。
-        int ch = sfx.channel();
+        // 三条通道各自独立让位：某条被音效占住就换掉那一条的配乐波形，其余照常。
+        // 这正是原版 Sfx_* 塞 *SoundQueue 的效果——通道被顶掉，音乐数据照走。
+        // 三个 sfx buffer 互不干扰，所以爆响(方波2)能与碎砖(噪声)同时发声。
+        boolean fx1 = sfx.playing(Sfx.CH_SQ1);
+        boolean fx2 = sfx.playing(Sfx.CH_SQ2);
+        boolean fxn = sfx.playing(Sfx.CH_NOISE);
         for (int i = 0; i < frames; i++) {
-            double fx = ch == Sfx.CH_NONE ? 0 : sfx.sample(invRate);
             double mix = 0;
-            mix += (ch == Sfx.CH_SQ2 ? fx : squ2.sample(invRate)) * 0.34;
-            mix += (ch == Sfx.CH_SQ1 ? fx : squ1.sample(invRate)) * 0.20;
+            mix += (fx2 ? sfx.sampleFor(Sfx.CH_SQ2, invRate) : squ2.sample(invRate)) * 0.34;
+            mix += (fx1 ? sfx.sampleFor(Sfx.CH_SQ1, invRate) : squ1.sample(invRate)) * 0.20;
             mix += tri.sample(invRate) * 0.30;
-            mix += (ch == Sfx.CH_NOISE ? fx : noise.sample(invRate)) * 0.22;
+            mix += (fxn ? sfx.sampleFor(Sfx.CH_NOISE, invRate) : noise.sample(invRate)) * 0.22;
             int v = (int) (mix * 0.55 * 32000);
             if (v > 32767) {
                 v = 32767;

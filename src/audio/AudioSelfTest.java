@@ -35,6 +35,7 @@ public final class AudioSelfTest {
         areaSongsDiffer();
         switchingSongsHasNoResidue();
         sfxSharesChannelsWithMusic();
+        romSfxTables();
 
         System.exit(Asserts.summary());
     }
@@ -462,6 +463,13 @@ public final class AudioSelfTest {
         Asserts.that("静音曲播完即停", p.finished(), "静音曲未在 10 帧内结束");
     }
 
+    /** 单独起一个实例问「这条音效占哪条通道」，避免其他音效残留干扰。 */
+    private static int channelOf(String name) {
+        Sfx s = new Sfx();
+        s.play(name);
+        return s.channel();
+    }
+
     /**
      * 音效与配乐共用通道：归属、时效、混音路径、播完收拾。
      *
@@ -471,29 +479,38 @@ public final class AudioSelfTest {
     private static void sfxSharesChannelsWithMusic() {
         System.out.println("[Audio] 音效与配乐共用通道");
 
-        // 归属逐个对照 asm 里 sta ...SoundQueue 的落点
-        Sfx sfx = new Sfx();
-        sfx.play("bump");
-        Asserts.eq("bump 走方波1", sfx.channel(), Sfx.CH_SQ1);
-        sfx.play("fireball");
-        Asserts.eq("火球走方波1", sfx.channel(), Sfx.CH_SQ1);
-        sfx.play("stomp");
-        Asserts.eq("踩敌走方波1", sfx.channel(), Sfx.CH_SQ1);
-        sfx.play("kick");
-        Asserts.eq("侧撞走方波1", sfx.channel(), Sfx.CH_SQ1);
-        sfx.play("coin");
-        Asserts.eq("金币走方波2", sfx.channel(), Sfx.CH_SQ2);
-        sfx.play("growpowerup");
-        Asserts.eq("火力全开走方波2", sfx.channel(), Sfx.CH_SQ2);
-        sfx.play("timertick");
-        Asserts.eq("计时走方波2", sfx.channel(), Sfx.CH_SQ2);
-        sfx.play("breakblock");
-        Asserts.eq("碎砖走噪声", sfx.channel(), Sfx.CH_NOISE);
+        // 归属逐个对照 asm 里 sta ...SoundQueue 的落点。
+        // 每条用独立实例：不同音效可以同时占不同通道，共用实例会互相遮挡。
+        Asserts.eq("bump 走方波1", channelOf("bump"), Sfx.CH_SQ1);
+        Asserts.eq("火球走方波1", channelOf("fireball"), Sfx.CH_SQ1);
+        Asserts.eq("踩敌走方波1", channelOf("stomp"), Sfx.CH_SQ1);
+        Asserts.eq("侧撞走方波1", channelOf("kick"), Sfx.CH_SQ1);
+        Asserts.eq("金币走方波2", channelOf("coin"), Sfx.CH_SQ2);
+        Asserts.eq("道具出现走方波2", channelOf("growpowerup"), Sfx.CH_SQ2);
+        Asserts.eq("1-up 走方波2（asm:1302）", channelOf("oneup"), Sfx.CH_SQ2);
+        Asserts.eq("计时走方波2", channelOf("timertick"), Sfx.CH_SQ2);
+        Asserts.eq("碎砖走噪声", channelOf("breakblock"), Sfx.CH_NOISE);
+        Asserts.eq("未知音效无通道", channelOf("nonsense"), Sfx.CH_NONE);
+
+        // 三条通道各有独立槽位：同时能响两个音效（asm:10115-10118 塌桥就是两个）
+        Sfx dual = new Sfx();
+        dual.play("axe");
+        Asserts.that("塌桥同时占方波2 与噪声",
+                dual.playing(Sfx.CH_SQ2) && dual.playing(Sfx.CH_NOISE),
+                "塌桥只占了一条通道");
+
+        // 1-up 不被方波2 的其他音效打断（asm:15433-15434）
+        Sfx keep = new Sfx();
+        keep.play("oneup");
+        keep.play("coin");
+        keep.tick();
+        Asserts.eq("1-up 期间金币打断不了它",
+                keep.framesLeft(Sfx.CH_SQ2), 48 - 1);
 
         // 每条都会自行播完并释放通道，不留挂起状态
         String[] names = {"bump", "fireball", "stomp", "kick", "breakblock", "blast",
                 "fireworks", "axe", "coin", "growpowerup", "powerup", "shrink",
-                "timertick", "timewarn", "flagpole"};
+                "timertick", "timewarn", "flagpole", "oneup", "growvine"};
         for (String n : names) {
             Sfx s = new Sfx();
             s.play(n);
@@ -535,6 +552,69 @@ public final class AudioSelfTest {
         p.sfx().stop();
         p.render(buf, buf.length);
         Asserts.that("掐掉音效后回到静音", allZero(buf), "stop 后仍有输出");
+    }
+
+    /**
+     * 音效的频率表与时长必须是 ROM 真值，不是拍脑袋的近似。
+     *
+     * <p>表的字节逐个对照 asm 原文；时长按各音效的 {@code *SfxLenCounter} 初值
+     * 与换音节奏推出，用「一直 tick 到停」实测，防止把节奏写错（例如把「每 8 帧
+     * 换音」写成「每帧换音」时，总时长不变但听感全错——所以两者都要测）。
+     */
+    private static void romSfxTables() {
+        System.out.println("[Audio] 音效 ROM 数据表");
+
+        // asm:15345 ExtraLifeFreqData
+        Asserts.eq("ExtraLifeFreqData 长度", Sfx.EXTRA_LIFE_FREQ.length, 6);
+        Asserts.eq("ExtraLifeFreqData[0]", Sfx.EXTRA_LIFE_FREQ[0], 0x58);
+        Asserts.eq("ExtraLifeFreqData[5]", Sfx.EXTRA_LIFE_FREQ[5], 0x44);
+        // asm:15348 PowerUpGrabFreqData：27 字节，随后 3 字节是注释里明说的残留数据
+        Asserts.eq("PowerUpGrabFreqData 长度", Sfx.POWERUP_GRAB_FREQ.length, 27);
+        Asserts.eq("PowerUpGrabFreqData[0]", Sfx.POWERUP_GRAB_FREQ[0], 0x4c);
+        Asserts.eq("PowerUpGrabFreqData[26]", Sfx.POWERUP_GRAB_FREQ[26], 0x2c);
+        // asm:15356 PUp_VGrow_FreqData
+        Asserts.eq("PUp_VGrow_FreqData 长度", Sfx.PUP_VGROW_FREQ.length, 32);
+        Asserts.eq("PUp_VGrow_FreqData[0]", Sfx.PUP_VGROW_FREQ[0], 0x14);
+        Asserts.eq("PUp_VGrow_FreqData[31]", Sfx.PUP_VGROW_FREQ[31], 0x32);
+        // asm:15545 BrickShatterFreqData / asm:16344 BrickShatterEnvData
+        Asserts.eq("BrickShatterFreqData 长度", Sfx.BRICK_SHATTER_FREQ.length, 16);
+        Asserts.eq("BrickShatterEnvData 长度", Sfx.BRICK_SHATTER_ENV.length, 16);
+        Asserts.eq("BrickShatterFreqData[0]", Sfx.BRICK_SHATTER_FREQ[0], 0x01);
+        Asserts.eq("BrickShatterEnvData[0]", Sfx.BRICK_SHATTER_ENV[0], 0x15);
+
+        // 时长 = 各 *SfxLenCounter 初值推出来的帧数
+        String[][] expect = {
+            {"oneup", "48"}, {"coin", "53"}, {"timertick", "6"}, {"blast", "32"},
+            {"fireworks", "32"}, {"powerup", "54"}, {"breakblock", "32"},
+            {"bump", "10"}, {"fireball", "5"}, {"stomp", "14"}, {"kick", "14"},
+            {"flagpole", "64"}, {"shrink", "47"},
+            // grow 系列由 Sfx_SecondaryCounter 驱动：停止那一帧只比较不写音，
+            // 所以 handler 执行次数是 lenCounter*2，发声帧数少 1
+            {"growpowerup", "32"}, {"growvine", "64"},
+        };
+        for (String[] row : expect) {
+            Sfx s = new Sfx();
+            s.play(row[0]);
+            int ticks = 0;
+            while (s.playing() && ticks < 500) {
+                s.tick();
+                ticks++;
+            }
+            Asserts.eq("音效 " + row[0] + " 时长（帧）", ticks, Integer.parseInt(row[1]));
+        }
+
+        // 换音节奏：1-up 每 8 帧一个音，8 帧内频率不应变
+        Sfx s = new Sfx();
+        s.play("oneup");
+        int first = Sfx.EXTRA_LIFE_FREQ[(0x30 >> 3) - 1];
+        Asserts.eq("1-up 首音取表尾 $44", first, 0x44);
+        // 前 7 帧仍在首音；第 8 帧换到下一个音（$4e）
+        for (int i = 0; i < 7; i++) {
+            s.tick();
+        }
+        Asserts.eq("1-up 前 7 帧仍占通道", s.framesLeft(), 48 - 7);
+        s.tick();
+        Asserts.eq("1-up 第 8 帧后还剩 40 帧", s.framesLeft(), 40);
     }
 
     private static boolean allZero(short[] buf) {

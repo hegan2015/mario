@@ -3,41 +3,298 @@ package audio;
 /**
  * 短音效：与配乐<b>共用通道</b>的 NES 音效。
  *
+ * <h2>三条独立通道槽，而不是一个</h2>
+ * 原版有三个互不干扰的音效缓冲：{@code Square1SoundBuffer} /
+ * {@code Square2SoundBuffer} / {@code NoiseSoundBuffer}（asm:15246-15249、
+ * 15431-15435、15572-15574）。它们各自持有名字与长度计数器，所以塌桥那一帧
+ * 能同时排上两个音效——asm:10115-10118 一口气往 {@code Square2SoundQueue} 塞
+ * {@code Sfx_Blast}、往 {@code NoiseSoundQueue} 塞 {@code Sfx_BrickShatter}。
+ * 只用一个槽位就做不到这件事，所以这里按通道分成三份。
+ *
  * <h2>为什么是「占用通道」而不是「叠加」</h2>
- * 原版音效不是独立混音出来的一路。它只是往 {@code Square1SoundQueue} /
- * {@code Square2SoundQueue} / {@code NoiseSoundQueue} 里塞一个编号，例如
- * asm:6296-6297 {@code lda #Sfx_Fireball / sta Square1SoundQueue}。播放期间
- * 该通道的配乐让位（音乐数据照常推进，只是不输出波形）。所以这里的语义是
- * 音效<b>盖住</b>某条通道，不是叠加在音乐上。
+ * 音效不是独立混音出来的一路。它只是往上面那三个队列里塞编号，播放期间该通道的
+ * 配乐<b>让位</b>（音乐数据照常推进，只是不输出波形）。{@code MusicPlayer#render}
+ * 据此把被占通道的波形换掉。
  *
- * <p>通道归属逐条取自反汇编的 {@code sta ...SoundQueue} 落点，见
- * {@link #channelOf}；这样「火球声会压住方波1 的旋律」这类原版听感才对得上。
+ * <h2>数据来源：频率与长度是 ROM 真值，音量是近似的</h2>
+ * 频率索引、数据表、长度计数器全部照抄反汇编：例如 1-up 的
+ * {@code ExtraLifeFreqData}（asm:15345）6 个音、每 8 帧一个、共 {@code $30}=48 帧，
+ * 见 {@link #tickRom}。索引经 {@link MusicData#periodOf} 解码成 11 位周期，
+ * 这条路径与原版 {@code Dump_Freq_Regs}（asm:15141-15152）是同一套换算。
  *
- * <h2>波形数据是手绘占位，不是 ROM 提取</h2>
- * 仓库不含 ROM 的音效 PRG 段（需求 R7.1）。下面的频率与时长是按听感手写的
- * 近似值，只保证「哪条通道、大概多长、音高走向」与原版一致。要逐字节对齐
- * 得从卡带导出音效数据表——在那之前这里是<b>占位</b>，别当成已核准数值。
+ * <p><b>未复刻</b>：{@code $4000}/{@code $400C} 的包络寄存器（asm 里 {@code ldx #$9e}
+ * 这类值）只影响音色与衰减，这里统一用固定幅度，因此音效的「亮度/余韵」与原版
+ * 有差异。要精确复刻须模拟 NES 包络时钟——本文件不声称做到这一点。
  */
 public final class Sfx {
 
-    /** 原版 {@code Square1SoundQueue}：bump / 火球 / 踩敌 / 侧撞 / 缩小 / 旗杆。 */
+    /** 原版 {@code Square1SoundQueue}：跳跃 / bump / 踩敌 / 侧撞 / 缩小 / 火球 / 旗杆。 */
     public static final int CH_SQ1 = 0;
-    /** 原版 {@code Square2SoundQueue}：金币 / 火力全开 / 计时 / 爆响。 */
+    /** 原版 {@code Square2SoundQueue}：金币 / 变身 / 1UP / 计时 / 爆响。 */
     public static final int CH_SQ2 = 1;
-    /** 原版 {@code NoiseSoundQueue}：碎砖 / 烟花这类噪声型音效。 */
+    /** 原版 {@code NoiseSoundQueue}：碎砖这类噪声型音效。 */
     public static final int CH_NOISE = 2;
-    /** 当前没有音效时会话的通道值。 */
+    /** 没有音效在播时的通道值。 */
     public static final int CH_NONE = -1;
 
-    /**
-     * 一段音：频率（Hz；噪声通道用它当"颗粒更新率"）与持续帧数。
-     *
-     * <p>帧是原版的 {@code FRAMES_PER_SEC}，不是毫秒——这样音效时长和
-     * 逻辑层、配乐层用同一把尺子。
-     */
+    private static final int VOICES = 3;
+
+    // ---- ROM 数据表（逐字节照抄，出处见各行） ----
+
+    /** asm:15345 {@code ExtraLifeFreqData}：1-up 的 6 个音，每 8 帧换一个。 */
+    static final int[] EXTRA_LIFE_FREQ = {0x58, 0x02, 0x54, 0x56, 0x4e, 0x44};
+
+    /** asm:15348 {@code PowerUpGrabFreqData}：吃道具的 27 个音，每 2 帧换一个。 */
+    static final int[] POWERUP_GRAB_FREQ = {
+        0x4c, 0x52, 0x4c, 0x48, 0x3e, 0x36, 0x3e, 0x36, 0x30,
+        0x28, 0x4a, 0x50, 0x4a, 0x64, 0x3c, 0x32, 0x3c, 0x32,
+        0x2c, 0x24, 0x3a, 0x64, 0x3a, 0x34, 0x2c, 0x22, 0x2c,
+    };
+
+    /** asm:15356 {@code PUp_VGrow_FreqData}：变身/藤蔓生长共用，每 2 帧换一个。 */
+    static final int[] PUP_VGROW_FREQ = {
+        0x14, 0x04, 0x22, 0x24, 0x16, 0x04, 0x24, 0x26,
+        0x18, 0x04, 0x26, 0x28, 0x1a, 0x04, 0x28, 0x2a,
+        0x1c, 0x04, 0x2a, 0x2c, 0x1e, 0x04, 0x2c, 0x2e,
+        0x20, 0x04, 0x2e, 0x30, 0x22, 0x04, 0x30, 0x32,
+    };
+
+    /** asm:15545 {@code BrickShatterFreqData}：直接写入 {@code $400E} 的周期索引。 */
+    static final int[] BRICK_SHATTER_FREQ = {
+        0x01, 0x0e, 0x0e, 0x0d, 0x0b, 0x06, 0x0c, 0x0f,
+        0x0a, 0x09, 0x03, 0x0d, 0x08, 0x0d, 0x06, 0x0c,
+    };
+
+    /** asm:16344 {@code BrickShatterEnvData}：碎砖每帧的包络值，与上表一一对应。 */
+    static final int[] BRICK_SHATTER_ENV = {
+        0x15, 0x16, 0x16, 0x17, 0x17, 0x18, 0x19, 0x19,
+        0x1a, 0x1a, 0x1c, 0x1d, 0x1d, 0x1e, 0x1e, 0x1f,
+    };
+
+    /** 无 ROM 数据可依的音效，仍用固定波形占位；见 {@link #startPlaceholder}。 */
     private record Step(int hz, int frames) {}
 
-    /** 交错写 (hz, frames) 的小工具，省掉一长串 {@code new Step(...)}。 */
+    /** 一条音效通道槽，对应原版一个 {@code *SoundBuffer}。 */
+    private static final class Voice {
+        String name = "";
+        /** true = 由 ROM 数据表逐帧驱动，false = 固定波形占位。 */
+        boolean rom;
+        /** 原版 {@code Squ1/Squ2/Noise_SfxLenCounter}。 */
+        int lenCounter;
+        /** 原版 {@code Sfx_SecondaryCounter}（变身/藤蔓用）。 */
+        int secondary;
+        /** 解码后的 11 位 NES 周期；-1 表示静音。 */
+        int period = -1;
+        /** 噪声通道的周期索引（{@code $400E} 低 4 位）；-1 表示静音。 */
+        int noiseIdx = -1;
+        double phase;
+        int lfsr = 0x4a1;
+        Step[] steps;
+        int seg;
+        int framesLeft;
+
+        boolean active() {
+            return !name.isEmpty();
+        }
+
+        void clear() {
+            name = "";
+            rom = false;
+            lenCounter = 0;
+            secondary = 0;
+            period = -1;
+            noiseIdx = -1;
+            phase = 0;
+            steps = null;
+            seg = 0;
+            framesLeft = 0;
+        }
+    }
+
+    private final Voice[] voices = new Voice[VOICES];
+
+    public Sfx() {
+        for (int i = 0; i < VOICES; i++) {
+            voices[i] = new Voice();
+        }
+    }
+
+    private Voice voice(int channel) {
+        return voices[channel];
+    }
+
+    /** 该通道上是否有音效在播。{@code MusicPlayer#render} 据此决定是否让位。 */
+    public boolean playing(int channel) {
+        return channel >= 0 && channel < VOICES && voices[channel].active();
+    }
+
+    /** 是否有任一音效在播。 */
+    public boolean playing() {
+        return channel() != CH_NONE;
+    }
+
+    /**
+     * 正在播的通道；多条同时播时按 方波1 → 方波2 → 噪声 的顺序取第一条。
+     *
+     * <p>没有音效时返回 {@link #CH_NONE}。
+     */
+    public int channel() {
+        for (int i = 0; i < VOICES; i++) {
+            if (voices[i].active()) {
+                return i;
+            }
+        }
+        return CH_NONE;
+    }
+
+    /** 指定通道上还剩几帧（自测用；没在播为 0）。 */
+    public int framesLeft(int channel) {
+        if (channel < 0 || channel >= VOICES) {
+            return 0;
+        }
+        Voice v = voices[channel];
+        return v.active() ? (v.rom ? v.lenCounter : v.framesLeft) : 0;
+    }
+
+    /** 当前占用的通道还剩几帧（自测兼容用）。 */
+    public int framesLeft() {
+        return framesLeft(channel());
+    }
+
+    /** 立刻掐掉全部音效（塌桥后的静音、换关清场都用它）。 */
+    public void stop() {
+        for (Voice v : voices) {
+            v.clear();
+        }
+    }
+
+    /**
+     * 起播一个音效。名字不认识就静默忽略——音效缺失不该让游戏崩掉。
+     *
+     * <p>与三格队列一致：同一通道上新的顶掉旧的，不同通道互不干扰。唯一的例外是
+     * 1-up：asm:15433-15434 在 {@code Square2SoundBuffer} 里留着 {@code Sfx_ExtraLife}
+     * 时直接续播、不读队列，所以方波2 的其他音效打断不了它。
+     */
+    public void play(String name) {
+        if (name == null) {
+            return;
+        }
+        // asm:10115-10118：塌桥同时排上「爆响(方波2)」与「碎砖(噪声)」两个音效。
+        if (name.equals("axe")) {
+            start(CH_SQ2, "blast");
+            start(CH_NOISE, "breakblock");
+            return;
+        }
+        int ch = channelOf(name);
+        if (ch == CH_NONE) {
+            return;
+        }
+        // 1-up 占着方波2 时，不被打断（asm:15433）。
+        if (ch == CH_SQ2 && voice(CH_SQ2).active() && voice(CH_SQ2).name.equals("oneup")
+                && !name.equals("oneup")) {
+            return;
+        }
+        start(ch, name);
+    }
+
+    private void start(int ch, String name) {
+        Voice v = voice(ch);
+        v.clear();
+        v.name = name;
+        v.lfsr = 0x4a1;
+        if (!startRom(v, ch, name)) {
+            startPlaceholder(v, name);
+        }
+    }
+
+    /**
+     * 用 ROM 真值初始化一条音效。
+     *
+     * @return false 表示该音效没有已核准的 ROM 数据，交给占位路径
+     */
+    private boolean startRom(Voice v, int ch, String name) {
+        v.rom = true;
+        switch (name) {
+            // ---- 方波1 ----
+            case "bump" -> {                    // asm:15215-15225
+                v.lenCounter = 0x0a;
+                v.period = MusicData.periodOf(0x0c);
+            }
+            case "fireball" -> {                // asm:15213-15222（与 bump 共用频率）
+                v.lenCounter = 0x05;
+                v.period = MusicData.periodOf(0x0c);
+            }
+            case "stomp" -> {                   // asm:15292-15303
+                v.lenCounter = 0x0e;
+                v.period = MusicData.periodOf(0x26);
+            }
+            case "kick" -> {                    // asm:15308-15314
+                v.lenCounter = 0x0e;
+                v.period = MusicData.periodOf(0x28);
+            }
+            case "flagpole" -> {                // asm:15166-15174
+                v.lenCounter = 0x40;
+                v.period = MusicData.periodOf(0x62);
+            }
+            case "shrink" -> {                  // asm:PlayPipeDownInj
+                v.lenCounter = 0x2f;
+                v.period = MusicData.periodOf(0x44);
+            }
+            // ---- 方波2 ----
+            case "oneup" -> {                   // asm:15496-15507
+                v.lenCounter = 0x30;
+            }
+            case "coin" -> {                    // asm:15537-15552
+                v.lenCounter = 0x35;
+                v.period = MusicData.periodOf(0x42);
+            }
+            case "timertick" -> {               // asm:15541-15552
+                v.lenCounter = 0x06;
+                v.period = MusicData.periodOf(0x42);
+            }
+            case "blast", "fireworks" -> {      // asm:15554-15568
+                v.lenCounter = 0x20;
+                v.period = MusicData.periodOf(0x5e);
+            }
+            case "powerup" -> {                 // asm:15401-15410（吃道具）
+                v.lenCounter = 0x36;
+            }
+            case "growpowerup" -> {             // asm:15511-15538（道具出现）
+                v.lenCounter = 0x10;
+            }
+            case "growvine" -> {                // asm:15513-15538（藤蔓生长）
+                v.lenCounter = 0x20;
+            }
+            // ---- 噪声 ----
+            case "breakblock" -> {              // asm:15550-15560
+                v.lenCounter = 0x20;
+            }
+            default -> {
+                return false;
+            }
+        }
+        if (ch == CH_NOISE && !name.equals("breakblock")) {
+            return false;
+        }
+        return true;
+    }
+
+    /** 没有 ROM 数据的音效：沿用固定波形，绝不冒充已核准值。 */
+    private void startPlaceholder(Voice v, String name) {
+        Step[] s = switch (name) {
+            case "timewarn" -> steps(1500, 2);
+            default -> null;
+        };
+        if (s == null || s.length == 0) {
+            v.clear();
+            return;
+        }
+        v.rom = false;
+        v.steps = s;
+        v.seg = 0;
+        v.framesLeft = s[0].frames();
+    }
+
     private static Step[] steps(int... pairs) {
         Step[] out = new Step[pairs.length / 2];
         for (int i = 0; i < out.length; i++) {
@@ -46,131 +303,166 @@ public final class Sfx {
         return out;
     }
 
-    private Step[] steps;
-    private int channel = CH_NONE;
-    private int seg;
-    private int framesLeft;
-    private double phase;
-    private int lfsr = 0x4a1;
-
-    /**
-     * 当前占用的通道；没有音效在播时返回 {@link #CH_NONE}。
-     *
-     * <p>{@link MusicPlayer#render} 靠它决定把哪条通道的波形换掉。
-     */
-    public int channel() {
-        return steps == null ? CH_NONE : channel;
-    }
-
-    /** 是否有音效正在播。 */
-    public boolean playing() {
-        return steps != null;
-    }
-
-    /** 当前音效还剩几帧（自测用；播完为 0）。 */
-    public int framesLeft() {
-        return steps == null ? 0 : framesLeft;
-    }
-
-    /** 立刻掐掉当前音效（塌桥后的静音、换关清场都用它）。 */
-    public void stop() {
-        steps = null;
-        channel = CH_NONE;
-        seg = 0;
-        framesLeft = 0;
-    }
-
-    /**
-     * 起播一个音效。名字不认识就静默忽略——音效缺失不该让游戏崩掉。
-     *
-     * <p>与{@code SoundQueue} 一致：新音效直接顶掉正在播的旧音效，
-     * 不排队。原版队列本身也只有一格。
-     */
-    public void play(String name) {
-        Step[] s = stepsOf(name);
-        if (s == null || s.length == 0) {
-            return;
-        }
-        steps = s;
-        channel = channelOf(name);
-        seg = 0;
-        framesLeft = s[0].frames();
-        phase = 0;
-    }
-
     /** 一帧推进，由 {@link MusicPlayer#tickFrame} 每帧调用一次。 */
     public void tick() {
-        if (steps == null) {
-            return;
-        }
-        if (--framesLeft > 0) {
-            return;
-        }
-        if (++seg >= steps.length) {
-            steps = null;                 // 整条播完
-            channel = CH_NONE;
-            return;
-        }
-        framesLeft = steps[seg].frames();
-        phase = 0;
-    }
-
-    /** 合成一个采样点；没有音效时为 0（调用方据此直接跳过混音）。 */
-    public double sample(double invRate) {
-        if (steps == null) {
-            return 0;
-        }
-        if (channel == CH_NOISE) {
-            // 噪声：按 hz 的节奏推动 LFSR，得到比方波粗糙的音色。
-            phase += steps[seg].hz * invRate;
-            if (phase >= 1.0) {
-                phase -= Math.floor(phase);
-                lfsr = ((lfsr & 1) != 0) ? ((lfsr >>> 1) ^ 0x6000) : (lfsr >>> 1);
+        for (Voice v : voices) {
+            if (!v.active()) {
+                continue;
             }
-            return ((lfsr & 1) == 0 ? 1.0 : -1.0) * 0.6;
+            if (v.rom) {
+                tickRom(v);
+            } else {
+                tickPlaceholder(v);
+            }
         }
-        phase += steps[seg].hz * invRate;
-        phase -= Math.floor(phase);
-        return phase < 0.5 ? 0.8 : -0.8;   // 50% 占空比方波，与原版 $9x 一致
     }
 
     /**
-     * 通道归属，照反汇编里每个 {@code Sfx_*} 的落点。
+     * 逐帧推进一条 ROM 音效。
      *
-     * <p>逐条出处：bump asm:7310/11971/12620/12756、火球 asm:6296、
-     * 踩敌 asm:6127/11444、侧撞 asm:11198/11359、缩小 asm:12285、
-     * 旗杆 asm:5815 全走方波1；金币 asm:12379、火力全开 asm:7154/11242、
-     * 爆响 asm:6850/10436、计时 asm:10496 走方波2；
-     * 碎砖 asm:10117 走噪声。
+     * <p>三个通道的换音节奏各不相同，但骨架一致：<b>先按当前计数器取音，再递减</b>
+     * （原版 {@code *SfxHandler} 开头干活、末尾 {@code dec *SfxLenCounter}），
+     * 计数器归零即结束。
      */
-    private static int channelOf(String name) {
-        return switch (name) {
-            case "coin", "powerup", "growpowerup", "timertick", "timewarn",
-                 "blast", "fireworks" -> CH_SQ2;
-            case "breakblock", "axe" -> CH_NOISE;
-            default -> CH_SQ1;
-        };
+    private void tickRom(Voice v) {
+        switch (v.name) {
+            case "oneup" -> {
+                // asm:15498-15504：低 3 位有任意一位为 1 就不换音，故每 8 帧一个音
+                if ((v.lenCounter & 0x07) == 0) {
+                    int y = v.lenCounter >> 3;                     // 6..1
+                    if (y >= 1 && y <= EXTRA_LIFE_FREQ.length) {
+                        v.period = MusicData.periodOf(EXTRA_LIFE_FREQ[y - 1]);
+                    }
+                }
+                decLen(v);
+            }
+            case "powerup" -> {
+                // asm:15405-15407：奇数帧不换音 → 每 2 帧一个音
+                if ((v.lenCounter & 0x01) == 0) {
+                    int y = v.lenCounter >> 1;                     // 27..1
+                    if (y >= 1 && y <= POWERUP_GRAB_FREQ.length) {
+                        v.period = MusicData.periodOf(POWERUP_GRAB_FREQ[y - 1]);
+                    }
+                }
+                decLen(v);
+            }
+            case "growpowerup", "growvine" -> {
+                // asm:15522-15527：这条不递减长度计数器，靠 secondary/2 逼近它
+                v.secondary++;
+                int y = v.secondary >> 1;
+                if (y >= v.lenCounter) {
+                    v.clear();
+                    return;
+                }
+                if (y < PUP_VGROW_FREQ.length) {
+                    v.period = MusicData.periodOf(PUP_VGROW_FREQ[y]);
+                }
+            }
+            case "breakblock" -> {
+                // asm:15553-15558：偶数帧不换音；表值直接是 $400E 的周期索引
+                if ((v.lenCounter & 0x01) != 0) {
+                    int y = v.lenCounter >> 1;
+                    if (y < BRICK_SHATTER_FREQ.length) {
+                        v.noiseIdx = BRICK_SHATTER_FREQ[y];
+                    }
+                }
+                decLen(v);
+            }
+            case "coin" -> {
+                // asm:15548-15551：counter 走到 $30 时把低字节直接改成 $54
+                if (v.lenCounter == 0x30) {
+                    v.period = (v.period & 0x700) | 0x54;
+                }
+                decLen(v);
+            }
+            case "blast", "fireworks" -> {
+                // asm:15561-15566：counter 走到 $18 时换第二段音（索引 $18）
+                if (v.lenCounter == 0x18) {
+                    v.period = MusicData.periodOf(0x18);
+                }
+                decLen(v);
+            }
+            default -> decLen(v);         // bump/stomp/kick/flagpole/shrink/timertick：单音
+        }
     }
 
-    /** 各音效的占位波形：{@code (hz, frames)} 交替。 */
-    private static Step[] stepsOf(String name) {
+    private void decLen(Voice v) {
+        if (--v.lenCounter <= 0) {
+            v.clear();
+        }
+    }
+
+    private void tickPlaceholder(Voice v) {
+        if (--v.framesLeft > 0) {
+            return;
+        }
+        if (++v.seg >= v.steps.length) {
+            v.clear();
+            return;
+        }
+        v.framesLeft = v.steps[v.seg].frames();
+        v.phase = 0;
+    }
+
+    /**
+     * 取某条通道上一帧的采样；该通道没在播音效时返回 0。
+     *
+     * @param channel {@link #CH_SQ1} / {@link #CH_SQ2} / {@link #CH_NOISE}
+     */
+    public double sampleFor(int channel, double invRate) {
+        if (channel < 0 || channel >= VOICES) {
+            return 0;
+        }
+        Voice v = voices[channel];
+        if (!v.active()) {
+            return 0;
+        }
+        if (!v.rom) {
+            return samplePlaceholder(v, invRate);
+        }
+        if (channel == CH_NOISE) {
+            if (v.noiseIdx < 0) {
+                return 0;
+            }
+            int cpuPeriod = MusicPlayer.NOISE_PERIODS[v.noiseIdx & 0x0f];
+            v.phase += (MusicData.CPU_HZ / (double) cpuPeriod) * invRate;
+            while (v.phase >= 1.0) {
+                v.phase -= 1.0;
+                int fb = (v.lfsr ^ (v.lfsr >> 1)) & 1;
+                v.lfsr = (v.lfsr >> 1) | (fb << 14);
+            }
+            return ((v.lfsr & 1) == 0 ? 1.0 : -1.0) * (12.0 / 15.0);
+        }
+        if (v.period < 0) {
+            return 0;
+        }
+        v.phase += MusicData.freqOf(v.period) * invRate;
+        v.phase -= Math.floor(v.phase);
+        return v.phase < 0.5 ? 0.8 : -0.8;     // $9x 的占空比位 d7d6=10 → 50%
+    }
+
+    private double samplePlaceholder(Voice v, double invRate) {
+        Step s = v.steps[v.seg];
+        v.phase += s.hz() * invRate;
+        v.phase -= Math.floor(v.phase);
+        return v.phase < 0.5 ? 0.8 : -0.8;
+    }
+
+    /**
+     * 音效名 → 通道，照反汇编里每个 {@code Sfx_*} 的 {@code sta ...SoundQueue} 落点。
+     *
+     * <p>方波1：bump asm:7310/11971/12620/12756、火球 asm:6296、踩敌 asm:6127/11444、
+     * 侧撞 asm:11198/11359、缩小 asm:12285、旗杆 asm:5815-5817；
+     * 方波2：金币 asm:12379、1UP asm:1302/7098、变身 asm:7154/11242、
+     * 爆响 asm:6850/10436、计时 asm:10496；噪声：碎砖 asm:10117。
+     */
+    static int channelOf(String name) {
         return switch (name) {
-            case "bump" -> steps(140, 2);
-            case "fireball" -> steps(420, 2, 260, 2);
-            case "stomp" -> steps(3200, 3);
-            case "kick" -> steps(2400, 4);
-            case "breakblock" -> steps(3600, 7);
-            case "blast" -> steps(2000, 8);
-            case "fireworks" -> steps(2600, 6);
-            case "axe" -> steps(3000, 5);
-            case "coin" -> steps(988, 2, 1319, 7);
-            case "growpowerup" -> steps(523, 2, 659, 2, 784, 2, 1047, 3);
-            case "powerup" -> steps(659, 2, 880, 2, 1047, 2);
-            case "shrink" -> steps(1047, 2, 784, 2, 523, 3);
-            case "timertick" -> steps(1000, 1);
-            case "timewarn" -> steps(1500, 2);
-            case "flagpole" -> steps(392, 3, 523, 3, 659, 3, 784, 4);
-            default -> null;
+            case "bump", "fireball", "stomp", "kick", "shrink", "flagpole" -> CH_SQ1;
+            case "coin", "oneup", "powerup", "growpowerup", "growvine",
+                 "timertick", "timewarn", "blast", "fireworks" -> CH_SQ2;
+            case "breakblock" -> CH_NOISE;
+            default -> CH_NONE;
         };
     }
 }

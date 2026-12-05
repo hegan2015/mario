@@ -318,20 +318,43 @@ src/audio/MusicPlayer.java          解释：LoadHeader → 逐通道读事件�
 `NoiseSoundQueue` 里塞编号（如 asm:6296-6297 `lda #Sfx_Fireball / sta Square1SoundQueue`），
 播放期间**该通道的配乐让位**——音乐数据照常推进，只是不输出波形。
 
-本作照此实现（`src/audio/Sfx.java` + `MusicPlayer#render`）：音效占用哪条通道，
-就替换那条通道的采样。通道归属逐条取自反汇编的 `sta ...SoundQueue` 落点：
+本作照此实现（`src/audio/Sfx.java` + `MusicPlayer#render`）：三条通道各有一个
+独立槽位（对应原版 `Square1SoundBuffer` / `Square2SoundBuffer` / `NoiseSoundBuffer`），
+音效占用哪条通道，就替换那条通道的采样。**三条通道可同时发声**——塌桥就是
+方波2 的 `Sfx_Blast` 与噪声的 `Sfx_BrickShatter` 一起入队（asm:10115-10118）。
+
+通道归属逐条取自反汇编的 `sta ...SoundQueue` 落点：
 
 | 通道 | 音效 | 反汇编出处（`sta` 行） |
 | --- | --- | --- |
 | 方波1 | bump / 火球 / 踩敌 / 侧撞 / 缩小 / 旗杆 | asm:7310/6296/6127/11198/12285/5815 |
-| 方波2 | 金币 / 火力全开 / 1UP / 计时 / 爆响 | asm:12379/7154/1302/10496/6850 |
+| 方波2 | 金币 / 道具 / 1UP / 计时 / 爆响 | asm:12379/11242/1302/10496/6850 |
 | 噪声 | 碎砖 / 烟花 / 斧头 | asm:10117 |
+
+**1-up 不换曲**：`Sfx_ExtraLife` 只是方波2 上的一个音效（asm:1302），BGM 不断。
+且 1-up 播放期间方波2 不接受其他音效（asm:15433-15434 用 `and #Sfx_ExtraLife`
+挡掉），`Sfx#play` 照此让 1-up 独占该通道。
+
+**频率与时长取自 ROM 数据表**（不是手绘）：
+
+| 音效 | 数据来源 | 说明 |
+| --- | --- | --- |
+| 1-up | asm:15345 `ExtraLifeFreqData` | 6 段，每 8 帧换音，共 48 帧 |
+| 吃道具 | asm:15348 `PowerUpGrabFreqData` | 27 段，每 2 帧换音，共 54 帧 |
+| 道具出现 / 藤蔓 | asm:15356 `PUp_VGrow_FreqData` | 每 2 帧一个音，32 / 64 帧 |
+| 碎砖 | asm:15545 `BrickShatterFreqData` + asm:16344 `BrickShatterEnvData` | 16 段，奇数帧换 |
+| 其余方波音效 | 各 `Play*` 段内联的频率索引 | 单一音高 + 固定长度 |
+
+方波音效的频率字节是 `FreqRegLookupTbl`（asm:16302）的**索引**，与配乐音符同一张表，
+故直接用 `MusicData#periodOf` 解码；碎砖的 `BrickShatterFreqData` 例外，它直接是
+$400E 的噪声 period 索引。
 
 塌桥结束的 `SetM2` 静音走 `MusicPlayer#silence()`（停曲不停线程，asm:10087）。
 
-**边界（未完成项）**：音效波形数据是**手绘占位**，不是 ROM 提取——仓库不含音效
-PRG 段（K-3）。当前只保证「哪条通道、大概多长、音高走向」与原版一致；逐字节对齐
-需从卡带导出音效数据表，在此之前不得当作已核准数值（对应 R3.3、R7.1）。
+**仍未核准的部分**：音量/包络未逐字节模拟。原版每个音效用 `$4000/$4004` 的
+包络位与 `*EnvelopeData` 表做逐帧衰减（如 `SwimStompEnvelopeData`、跳跃音在
+计数 $25/$20 处改写包络），本作只用固定音量。因此「音高序列与时长」是 ROM 真值，
+「响度轮廓」是近似（对应 R3.3、R7.1）。
 
 ---
 

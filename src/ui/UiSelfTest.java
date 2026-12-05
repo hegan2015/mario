@@ -1579,6 +1579,13 @@ public final class UiSelfTest {
      * 却不做恢复，吃绿蘑菇或金币满 100 之后，33 段地面 BGM 被 385 帧的胜利短曲
      * <b>永久</b>顶掉（{@code play()} 是整通道换曲，没有叠加）。
      */
+    /**
+     * 1-up 只是方波2 上的一个音效，不该动配乐（asm:1302 {@code sta Square2SoundQueue}）。
+     *
+     * <p>回归两件事：①曾经把 oneup 映射成 {@code Song.VICTORY} 整通道换曲，33 段
+     * 地面 BGM 被永久顶掉；②后来改成「换曲 + 播完接回」的绕行，BGM 仍会中断约
+     * 0.8 秒。现在按原版走音效通道，BGM 段序列必须自始至终不变。
+     */
     private static void oneUpJingleRestoresBgm() {
         MarioGame g = new MarioGame();
         World w = g.currentWorld();
@@ -1587,17 +1594,16 @@ public final class UiSelfTest {
 
         w.events.add(new World.Event(World.Event.Type.SOUND, "oneup"));
         g.playPendingEvents();
-        check("1-up 先播胜利短曲", g.music().segmentCount() == 1,
-                "segments=" + g.music().segmentCount());
+        check("1-up 不换曲（BGM 仍是 33 段）", g.music().segmentCount() == 33,
+                "segments=" + g.music().segmentCount() + "，BGM 被顶掉了");
 
-        // Song.VICTORY 实测 385 帧，跑够 420 帧确保短曲自然播完。
-        // tickFrame 要自己推：测试里没调 start()，音频线程没起，不推就永远播不完。
-        for (int i = 0; i < 420; i++) {
+        // 48 帧后音效自然收掉，期间 BGM 段序列不得变化
+        for (int i = 0; i < 48; i++) {
             g.music().tickFrame();
             g.tick();
         }
-        check("1-up 短曲播完接回地面 BGM", g.music().segmentCount() == 33,
-                "segments=" + g.music().segmentCount() + "，BGM 被顶掉后没接回来");
+        check("1-up 全程没动过 BGM", g.music().segmentCount() == 33,
+                "segments=" + g.music().segmentCount());
     }
 
     /** 指定行带里有没有纯白像素：遮罩把底下压暗后，纯白只可能来自后画的文字。 */
