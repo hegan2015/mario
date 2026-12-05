@@ -1404,6 +1404,9 @@ public final class UiSelfTest {
         w.score = 1234;
         w.coins = 7;
         int livesBefore = w.lives;
+        // 形态度必须跨关继承：原版过关演出不降级（火球马里奥进下一关仍是火球马里奥）。
+        // 曾经漏了这一条，玩家过关后会莫名其妙变小。
+        w.player.form = Player.Form.FIRE;
 
         // 走真实演出：把玩家推到旗杆，让 World 自己跑完抓杆→滑杆→进城堡→升旗五步
         int poleCol = -1;
@@ -1441,6 +1444,8 @@ public final class UiSelfTest {
         check("过关时间已换成分数", n.score > 1234, "score=" + n.score + "，时间没换分");
         check("金币跨关保留", n.coins == 7, "coins=" + n.coins);
         check("命数跨关保留", n.lives == livesBefore, "lives=" + n.lives);
+        check("形态跨关保留（不变小）", n.player.form == Player.Form.FIRE,
+                "form=" + n.player.form);
 
         // 1-2 是地下关，BGM 必须跟着换（不是 33 段的地面曲）
         check("换关后配乐换成地下曲", g.music().segmentCount() != 33,

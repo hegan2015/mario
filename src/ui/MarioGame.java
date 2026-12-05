@@ -259,6 +259,8 @@ public final class MarioGame extends JPanel {
      * 只有 UI 层才有的东西。
      *
      * <p>三样状态必须跨关继承，否则玩家会发现「过关反而变穷」：命数、分数、金币。
+     * 第四样是<b>形态</b>：原版过关不会把火球/大马里奥打回小马里奥，
+     * 新关卡的玩家对象默认是 {@link Player.Form#SMALL}，不显式继承就会「过关变小」。
      * 其余（敌人队列、瓦片改动、事件历史）都属于上一关，换新对象自然清掉。
      *
      * <p>不处理 {@code gameComplete}（打通 8 世界）：那条路径的 next 指回本关，
@@ -270,6 +272,9 @@ public final class MarioGame extends JPanel {
         next.lives = prev.lives;
         next.score = prev.score;
         next.coins = prev.coins;
+        // 形态跨关继承：原版过关演出不降级，火球马里奥进下一关仍是火球马里奥。
+        // 新 World 的玩家对象默认 SMALL（见 Player#reset 一族的初始化），必须显式带上。
+        next.player.form = prev.player.form;
 
         world = next;
         eventCursor = 0;
