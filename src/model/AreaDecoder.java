@@ -892,8 +892,21 @@ public final class AreaDecoder {
     /** metatile → 碰撞属性。照需求 L-03 的四分类，具体归类待 P1 按碰撞例程核准。 */
     static TileMap.Collision collisionOf(int metatile) {
         switch (metatile) {
-            // 砖块系：可破坏
-            case 0x51: case 0x22:
+            // 砖块系：可破坏。
+            //
+            // $52 是地下关/城堡关的砖（BrickMetatiles 第 3、4 项，asm:4058），
+            // 原版明确归「可破坏砖」：asm:2049-2050 那段
+            //   cmp #$51 / beq  ;breakable brick w/ line
+            //   cmp #$52 / beq  ;breakable brick w/o line
+            // 只说 $51 带横线、$52 不带横线，两者都是 breakable。
+            // 此前把 $52 归 SOLID（注释写「地形与砖共用此 metatile，暂按实心」）是错的：
+            // 地下关地形确实也用 $52（TerrainMetatiles 第 3 项，asm:3134），但原版判定
+            // 只看 metatile，地形填充出来的同一格照样能顶碎——玩家顶不到脚下的地板，
+            // 所以看不出差别。归 SOLID 的后果是 1-2 那 584 块砖一块都顶不碎、连上弹都没有。
+            //
+            // $88 是云上关的砖（asm:4059 注明「used only by row of bricks object」），
+            // 此前落在 default 里成了 PASSABLE，玩家能直接穿过去。
+            case 0x51: case 0x52: case 0x22: case 0x88:
             case 0x55: case 0x56: case 0x57: case 0x58: case 0x59:
                 return TileMap.Collision.BREAKABLE;
             // 金币：不挡
@@ -901,7 +914,6 @@ public final class AreaDecoder {
                 return TileMap.Collision.PASSABLE;
             // 地形、实心块、竖管、问号块、隐藏块、楼梯、城堡门口挡路砖：六面都挡
             case 0x54: case 0x62: case 0x69: case 0x61:
-            case 0x52: // 地下/城堡关的地形与砖共用此 metatile，原版也分不开，暂按实心
             case 0x10: case 0x11: case 0x12: case 0x13: case 0x14: case 0x15:
             case 0xc0: case 0xc1: case 0x5f: case 0x60:
                 return TileMap.Collision.SOLID;

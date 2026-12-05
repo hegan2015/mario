@@ -277,10 +277,18 @@ public final class Item {
         return (row << 4) + Tuning.STATUS_BAR_HEIGHT;
     }
 
+    /**
+     * 该格是否挡得住道具（蘑菇 / 火之花 / 星星 / 1-up 的落地与撞墙）。
+     *
+     * <p>必须把 {@link TileMap.Collision#BREAKABLE} 也算进去：砖块挡得住道具是常识，
+     * 而且地下关的地面与平台本身就是砖（metatile $52），只认 SOLID 的话，
+     * 1-2 里顶出来的蘑菇会直接穿过地面掉出屏幕。
+     */
     private static boolean isSolid(TileMap map, int tx, int ty) {
         if (tx < 0 || tx >= map.width() || ty < 0 || ty >= map.height()) {
             return false;
         }
-        return map.collisionAt(tx, ty) == TileMap.Collision.SOLID;
+        TileMap.Collision c = map.collisionAt(tx, ty);
+        return c == TileMap.Collision.SOLID || c == TileMap.Collision.BREAKABLE;
     }
 }

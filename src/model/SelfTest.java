@@ -916,7 +916,13 @@ public final class SelfTest {
         Asserts.eq("x205 门口挡路砖 $52", m.tileAt(205, 10), 0x52);
         Asserts.eq("城堡不盖住第 12 行地面", m.tileAt(204, 11), 0x54);
         Asserts.that("城堡不算墙", m.collisionAt(204, 8) == TileMap.Collision.PASSABLE, "");
-        Asserts.that("城堡门口砖挡住玩家", m.collisionAt(205, 10) == TileMap.Collision.SOLID, "");
+        // 门口这块挡路砖就是原版 asm:3765 PlayerStop 放的 $52（put brick at floor to stop
+        // player at end of level）。$52 在原版是「不带横线的可破坏砖」（asm:2050），
+        // 所以这里不该断言 SOLID——它挡人靠的是「非 PASSABLE」，
+        // 与砖块同一口径（Player.probe 把 SOLID/ONEWAY/BREAKABLE 都当实心）。
+        Asserts.that("城堡门口砖挡住玩家",
+                m.collisionAt(205, 10) != TileMap.Collision.PASSABLE,
+                "collision=" + m.collisionAt(205, 10));
 
         // ---- 碰撞分类 ----
         Asserts.that("地面可站", m.collisionAt(0, 11) == TileMap.Collision.SOLID, "");
@@ -1997,6 +2003,46 @@ public final class SelfTest {
             }
         }
         Asserts.that("1-1 里能找到可顶碎的砖", bx >= 0, "没找到 BREAKABLE 瓦片");
+
+        // ---- 地下关的砖（metatile $52）必须同样可顶碎 ----
+        //
+        // 回归的 bug：$52 曾被归为 SOLID（注释称「地形与砖共用此 metatile，暂按实心」），
+        // 结果 1-2 里 584 块砖三种形态全顶不碎、连上弹都没有。
+        // 原版明确把 $52 算可破坏砖：asm:2049-2050 的
+        //   cmp #$51 / beq  ;breakable brick w/ line
+        //   cmp #$52 / beq  ;breakable brick w/o line
+        // 与 BrickMetatiles 第 3、4 项（asm:4058）一致。
+        World ug = new World(LevelLoader.load(1, 2));
+        int ux = -1, uy = -1;
+        outer2:
+        for (int ty = 0; ty < ug.tileMap.height(); ty++) {
+            for (int tx = 0; tx < ug.tileMap.width(); tx++) {
+                if (ug.tileMap.tileAt(tx, ty) == 0x52) {
+                    ux = tx;
+                    uy = ty;
+                    break outer2;
+                }
+            }
+        }
+        Asserts.that("1-2 里能找到 $52 砖", ux >= 0, "没找到 metatile $52");
+        Asserts.eq("地下关的 $52 归可破坏砖", ug.tileMap.collisionAt(ux, uy).name(), "BREAKABLE");
+
+        ug.player.form = Player.Form.FIRE;
+        ug.player.headBumpTx = ux;
+        ug.player.headBumpTy = uy;
+        ug.stepBlockBump();
+        Asserts.eq("火焰马里奥在 1-2 顶碎 $52 砖", ug.tileMap.collisionAt(ux, uy).name(), "PASSABLE");
+        Asserts.eq("碎块对象数 = 2", ug.brickChunks.size(), 2);
+
+        // 小马里奥在 1-2 顶同一块砖：不碎、只上弹（形态区分在哪个关口都一样）
+        World ugSmall = new World(LevelLoader.load(1, 2));
+        ugSmall.player.form = Player.Form.SMALL;
+        ugSmall.player.headBumpTx = ux;
+        ugSmall.player.headBumpTy = uy;
+        ugSmall.stepBlockBump();
+        Asserts.eq("小马里奥在 1-2 顶不碎 $52 砖",
+                ugSmall.tileMap.collisionAt(ux, uy).name(), "BREAKABLE");
+        Asserts.eq("小马里奥在 1-2 只上弹", ugSmall.blockBumps.size(), 1);
 
         // 大马里奥：砖碎，飞出两列碎块
         w.player.form = Player.Form.BIG;
