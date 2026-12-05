@@ -601,6 +601,7 @@ public final class MusicPlayer {
     private final Pulse squ1 = new Pulse();
     private final Tri tri = new Tri();
     private final Noise noise = new Noise();
+    private final Sfx sfx = new Sfx();
     private Segment[] sequence;
     private int seqIndex;
     private boolean looping;
@@ -723,8 +724,25 @@ public final class MusicPlayer {
         load(0);
     }
 
+    /**
+     * 静音：停掉当前曲目，但保留播放线程与通道状态。
+     *
+     * <p>对应原版 asm:10087 {@code SetM2} 的静音——塌桥演出结束后要安静下来，
+     * 之后的 {@code WIN_CASTLE} 还得在同一条线程上接着播。所以这里只
+     * {@link #finish()}，不能用 {@link #stop()}（那会关掉音频设备）。
+     */
+    public synchronized void silence() {
+        finish();
+    }
+
+    /** 音效对象：占用通道的短音，由 {@code SoundQueue} 触发。 */
+    public Sfx sfx() {
+        return sfx;
+    }
+
     /** 推进一帧（1/60 秒），更新全部通道状态。 */
     public synchronized void tickFrame() {
+        sfx.tick();
         if (finished) {
             return;
         }
@@ -803,12 +821,16 @@ public final class MusicPlayer {
     /** 合成一帧的采样到 {@code out}。 */
     public synchronized void render(short[] out, int frames) {
         double invRate = 1.0 / MusicData.SAMPLE_RATE;
+        // 音效占用哪条通道，就先算它的采样，随后把那条通道的配乐波形换成它。
+        // 这正是原版 Sfx_* 塞 SoundQueue 的效果：通道被顶掉，音乐数据照走。
+        int ch = sfx.channel();
         for (int i = 0; i < frames; i++) {
+            double fx = ch == Sfx.CH_NONE ? 0 : sfx.sample(invRate);
             double mix = 0;
-            mix += squ2.sample(invRate) * 0.34;
-            mix += squ1.sample(invRate) * 0.20;
+            mix += (ch == Sfx.CH_SQ2 ? fx : squ2.sample(invRate)) * 0.34;
+            mix += (ch == Sfx.CH_SQ1 ? fx : squ1.sample(invRate)) * 0.20;
             mix += tri.sample(invRate) * 0.30;
-            mix += noise.sample(invRate) * 0.22;
+            mix += (ch == Sfx.CH_NOISE ? fx : noise.sample(invRate)) * 0.22;
             int v = (int) (mix * 0.55 * 32000);
             if (v > 32767) {
                 v = 32767;
@@ -835,6 +857,7 @@ public final class MusicPlayer {
 
     public void stop() {
         running = false;
+        sfx.stop();
         if (thread != null) {
             thread.interrupt();
         }

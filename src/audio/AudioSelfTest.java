@@ -34,6 +34,7 @@ public final class AudioSelfTest {
         everySongPlayable();
         areaSongsDiffer();
         switchingSongsHasNoResidue();
+        sfxSharesChannelsWithMusic();
 
         System.exit(Asserts.summary());
     }
@@ -459,6 +460,90 @@ public final class AudioSelfTest {
             p.tickFrame();
         }
         Asserts.that("静音曲播完即停", p.finished(), "静音曲未在 10 帧内结束");
+    }
+
+    /**
+     * 音效与配乐共用通道：归属、时效、混音路径、播完收拾。
+     *
+     * <p>「听得到」不加主观判断，直接看混音输出：整首静音后只放音效，采样必须
+     * 非零；掐掉音效必须回零。这样测的是真实混音路径，不是内部计数器自说自话。
+     */
+    private static void sfxSharesChannelsWithMusic() {
+        System.out.println("[Audio] 音效与配乐共用通道");
+
+        // 归属逐个对照 asm 里 sta ...SoundQueue 的落点
+        Sfx sfx = new Sfx();
+        sfx.play("bump");
+        Asserts.eq("bump 走方波1", sfx.channel(), Sfx.CH_SQ1);
+        sfx.play("fireball");
+        Asserts.eq("火球走方波1", sfx.channel(), Sfx.CH_SQ1);
+        sfx.play("stomp");
+        Asserts.eq("踩敌走方波1", sfx.channel(), Sfx.CH_SQ1);
+        sfx.play("kick");
+        Asserts.eq("侧撞走方波1", sfx.channel(), Sfx.CH_SQ1);
+        sfx.play("coin");
+        Asserts.eq("金币走方波2", sfx.channel(), Sfx.CH_SQ2);
+        sfx.play("growpowerup");
+        Asserts.eq("火力全开走方波2", sfx.channel(), Sfx.CH_SQ2);
+        sfx.play("timertick");
+        Asserts.eq("计时走方波2", sfx.channel(), Sfx.CH_SQ2);
+        sfx.play("breakblock");
+        Asserts.eq("碎砖走噪声", sfx.channel(), Sfx.CH_NOISE);
+
+        // 每条都会自行播完并释放通道，不留挂起状态
+        String[] names = {"bump", "fireball", "stomp", "kick", "breakblock", "blast",
+                "fireworks", "axe", "coin", "growpowerup", "powerup", "shrink",
+                "timertick", "timewarn", "flagpole"};
+        for (String n : names) {
+            Sfx s = new Sfx();
+            s.play(n);
+            Asserts.that("音效 " + n + " 起播即占通道",
+                    s.playing() && s.channel() != Sfx.CH_NONE, n + " 未占通道");
+            int guard = 0;
+            while (s.playing() && guard++ < 200) {
+                s.tick();
+            }
+            Asserts.that("音效 " + n + " 能播完", !s.playing(), n + " 200 帧内未结束");
+            Asserts.eq("音效 " + n + " 播完释放通道", s.channel(), Sfx.CH_NONE);
+        }
+
+        // 队列只有一格：新音效直接顶掉旧的，不排队
+        Sfx q = new Sfx();
+        q.play("coin");
+        q.play("bump");
+        Asserts.eq("新音效顶掉旧音效", q.channel(), Sfx.CH_SQ1);
+
+        // 不认识的名字应当被忽略，不能凭空占住一条通道
+        Sfx u = new Sfx();
+        u.play("nonsense");
+        Asserts.that("未知音效名不占通道", !u.playing(), "未知名字仍占着通道");
+
+        // 混音路径：音乐静音时，音效必须自己发出非零采样
+        MusicPlayer p = MusicPlayer.forSong(MusicPlayer.Song.SILENCE);
+        for (int i = 0; i < 10; i++) {
+            p.tickFrame();
+        }
+        Asserts.that("静音曲先静下来", p.finished(), "静音曲 10 帧内未播完");
+        short[] buf = new short[64];
+        p.render(buf, buf.length);
+        Asserts.that("无音效时输出为零", allZero(buf), "静音状态下仍有输出");
+
+        p.sfx().play("coin");
+        p.render(buf, buf.length);
+        Asserts.that("音效在静音背景上仍有输出", !allZero(buf), "金币音效没有进入混音");
+
+        p.sfx().stop();
+        p.render(buf, buf.length);
+        Asserts.that("掐掉音效后回到静音", allZero(buf), "stop 后仍有输出");
+    }
+
+    private static boolean allZero(short[] buf) {
+        for (short s : buf) {
+            if (s != 0) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private static String ints(int n) {

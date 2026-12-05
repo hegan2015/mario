@@ -366,7 +366,7 @@ public final class MarioGame extends JPanel {
         music.play(areaSongOf(world.level));
     }
 
-    /** 声音事件 → 配乐。只处理有对应曲子的，音效留给音频层后续接入。 */
+    /** 声音事件 → 配乐/音效。曲子走 {@code music.play}，短音效走 {@code music.sfx()}。 */
     private void applySound(String detail) {
         switch (detail) {
             case "die" -> music.play(audio.MusicPlayer.Song.DIE);
@@ -386,7 +386,12 @@ public final class MarioGame extends JPanel {
             case "victory" -> music.play(audio.MusicPlayer.Song.VICTORY);
             // asm:1139-1140 EndOfCastleMusic：斧头塌桥后进 VictoryMode 时播的曲子。
             case "winCastle" -> music.play(audio.MusicPlayer.Song.WIN_CASTLE);
-            default -> { }        // 其余是短音效（币、踩、碎砖），不占配乐通道
+            // asm:10087 SetM2 的静音：停曲不停线程，后面的 WIN_CASTLE 还能接着播。
+            case "silence" -> music.silence();
+            // 其余都是短音效（币、踩敌、碎砖…）：交给 Sfx 占用它本该占的那条通道，
+            // 配乐在别的通道照常走——这正是原版 Sfx_* 塞 SoundQueue 的语义，
+            // 不再像以前那样「什么都不放」。
+            default -> music.sfx().play(detail);
         }
     }
 
