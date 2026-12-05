@@ -60,6 +60,7 @@ public final class UiSelfTest {
         nextAreaLoaded();
         statusBarIsBlack();
         enemiesAndItemsDrawn();
+        fireballsDrawn();
         chrLoadDecoding();
         chrBytesParsing();
         realChrChangesScreen();
@@ -778,6 +779,59 @@ public final class UiSelfTest {
                 !java.util.Arrays.equals(EnemyArt.koopa(0), EnemyArt.shell()), "点阵相同");
         check("Goomba 两个动画相位不同",
                 !java.util.Arrays.equals(EnemyArt.goomba(0), EnemyArt.goomba(1)), "点阵相同");
+    }
+
+    /**
+     * 火球与爆炸必须真的出现在画面上。
+     *
+     * <p>这条断言的来源是一个真实缺口：逻辑层 {@code World.fireballs} 走来走去、
+     * 能打死敌人能加分，渲染层却<b>一个像素都不画</b>——玩家按 B 什么都不发生，
+     * 只觉得"火球形态没做"。所以这里不看艺术效果，只钉两件事：
+     * 火球落在 8×8 精灵区里、爆炸落在 16×16 的区域内。
+     */
+    private static void fireballsDrawn() {
+        System.out.println("[Renderer] 火球与爆炸渲染");
+        Renderer r = new Renderer(ChrSheet.placeholder(256));
+        World w = new World(model.LevelLoader.load(1, 1));
+        BufferedImage empty = r.render(w);
+        int bg = empty.getRGB(2, 120);
+
+        // 挑一块纯天空的空域（1-1 起点上方），避免和瓦片/玩家像素混在一起。
+        // 火球左上角 = 世界 x + 5，上沿 = 判定盒顶（y + 6），见 Renderer.drawFireballs。
+        model.Fireball fb = w.fireballs[0];
+        fb.spawnFrom(w.player, 1);
+        fb.y = model.Fixed.of(96, 0);
+        int left = w.camera.leftBound();
+        int sx = model.Fixed.px(fb.x) + 5 - left;
+        int sy = fb.boxTop();
+        check("对照区本来是空的", countNotColor(empty, sx, sx + 8, sy, sy + 8, bg) == 0,
+                "已有 " + countNotColor(empty, sx, sx + 8, sy, sy + 8, bg) + " 个非背景像素");
+
+        BufferedImage shot = r.render(w);
+        int px = countNotColor(shot, sx, sx + 8, sy, sy + 8, bg);
+        check("火球 8×8 区内有像素", px > 20, "像素=" + px);
+        check("火球不越出 8×8 精灵区下沿",
+                countNotColor(shot, sx, sx + 8, sy + 8, sy + 16, bg)
+                        == countNotColor(empty, sx, sx + 8, sy + 8, sy + 16, bg),
+                "精灵下方被多画了");
+
+        // 转爆炸态：16×16 的 4 个图块拼合，以火球中心外扩 4px（asm:14275-14281）。
+        fb.explode();
+        BufferedImage boom = r.render(w);
+        int boomPx = countNotColor(boom, sx - 4, sx - 4 + 16, sy - 4, sy - 4 + 16, bg);
+        check("爆炸 16×16 区内有像素", boomPx > 80, "像素=" + boomPx);
+        check("爆炸比火球占得更宽（2×2 图块）", boomPx > px * 2,
+                "爆炸=" + boomPx + " 火球=" + px);
+
+        // 两帧点阵必须不同，否则"滚动"只是同一张图；爆炸三帧也必须递进。
+        check("火球两帧点阵不同",
+                !java.util.Arrays.equals(FireballArt.fireball(0), FireballArt.fireball(1)),
+                "点阵相同");
+        check("爆炸三帧点阵互不相同",
+                !java.util.Arrays.equals(FireballArt.explosion(0), FireballArt.explosion(1))
+                        && !java.util.Arrays.equals(FireballArt.explosion(1),
+                                FireballArt.explosion(2)),
+                "有帧重复");
     }
 
     /** 统计矩形内不是 want 颜色的像素数（背景已铺满，故等价于"这里被画了东西"）。 */

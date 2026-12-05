@@ -53,6 +53,18 @@ public interface Enemy {
     }
 
     /**
+     * 是否免疫火球。
+     *
+     * <p>默认 {@code false}；Buzzy Beetle 这类硬壳敌覆写为 {@code true}
+     * （asm:11178-11180 {@code cmp #BuzzyBeetle / beq ExHCF} 直接跳过，连碰撞都不处理）。
+     * 与 {@link #stompable()} 同理：让「免疫」成为需要显式声明的例外，
+     * 而不是给每种敌人都写一遍「我不免疫」。
+     */
+    default boolean fireballProof() {
+        return false;
+    }
+
+    /**
      * 被玩家踩到。实现须自行处理「踩扁/缩壳/滑行」等后续状态。
      *
      * @param w 用于入队音效/计分事件

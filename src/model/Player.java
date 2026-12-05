@@ -282,6 +282,7 @@ public final class Player {
         if (animTimer != 0) {
             animTimer--;                                  // asm:796-798 DecTimers
         }
+        updateFireballThrowTimer();
         if (life == Life.TRANSFORMING) {
             // asm:14445-14446 PlayerChangeSizeFlag 置位即走 HandleChangeSize，
             // 此时不做常规选帧（asm:14442-14446 的分支顺序）。
@@ -298,7 +299,7 @@ public final class Player {
         }
         int lrButtons = lastLRButtons;
         int pose = PlayerSprite.poseIndex(playerState, swimming, crouching, vx,
-                lrButtons, xSpeedAbs, movingDir, facingDir);
+                lrButtons, xSpeedAbs, movingDir, facingDir, fireballThrowTimer != 0);
         // asm:14645-14650：游泳时 jump/swim 计时器、animCtrl、A 键三者皆空则不推进
         // 动画（静止漂浮时冻结帧号）。
         boolean swimIdle = pose == PlayerSprite.Y_SWIM
@@ -332,6 +333,32 @@ public final class Player {
         if (in.left) b |= Tuning.PAD_LEFT;
         if (in.right) b |= Tuning.PAD_RIGHT;
         return b;
+    }
+
+    /**
+     * 投掷姿势的持续时间，照 asm:14492-14499 原文的顺序：
+     * <pre>
+     *   lda FireballThrowingTimer ; beq 结束
+     *   lda PlayerAnimTimer
+     *   cmp FireballThrowingTimer
+     *   sty FireballThrowingTimer ; 先写 0
+     *   bcs 结束                  ; 动画计时器 &gt;= 投掷计时器 = 已追上
+     *   sta FireballThrowingTimer ; 否则跟着动画计时器走
+     * </pre>
+     *
+     * <p>所以它<b>不是</b>「每帧自减的帧数计时器」：投掷姿势一直持续到动画计时器
+     * 追上并归零，约一个动画周期（{@code PlayerAnimTimerSet} 帧）。写成自减会让
+     * 投掷帧和原版的持续时间对不上，也会让 animTimer 的相位被拉扯。
+     */
+    private void updateFireballThrowTimer() {
+        if (fireballThrowTimer == 0) {
+            return;
+        }
+        if (animTimer >= fireballThrowTimer) {
+            fireballThrowTimer = 0;             // asm:14497 sty $00 + bcs 跳过
+        } else {
+            fireballThrowTimer = animTimer;     // asm:14499 sta
+        }
     }
 
     /**

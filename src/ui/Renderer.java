@@ -5,6 +5,7 @@ import java.awt.image.BufferedImage;
 import model.Camera;
 import model.BrickChunk;
 import model.Enemy;
+import model.Fireball;
 import model.Fixed;
 import model.FloateyNum;
 import model.Goomba;
@@ -68,6 +69,7 @@ public final class Renderer {
         drawItems(img, world);
         drawBrickChunks(img, world);
         drawEnemies(img, world);
+        drawFireballs(img, world);
         drawPlayer(img, world);
         drawFloateyNums(img, world);
         drawHud(img, world);
@@ -340,6 +342,41 @@ public final class Renderer {
             } else {
                 blit(img, EnemyArt.goomba(phase), EnemyArt.W, EnemyArt.GOOMBA_H,
                         ex, ey, EnemyArt.PALETTE);
+            }
+        }
+    }
+
+    /**
+     * 画火球与爆炸，照原版 {@code DrawFireball} / {@code DrawExplosion_Fireball}
+     * （asm:6348-6383、asm:14262-14290）。
+     *
+     * <p>坐标口径：{@code Fireball.x/y} 与玩家同一逻辑空间（世界像素），故屏幕横坐标
+     * 要减摄像机左界。火球判定盒是 {@code [x+4, y+6] - [x+14, y+14]}，宽 10 高 8，
+     * 8×8 的精灵居中放在盒里 → 左上角取 {@code (x+5, boxTop)}。
+     *
+     * <p>爆炸是 2×2 个 8×8 图块（16×16），原版以火球为中心外扩：
+     * {@code DrawExplosion_Fireball} 画 Y 时先减 4 再逐片加（asm:14275-14281）。
+     * 所以爆炸左上角 = 火球精灵左上角 - (4, 4)。
+     */
+    private void drawFireballs(BufferedImage img, World world) {
+        int left = world.camera.leftBound();
+        int phase = (world.frame() >> 2) & 1;      // 火球两帧交替，约每 4 帧换一次
+        for (Fireball fb : world.fireballs) {
+            if (!fb.active()) {
+                continue;
+            }
+            int sx = Fixed.px(fb.x) + 5 - left;
+            int sy = fb.boxTop();
+            if (fb.exploding()) {
+                // 爆炸每 2 帧换一帧：asm:14264 用 (state>>1)&7 选帧，state 每帧 +1
+                int frame = Math.min(fb.explodeTimer / 2, FireballArt.EXPLODE_FRAMES - 1);
+                blit(img, FireballArt.explosion(frame),
+                        FireballArt.EXPLODE_W, FireballArt.EXPLODE_W,
+                        sx - 4, sy - 4, FireballArt.PALETTE);
+            } else {
+                blit(img, FireballArt.fireball(phase),
+                        FireballArt.W, FireballArt.W,
+                        sx, sy, FireballArt.PALETTE);
             }
         }
     }

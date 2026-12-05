@@ -46,6 +46,7 @@ public final class SelfTest {
         powerUpItems();
         flagRaiseAndNextArea();
         brickShatterAndBump();
+        fireballThrowing();
 
         System.exit(Asserts.summary());
     }
@@ -2307,5 +2308,293 @@ public final class SelfTest {
             Asserts.that("桥塌完后城堡关判定完成", castle.levelComplete,
                     "levelComplete=false");
         }
+    }
+
+    /** B 键：只按 B、不给方向，避免顺带让玩家跑起来干扰落点。 */
+    private static final Input PRESS_B = new Input(false, false, false, false, true, false);
+
+    /**
+     * 自测用固定敌人：不动、不受重力，把火球命中判定钉在确定位置上。
+     *
+     * <p>不用真实 Goomba 是因为它会走会掉——命中发生在第几帧取决于地形和帧数，
+     * 断言就会变成「多给几帧应该能中」那种不稳定的写法。
+     */
+    private static final class StubEnemy implements Enemy {
+
+        private final int px;
+
+        private final int py;
+
+        private final boolean proof;
+
+        private boolean alive = true;
+
+        StubEnemy(int px, int py, boolean proof) {
+            this.px = px;
+            this.py = py;
+            this.proof = proof;
+        }
+
+        @Override public int x() { return Fixed.of(px, 0); }
+
+        @Override public int y() { return Fixed.of(py, 0); }
+
+        @Override public int vx() { return 0; }
+
+        @Override public int vy() { return 0; }
+
+        @Override public int timer() { return 0; }
+
+        @Override public boolean alive() { return alive; }
+
+        @Override public boolean fireballProof() { return proof; }
+
+        /** 盒子故意做得又高又薄：火球下落反弹的整个区间都被覆盖，命中时机不受帧数影响。 */
+        @Override public int boxWidth() { return 8; }
+
+        @Override public int boxHeight() { return 200; }
+
+        @Override public void step(World w) {
+            // 桩不动
+        }
+
+        @Override public void kill(World w) { alive = false; }
+    }
+
+    /**
+     * 火球：投掷条件、同屏两颗上限、落地反弹、打敌人、出屏消失。
+     *
+     * <p>每条都对着 tools/ref/smbdis.asm 的对应行号断言，不写「看起来对」的期望值。
+     */
+    private static void fireballThrowing() {
+        System.out.println("[World] 火球投掷与弹射");
+
+        World w = new World(LevelLoader.load(1, 1));
+        w.player.form = Player.Form.FIRE;
+        w.player.life = Player.Life.ALIVE;
+        // 先落地站稳：投掷条件要求玩家在地面高度（asm:6289-6291 Player_Y_HighPos）。
+        for (int i = 0; i < 30; i++) {
+            w.step(Input.NONE);
+        }
+        w.enemies.clear();
+
+        w.step(PRESS_B);
+        Fireball f0 = w.fireballs[0];
+        Asserts.that("火焰形态按 B 投出火球", f0.active(), "state=" + f0.state);
+        Asserts.eq("投掷计数 +1", w.fireballCounter, 1);
+        Asserts.eq("朝右投出 → 横向速度 = $40", f0.vx, 0x40);
+        Asserts.eq("纵向初速 = $04", f0.vy, 4 * Fixed.PIXEL);
+
+        int x0 = f0.x;
+        w.step(PRESS_B);
+        Asserts.eq("按住 B 不连发（asm:6281-6282）", w.fireballCounter, 1);
+        Asserts.that("火球在推进", f0.x > x0, "x " + x0 + " → " + f0.x);
+
+        // 第二颗落到另一个槽（FireballCounter & 1）
+        w.step(Input.NONE);
+        w.step(PRESS_B);
+        Asserts.eq("松开再按投出第二颗", w.fireballCounter, 2);
+        Asserts.that("第二颗占用另一个槽", w.fireballs[1].active(),
+                "slots=" + w.fireballs[0].active() + "," + w.fireballs[1].active());
+
+        // 同屏两颗都在时再按：轮到的槽非空，投不出去
+        w.step(Input.NONE);
+        w.step(PRESS_B);
+        Asserts.eq("两颗都在场时投不出第三颗", w.fireballCounter, 2);
+
+        // 落地反弹：初始 vy 向下，撞地后给 $fd（向上 3px/帧），且只会反弹一次
+        World wb = new World(LevelLoader.load(1, 1));
+        wb.player.form = Player.Form.FIRE;
+        wb.player.life = Player.Life.ALIVE;
+        for (int i = 0; i < 30; i++) {
+            wb.step(Input.NONE);
+        }
+        wb.enemies.clear();
+        wb.step(PRESS_B);
+        Fireball fb = wb.fireballs[0];
+        int guard = 0;
+        while (fb.vy >= 0 && guard++ < 60) {
+            wb.step(Input.NONE);
+        }
+        Asserts.that("落地后反弹（vy 转负）", fb.vy < 0, "vy=" + fb.vy + " 帧数=" + guard);
+        Asserts.eq("反弹速度 = $fd（向上 3px/帧）", fb.vy, -3 * Fixed.PIXEL);
+        Asserts.that("反弹标志已置位", fb.bounced, "bounced=false");
+
+        // 反弹后脚下没块的帧要清掉标志（asm:12748-12750 ClearBounceFlag）：
+        // 所以「第二次落地」本身并不必然爆炸，爆炸只发生在
+        // 「上升中仍有块」或「块一直在、反弹标志没被清」这两种情况。
+        World wg = new World(LevelLoader.load(1, 1));
+        wg.player.form = Player.Form.FIRE;
+        for (int i = 0; i < 30; i++) {
+            wg.step(Input.NONE);
+        }
+        wg.enemies.clear();
+        wg.step(PRESS_B);
+        Fireball fg = wg.fireballs[0];
+        fg.bounced = true;
+        fg.y = Fixed.of(64, 0);          // 挪到屏幕上部空中，脚下必然无块
+        wg.step(Input.NONE);
+        Asserts.that("脚下无块时反弹标志被清零（asm:12748-12750）", !fg.bounced,
+                "bounced 仍为 true");
+
+        // 上升中碰地 → 直接爆炸（asm:12735-12736 lda Fireball_Y_Speed / bmi InitFireballExplode）
+        Fireball fh = wg.fireballs[1];
+        fh.spawnFrom(wg.player, 1);
+        fh.state = Fireball.STATE_ACTIVE;    // 跳过投出帧，直接当它已在飞行
+        fh.bounced = false;
+        fh.vy = -3 * Fixed.PIXEL;
+        fh.y = Fixed.of(208, 0);             // 盒底 y+14 落进 row 11 的实心地面
+        wg.step(Input.NONE);
+        Asserts.that("上升中碰地即爆炸（asm:12735-12736）", fh.exploding(),
+                "state=" + fh.state);
+
+        // 爆炸只播 6 帧就熄灭（asm:14262-14270：$80..$85，到 $86 时 (state>>1)&7 == 3）
+        int boom = 0;
+        while (fh.exploding() && boom++ < 20) {
+            wg.step(Input.NONE);
+        }
+        Asserts.eq("爆炸持续 6 帧后熄灭", boom, Fireball.EXPLODE_FRAMES);
+
+        // 打敌人：命中即炸，敌人死
+        World wc = new World(LevelLoader.load(1, 1));
+        wc.player.form = Player.Form.FIRE;
+        wc.player.life = Player.Life.ALIVE;
+        for (int i = 0; i < 30; i++) {
+            wc.step(Input.NONE);
+        }
+        wc.enemies.clear();
+        wc.step(PRESS_B);
+        Fireball fc = wc.fireballs[0];
+        StubEnemy target = new StubEnemy(Fixed.px(fc.x) + 24, Fixed.px(fc.y) - 40, false);
+        wc.enemies.add(target);
+        guard = 0;
+        while (target.alive && guard++ < 40) {
+            wc.step(Input.NONE);
+        }
+        Asserts.that("火球打死敌人", !target.alive, "40 帧内没命中");
+        Asserts.that("命中后火球转爆炸态", fc.exploding(), "state=" + fc.state);
+
+        // 火球免疫：Buzzy Beetle 那类硬壳敌连碰撞都不处理（asm:11178-11180）
+        World wd = new World(LevelLoader.load(1, 1));
+        wd.player.form = Player.Form.FIRE;
+        wd.player.life = Player.Life.ALIVE;
+        for (int i = 0; i < 30; i++) {
+            wd.step(Input.NONE);
+        }
+        wd.enemies.clear();
+        wd.step(PRESS_B);
+        Fireball fd = wd.fireballs[0];
+        StubEnemy armored = new StubEnemy(Fixed.px(fd.x) + 24, Fixed.px(fd.y) - 40, true);
+        wd.enemies.add(armored);
+        for (int i = 0; i < 40; i++) {
+            wd.step(Input.NONE);
+        }
+        Asserts.that("免疫火球的敌人不被火球打死", armored.alive, "被火球打死了");
+
+        // 出屏即消失（asm:6370-6371，掩掉 %11001100 后有位即 EraseFB）
+        World we = new World(LevelLoader.load(1, 1));
+        we.player.form = Player.Form.FIRE;
+        we.player.life = Player.Life.ALIVE;
+        for (int i = 0; i < 30; i++) {
+            we.step(Input.NONE);
+        }
+        we.enemies.clear();
+        we.step(PRESS_B);
+        Fireball fe = we.fireballs[0];
+        // 挪到屏幕左边外面：boxRight 仍在视口左界之外
+        fe.x = Fixed.of(we.camera.leftBound() - 100, 0);
+        we.step(Input.NONE);
+        Asserts.that("飞出屏幕即熄灭", !fe.active(), "state=" + fe.state);
+
+        // 不是火焰形态投不出火球（asm:6276-6277）
+        World wf = new World(LevelLoader.load(1, 1));
+        wf.player.form = Player.Form.BIG;
+        wf.player.life = Player.Life.ALIVE;
+        for (int i = 0; i < 30; i++) {
+            wf.step(Input.NONE);
+        }
+        wf.enemies.clear();
+        wf.step(PRESS_B);
+        Asserts.eq("非火焰形态按 B 不投火球", wf.fireballCounter, 0);
+        Asserts.that("非火焰形态没有火球在场", !wf.fireballs[0].active(), "槽 0 被占了");
+
+        // 掉进坑里（纵向页号 ≥ 2）时投不出去（asm:6294-6296）
+        World wh = new World(LevelLoader.load(1, 1));
+        wh.player.form = Player.Form.FIRE;
+        wh.player.life = Player.Life.ALIVE;
+        wh.player.y = Fixed.of(0x140, 0);        // 320px，已在屏幕下方之外
+        wh.enemies.clear();
+        wh.step(PRESS_B);
+        Asserts.eq("掉出屏幕下方时按 B 投不出火球", wh.fireballCounter, 0);
+
+        // 横向撞墙：原版没有横向检测，火球飞进实心块后靠「底边那一格变实心」被接住，
+        // 而不是在墙外沿弹回（asm:6368 MoveObjectHorizontally 纯位移；
+        // Fireball_X_Speed 全文只写于 asm:6350，从不反转）。
+        World ww = new World(LevelLoader.load(1, 1));
+        TileMap wallMap = ww.level.tileMap();
+        int wallCol = 10;
+        for (int ty = 5; ty <= 10; ty++) {
+            wallMap.setTile(wallCol, ty, 0x54, TileMap.Collision.SOLID);
+        }
+        Fireball fw = ww.fireballs[0];
+        fw.spawnFrom(ww.player, 1);
+        fw.x = Fixed.of(wallCol * 16 - 20, 0);   // 墙左侧 20px，5 帧内进入墙体
+        fw.y = Fixed.of(6 * 16 + 32 - 4, 0);     // 墙中部高度，先不碰地面
+        fw.vy = 0;
+        boolean vxFlipped = false;
+        int framesToHalt = -1;
+        for (int i = 0; i < 20; i++) {
+            fw.step(wallMap, ww.camera.leftBound());
+            if (fw.vx != Fireball.X_SPEED_RIGHT) {
+                vxFlipped = true;
+            }
+            if (!fw.active() && framesToHalt < 0) {
+                framesToHalt = i;
+                break;
+            }
+            if (fw.exploding() && framesToHalt < 0) {
+                framesToHalt = i;
+                break;
+            }
+        }
+        Asserts.that("火球横向撞墙不会被反向弹开（原版无横向检测）", !vxFlipped,
+                "vx 被改成了 " + fw.vx);
+        Asserts.that("飞进实心块后转为爆炸而非穿墙飞走", framesToHalt >= 0,
+                "20 帧内既没爆炸也没熄灭，x=" + Fixed.px(fw.x));
+
+        // ---- 投掷姿势（asm:14492-14505）----
+        // 原版不是「把姿势索引换成 7」那么直接：先按常规姿势画完，再用 offset 7
+        // 覆盖重绘一遍。所以投掷姿势优先级最高，且不改 PlayerAnimCtrl。
+        World wp = new World(LevelLoader.load(1, 1));
+        wp.player.form = Player.Form.FIRE;
+        wp.player.life = Player.Life.ALIVE;
+        for (int i = 0; i < 30; i++) {
+            wp.step(Input.NONE);
+        }
+        wp.enemies.clear();
+        int standGfx = wp.player.gfxOffset;
+        wp.step(PRESS_B);
+        Asserts.eq("投掷当帧仍画常规姿势（选帧在投火球之前）",
+                wp.player.gfxOffset, standGfx);
+        Asserts.nonZero("投掷计时器已置位", wp.player.fireballThrowTimer);
+
+        wp.step(Input.NONE);
+        int throwGfx = PlayerSprite.gfxOffset(PlayerSprite.Y_THROW, false, 0);
+        Asserts.that("投掷帧与站立帧不是同一张（否则下面几条测不出东西）",
+                throwGfx != standGfx, "都是 " + Integer.toHexString(standGfx));
+        Asserts.eq("投出次帧起显示投掷姿势", wp.player.gfxOffset, throwGfx);
+
+        int held = 0;
+        boolean heldAllFrames = true;
+        while (wp.player.fireballThrowTimer != 0 && held < 60) {
+            heldAllFrames &= wp.player.gfxOffset == throwGfx;
+            wp.step(Input.NONE);
+            held++;
+        }
+        Asserts.that("投掷期间每帧都保持投掷帧", heldAllFrames, "中途掉回常规姿势");
+        Asserts.that("投掷姿势持续多帧（不是一帧闪过）", held >= 2, "held=" + held);
+        Asserts.that("投掷姿势不超过一个动画周期", held <= wp.player.animTimerSet + 1,
+                "held=" + held + " animTimerSet=" + wp.player.animTimerSet);
+        Asserts.eq("投掷结束后自动回到常规姿势", wp.player.gfxOffset, standGfx);
     }
 }

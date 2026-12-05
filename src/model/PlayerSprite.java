@@ -134,9 +134,16 @@ public final class PlayerSprite {
      * @param absSpeed  {@code Player_XSpeedAbsolute}（0..$ff）
      * @param movingDir {@code Player_MovingDir}
      * @param facingDir {@code PlayerFacingDir}
+     * @param throwing  {@code FireballThrowingTimer != 0}：投掷姿势<b>覆盖</b>其它一切
+     *                  （asm:14492-14505 是先按常规姿势画完、再用 offset 7 重绘一遍，
+     *                  所以等价于这里的最高优先级）
      */
     public static int poseIndex(int state, boolean swim, boolean crouch, int xSpeed,
-                                int lrButtons, int absSpeed, int movingDir, int facingDir) {
+                                int lrButtons, int absSpeed, int movingDir, int facingDir,
+                                boolean throwing) {
+        if (throwing) {
+            return Y_THROW;     // asm:14500 ldy #$07
+        }
         if (state == 3) {
             return Y_CLIMB;
         }
@@ -183,6 +190,11 @@ public final class PlayerSprite {
      */
     public static int animationMode(int pose, int state, boolean climbMoving, boolean swimIdle) {
         if (state == 2) {
+            return MODE_HOLD;
+        }
+        if (pose == Y_THROW) {
+            // 投掷是「画完再覆盖」，不改 PlayerAnimCtrl（asm:14492-14505 只重绘精灵，
+            // 没有碰动画控制）。用 RESET 会让投掷结束后的走路帧从第 1 帧重来。
             return MODE_HOLD;
         }
         if (pose == Y_SWIM && swimIdle) {

@@ -346,6 +346,24 @@ public class World {
      */
     public final List<Item> items = new ArrayList<>();
 
+    /**
+     * 火球的两个专用槽，照 asm:6290-6293 {@code FireballCounter & 1} 选槽。
+     *
+     * <p><b>为什么是固定两个而不是列表</b>：原版同屏上限就是 2（回合交替复用同一个槽），
+     * 用 {@code Fireball[2]} 才能保证「第 3 颗投不出去」这个行为天然成立。
+     */
+    public final Fireball[] fireballs = {new Fireball(), new Fireball()};
+
+    /** asm:448 {@code FireballCounter}：每投一颗 +1，用 LSB 交替选槽。 */
+    public int fireballCounter;
+
+    /**
+     * asm:447 {@code FireballThrowingTimer}：投掷动作的显示计时。
+     *
+     * <p>非 0 时玩家画「投掷」姿势（asm:14492-14499），归零即恢复。
+     */
+    public int fireballThrowingTimer;
+
     /** 敌人对象流解析器，逐帧按「进入屏幕右边界」投放敌人（照 asm:7887 ProcessEnemyData）。 */
     private EnemySpawner enemySpawner;
 
@@ -465,9 +483,11 @@ public class World {
         stepBlockBump();
         // 6.6 顶块表现推进（碎砖飞散 / 空块上弹）
         stepBlockEffects();
+        // 6.7 火球投掷与推进（asm:6274 ProcFireball_Bubble，排在敌人推进之后）
+        stepFireballs();
         // 7. 道具/特效推进
         stepItems();
-        // 8. 实体间碰撞（玩家×敌人、玩家×道具、火球×敌人）
+        // 8. 实体间碰撞（玩家×敌人、玩家×道具；火球×敌人在 stepFireballs 内）
         stepEntityCollision();
         // 9. 事件入队（音效、计分、HUD 变更）
         stepEvents();
@@ -926,6 +946,96 @@ public class World {
             }
         }
         return 0;
+    }
+
+    // ---- 火球（asm:6274 ProcFireball_Bubble / asm:6328 FireballObjCore）----
+
+    /**
+     * 投掷火球 + 推进两颗火球。照 asm:6274 {@code ProcFireball_Bubble} 与 asm:6328 {@code FireballObjCore}。
+     *
+     * <p>投掷条件逐条照抄 asm:6276-6298，缺一不可：
+     * <ol>
+     *   <li>形态是火焰（{@code PlayerStatus == $02}）</li>
+     *   <li>B 键<b>本帧刚按下</b>——按住不放不会连发（{@code and PreviousA_B_Buttons}）</li>
+     *   <li>轮到的那颗火球槽是空的（{@code Fireball_State == 0}）——这就是同屏 2 颗的来源</li>
+     *   <li>玩家在地面高度（{@code Player_Y_HighPos} 减一为 0）</li>
+     *   <li>没蹲下、也没在爬（{@code Player_State != 3}）</li>
+     * </ol>
+     *
+     * <p><b>推进全部交给 {@link Fireball#step}</b>：重力、水平平移、落地反弹/爆炸、
+     * 出屏熄灭都在 asm:6348-6374 {@code RunFB} 里，放在 World 侧只会和 Fireball 里的
+     * 同一套判定重复；World 只负责「投掷」和「打敌人」两件 Fireball 看不到的事。
+     */
+    public void stepFireballs() {
+        // ---- 1. 投掷判定 ----
+        if (player.form == Player.Form.FIRE
+                && currentInput.run && !prevInput.run
+                // asm:6294-6296 {ldy Player_Y_HighPos / dey / bne}：玩家掉进坑里
+                // （y 已到屏幕下方之外，页号 ≥ 2）时不能投。纵向无滚动，页号就是 y 的高字节。
+                && Fixed.px(player.y) < 0x100
+                && !player.crouching
+                && player.playerState != Player.STATE_CLIMB) {
+            int slot = fireballCounter & 1;
+            Fireball fb = fireballs[slot];
+            if (!fb.active()) {
+                fb.spawnFrom(player, player.facingDir);
+                fireballCounter++;
+                // asm:6300-6304：投掷计时器 = 动画计时值，玩家动画计时器置为它减一
+                fireballThrowingTimer = player.animTimerSet;
+                player.fireballThrowTimer = player.animTimerSet;
+                player.animTimer = Math.max(0, player.animTimerSet - 1);
+                emit(Event.Type.SOUND, "fireball");
+            }
+        }
+
+        // ---- 2. 逐个推进 ----
+        for (Fireball fb : fireballs) {
+            if (!fb.active()) {
+                continue;
+            }
+            boolean wasExploding = fb.exploding();
+            fb.step(tileMap, camera.leftBound());
+            if (!wasExploding && fb.exploding()) {
+                // asm:12752-12757 InitFireballExplode：转爆炸态的同时塞 Sfx_Bump。
+                // Fireball 自己看不见事件队列，所以音在转换的那一帧由这里播一次。
+                emit(Event.Type.SOUND, "bump");
+            }
+            if (fb.exploding()) {
+                // 爆炸动画只是演出，不参与碰撞（asm:6330-6332 直接跳到 FireballExplosion）
+                continue;
+            }
+            // ---- 3. 打敌人（asm:11061 FireballEnemyCollision）----
+            // 隔帧判定：asm:11067-11069 {lda FrameCounter / lsr / bcs ExitFBallEnemy}，
+            // 与玩家×敌人同一条隔帧规则，故复用 enemyCollisionOnFrame。
+            if (!enemyCollisionOnFrame(frame)) {
+                continue;
+            }
+            for (Enemy e : enemies) {
+                if (!e.alive() || e.fireballProof()) {
+                    continue;
+                }
+                if (hitsEnemy(fb, e)) {
+                    e.kill(this);       // 内含 Sfx_EnemySmack 与 100/200 分结算
+                    fb.explode();
+                    break;
+                }
+            }
+        }
+    }
+
+    /**
+     * 火球盒与敌人盒是否相交（asm:11099 {@code SprObjectCollisionCore} 的等价判定）。
+     *
+     * <p>盒子口径与玩家×敌人判定完全一致：敌人坐标是左上角，火球盒取自
+     * asm:12777 的 {@code $06,$04,$0a,$08}（见 {@link Fireball#BOX_LEFT}）。
+     */
+    private static boolean hitsEnemy(Fireball fb, Enemy e) {
+        int eL = Fixed.px(e.x());
+        int eT = Fixed.px(e.y());
+        int eR = eL + e.boxWidth();
+        int eB = eT + e.boxHeight();
+        return fb.boxRight() > eL && fb.boxLeft() < eR
+                && fb.boxBottom() > eT && fb.boxTop() < eB;
     }
 
     /**
