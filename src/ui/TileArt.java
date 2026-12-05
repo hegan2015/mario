@@ -12,6 +12,12 @@ package ui;
  * 原始注释的转录）把 tile 号归类，再按类别手绘规则图形：砖块画砖缝、地面画石块、
  * 水管画管身与高光、金币画椭圆。这是<b>自绘</b>，不是从 ROM 复制点阵。
  *
+ * <p><b>覆盖范围</b>：四张 metatile 表（{@code Palette0_MTiles} 39 项、
+ * {@code Palette1_MTiles} 46 项、{@code Palette2_MTiles} 10 项、
+ * {@code Palette3_MTiles} 6 项）里出现的全部 tile 号都有专门图案，只有真正
+ * 未知的 tile 才落到 {@link Family#GENERIC}。{@code scratch/CoverProbe.java}
+ * 可以复核这个性质。
+ *
  * <p><b>调色板约束</b>：NES 硬件只把<b>索引 0</b> 强制成通用背景色
  * （{@link NesPalette#color} 里 {@code slot == 0} 走 {@code $3F00}），索引 3 是
  * 一个正常颜色。地面/地下/城堡关的地形子调色板里 3 号位恰好都是深色
@@ -28,30 +34,95 @@ public final class TileArt {
 
     /** 图块类别。分类依据是 {@link MetatileGraphics} 表内各条目的语义注释。 */
     private enum Family {
-        /** {@code $24} 空白 tile，原版用于隐藏块、空白块。 */
+        /** {@code $24/$35} 空白 tile，原版用于隐藏块、被顶掉后留空的砖块、云的挖空角。 */
         BLANK,
-        /** {@code $26} 天空填充，管身右半的上半格等。 */
+        /** {@code $26} 天空/水/岩浆填充，管身右半的上半格等。 */
         SKY,
         /** {@code $27} 纯黑实心，城堡窗洞、入口内部。 */
         DARK,
         /** {@code $45/$47} 可打碎砖块。 */
         BRICK,
-        /** {@code $b4-$b7} 地面石块（cracked rock terrain）。 */
+        /** {@code $b4-$b7} 地面石块；{@code $82-$85} 水下关的绿岩石块。 */
         ROCK,
-        /** {@code $ab-$ae} 立体实心块（阶梯、白墙）。 */
+        /** {@code $ab-$ae/$5d/$5e/$b0-$b3} 立体实心块（阶梯、白墙、云上关地形）。 */
         BLOCK3D,
-        /** {@code $53-$56} 金币。 */
+        /** {@code $53-$56} 问号块（内含金币 / 道具）。 */
+        QUESTION,
+        /** {@code $57-$5a} 已被顶过的空块。 */
+        EMPTY_BLOCK,
+        /** {@code $a5-$a8} 金币；{@code $c2-$c5} 水下金币。 */
         COIN,
-        /** {@code $60/$61/$64/$65} 水管管口。 */
-        PIPE_RIM,
-        /** {@code $68/$69} 水管管身。 */
-        PIPE_SHAFT,
-        /** {@code $a2/$a3} 旗杆杆身。 */
-        POLE,
-        /** {@code $9d/$9e} 城堡顶部（带垛口）。 */
+        /** {@code $60/$61/$64/$65} 纵向水管管口的左半。 */
+        PIPE_RIM_L,
+        /** {@code $62/$63/$66/$67} 纵向水管管口的右半。 */
+        PIPE_RIM_R,
+        /** {@code $68/$69} 纵向水管管身的左半。 */
+        PIPE_SHAFT_L,
+        /** {@code $6a} 纵向水管管身的右半。 */
+        PIPE_SHAFT_R,
+        /** {@code $86/$87/$8a/$8b} 横向水管管口的上排。 */
+        PIPE_H_RIM_TOP,
+        /** {@code $8e/$8f/$91/$92} 横向水管管口的下排。 */
+        PIPE_H_RIM_BOTTOM,
+        /** {@code $88/$8c} 横向水管管身的上排。 */
+        PIPE_H_SHAFT_TOP,
+        /** {@code $93} 横向水管管身的下排。 */
+        PIPE_H_SHAFT_BOTTOM,
+        /** {@code $89/$8d} 横向水管与纵向管接头处的上排。 */
+        PIPE_H_JOINT_TOP,
+        /** {@code $90/$94} 横向水管与纵向管接头处的下排。 */
+        PIPE_H_JOINT_BOTTOM,
+        /** {@code $b8/$b9} 树冠上缘。 */
+        TREE_TOP,
+        /** {@code $ba-$bd} 树冠下缘 / 矮树的实心部分。 */
+        TREE_BOTTOM,
+        /** {@code $4b-$51} 树干式平台（左缘、中段、右缘）。 */
+        LEDGE,
+        /** {@code $6b-$6f/$75/$76/$2c} 蘑菇平台的上缘。 */
+        MUSHROOM_TOP,
+        /** {@code $70-$74/$2d} 蘑菇平台的下缘与茎。 */
+        MUSHROOM_BOTTOM,
+        /** {@code $be/$bf} 树干。 */
+        TRUNK,
+        /** {@code $9d/$9e/$a9/$aa} 城堡顶部（带垛口）。 */
         CASTLE_TOP,
+        /** {@code $9b/$9c} 城堡门洞上缘。 */
+        CASTLE_ENTRANCE,
+        /** {@code $25/$36-$38} 云与灌木的主体（同一批点阵，靠调色板区分）。 */
+        FOLIAGE,
+        /** {@code $39-$3c} 云的下沿：倒置半椭圆，越往下越窄。 */
+        FOLIAGE_BOTTOM,
+        /** {@code $41} 水面 / 岩浆顶。 */
+        WATER,
+        /** {@code $99} 横绳。 */
+        ROPE,
+        /** {@code $a2/$a3} 旗杆杆身与竖绳。 */
+        POLE,
+        /** {@code $3e/$3f/$5b/$5c} 绳子上的滑轮。 */
+        PULLEY,
+        /** {@code $c0} 桥护栏、{@code $c1} 桥面、{@code $77/$79} 库巴桥。 */
+        BRIDGE,
+        /** {@code $80/$81/$a0/$a1} 栅栏。 */
+        FENCE,
+        /** {@code $c6-$cd} 子弹炮的炮管与炮口、{@code $2a/$40} 底座。 */
+        CANNON,
+        /** {@code $a4/$e9-$eb} 海草。 */
+        SEAPLANT,
+        /** {@code $7b-$7e} 斧头（城堡关出口）。 */
+        AXE,
+        /** {@code $52} 绿色矮桩。 */
+        STUMP,
+        /** {@code $7f} 链条。 */
+        CHAIN,
         /** {@code $2f/$3d} 旗杆顶球。 */
         BALL,
+        /**
+         * {@code $30-$34} 背景里的山。
+         *
+         * <p>32 关的 tilemap 里不出现这几个 tile（山是 {@link Renderer#drawBackground}
+         * 单独画的装饰），这里补全只是为了「四张表里每个 tile 都有图案」这条性质成立。
+         */
+        MOUNTAIN,
         /** 未收录的 tile，画通用带边框方块。 */
         GENERIC,
     }
@@ -59,18 +130,76 @@ public final class TileArt {
     /** 按 tile 号归类。范围全部出自 {@link MetatileGraphics} 的四张表。 */
     private static Family familyOf(int tile) {
         return switch (tile) {
+            // ── 空白与背景 ────────────────────────────────────────────
             case 0x24 -> Family.BLANK;
+            // $35 只出现在 cloud left / bush left 的右下格，是云与灌木左下角的
+            // 实心像素，不是空白；归进植被族才能让云的左端有形状。
+            case 0x35 -> Family.FOLIAGE;
             case 0x26 -> Family.SKY;
             case 0x27 -> Family.DARK;
+
+            // ── 砖 / 石块 / 方块 ──────────────────────────────────────
             case 0x45, 0x47 -> Family.BRICK;
-            case 0xb4, 0xb5, 0xb6, 0xb7 -> Family.ROCK;
-            case 0xab, 0xac, 0xad, 0xae -> Family.BLOCK3D;
-            case 0x53, 0x54, 0x55, 0x56 -> Family.COIN;
-            case 0x60, 0x61, 0x64, 0x65 -> Family.PIPE_RIM;
-            case 0x68, 0x69 -> Family.PIPE_SHAFT;
+            case 0xb4, 0xb5, 0xb6, 0xb7 -> Family.ROCK;      // cracked rock terrain
+            case 0x82, 0x83, 0x84, 0x85 -> Family.ROCK;      // water level green rock
+            case 0xab, 0xac, 0xad, 0xae,
+                 0x5d, 0x5e -> Family.BLOCK3D;               // 3-d block / white wall
+            case 0xb0, 0xb1, 0xb2, 0xb3 -> Family.BLOCK3D;   // cloud level terrain
+            case 0x53, 0x54, 0x55, 0x56 -> Family.QUESTION;  // question block
+            case 0x57, 0x58, 0x59, 0x5a -> Family.EMPTY_BLOCK;
+            case 0xa5, 0xa6, 0xa7, 0xa8,
+                 0xc2, 0xc3, 0xc4, 0xc5 -> Family.COIN;      // coin / underwater coin
+
+            // ── 纵向水管 ──────────────────────────────────────────────
+            case 0x60, 0x61, 0x64, 0x65 -> Family.PIPE_RIM_L;
+            case 0x62, 0x63, 0x66, 0x67 -> Family.PIPE_RIM_R;
+            case 0x68, 0x69 -> Family.PIPE_SHAFT_L;
+            case 0x6a -> Family.PIPE_SHAFT_R;
+
+            // ── 横向水管（水下关、1-2 的侧向管道）─────────────────────
+            case 0x86, 0x87, 0x8a, 0x8b -> Family.PIPE_H_RIM_TOP;
+            case 0x8e, 0x8f, 0x91, 0x92 -> Family.PIPE_H_RIM_BOTTOM;
+            case 0x88, 0x8c -> Family.PIPE_H_SHAFT_TOP;
+            case 0x93 -> Family.PIPE_H_SHAFT_BOTTOM;
+            case 0x89, 0x8d -> Family.PIPE_H_JOINT_TOP;
+            case 0x90, 0x94 -> Family.PIPE_H_JOINT_BOTTOM;
+
+            // ── 树 / 蘑菇平台 / 树干 ──────────────────────────────────
+            case 0xb8, 0xb9 -> Family.TREE_TOP;
+            case 0xba, 0xbb, 0xbc, 0xbd -> Family.TREE_BOTTOM;
+            case 0x4b, 0x4c, 0x4d, 0x4e, 0x4f, 0x50, 0x51 -> Family.LEDGE;
+            case 0x6b, 0x6c, 0x6d, 0x6e, 0x6f,
+                 0x75, 0x76, 0x2c -> Family.MUSHROOM_TOP;
+            case 0x70, 0x71, 0x72, 0x73, 0x74, 0x2d -> Family.MUSHROOM_BOTTOM;
+            case 0xbe, 0xbf -> Family.TRUNK;
+
+            // ── 城堡 ──────────────────────────────────────────────────
+            case 0x9d, 0x9e, 0xa9, 0xaa -> Family.CASTLE_TOP;
+            case 0x9b, 0x9c -> Family.CASTLE_ENTRANCE;
+
+            // ── 云 / 灌木 / 水 / 绳 / 滑轮 ────────────────────────────
+            case 0x25, 0x36, 0x37, 0x38 -> Family.FOLIAGE;
+            case 0x39, 0x3a, 0x3b, 0x3c -> Family.FOLIAGE_BOTTOM;
+            case 0x41 -> Family.WATER;
+            case 0x99 -> Family.ROPE;
             case 0xa2, 0xa3 -> Family.POLE;
-            case 0x9d, 0x9e -> Family.CASTLE_TOP;
+            case 0x3e, 0x3f, 0x5b, 0x5c -> Family.PULLEY;
+
+            // ── 桥 / 栅栏 / 炮 / 海草 ─────────────────────────────────
+            case 0xc0, 0xc1, 0x77, 0x79 -> Family.BRIDGE;
+            case 0x80, 0x81, 0xa0, 0xa1 -> Family.FENCE;
+            case 0x2a, 0x40,
+                 0xc6, 0xc7, 0xc8, 0xc9,
+                 0xca, 0xcb, 0xcc, 0xcd -> Family.CANNON;
+            case 0xa4, 0xe9, 0xea, 0xeb -> Family.SEAPLANT;
+
+            // ── 斧头 / 绿桩 / 链条 / 旗杆顶球 ─────────────────────────
+            case 0x7b, 0x7c, 0x7d, 0x7e -> Family.AXE;
+            case 0x52 -> Family.STUMP;
+            case 0x7f -> Family.CHAIN;
             case 0x2f, 0x3d -> Family.BALL;
+            case 0x30, 0x31, 0x32, 0x33, 0x34 -> Family.MOUNTAIN;
+
             default -> Family.GENERIC;
         };
     }
@@ -98,6 +227,39 @@ public final class TileArt {
             }
         }
         return out;
+    }
+
+    /** 叶簇 / 菌盖的错位条纹纹理：每隔 4 行一道亮纹，横向斜着错开。 */
+    private static int leaf(int gx, int gy) {
+        return (gy + gx / 3) % 4 == 0 ? 2 : 1;
+    }
+
+    /** 云 / 灌木的条纹比叶簇稀（每 5 行一道），免得云看起来像树冠。 */
+    private static int shadeOfFoliage(int gx, int gy) {
+        return (gy + gx / 3) % 5 == 0 ? 2 : 1;
+    }
+
+    /**
+     * 树冠 / 云 / 灌木共用的半椭圆范围：心在 metatile 下沿中点 (7.5, 16)，
+     * 横向半径 8、纵向半径 16。纵向按 16 缩放是关键——树冠的 tile
+     * （{@code $b8/$b9}）只落在 metatile 的<b>上</b>半格，若按圆形算半径，
+     * 上半格会整片落到圆外、画成空白。
+     */
+    private static boolean insideDome(int gx, int gy) {
+        double dx = (gx - 7.5) / 8.0;
+        double dy = (gy - 16.0) / 16.0;
+        return dx * dx + dy * dy <= 1.0;
+    }
+
+    /**
+     * 云下沿用的倒置半椭圆：心在 metatile 上沿中点 (7.5, 0)，
+     * 横向半径 8、纵向半径 16。云底那一行（{@code $39-$3c}）的 tile
+     * 全落在上半格，形状必须「上宽下窄」才收得住脚，正立椭圆会画成倒扣。
+     */
+    private static boolean insideDomeUpsideDown(int gx, int gy) {
+        double dx = (gx - 7.5) / 8.0;
+        double dy = gy / 16.0;
+        return dx * dx + dy * dy <= 1.0;
     }
 
     /** 单个像素的调色板索引。gx/gy 是 16×16 metatile 内的坐标。 */
@@ -136,6 +298,33 @@ public final class TileArt {
                 yield (gy <= 1 || gx <= 1) ? 1 : 2;
             }
 
+            // 问号块：外框 + 左上高光 + 中间一个「?」（用索引 0 在亮底上挖出笔画）
+            case QUESTION -> {
+                if (gy == 0 || gx == 0 || gy == 15 || gx == 15) {
+                    yield 3;
+                }
+                if (gy == 1 || gx == 1) {
+                    yield 2;
+                }
+                boolean hook =
+                        (gy == 4 && gx >= 6 && gx <= 9)
+                        || ((gy == 5 || gy == 6) && (gx == 9 || gx == 10))
+                        || (gy == 7 && gx >= 7 && gx <= 9)
+                        || ((gy == 8 || gy == 9) && gx == 7)
+                        || (gy == 11 && gx == 7);
+                yield hook ? 0 : 1;
+            }
+
+            // 用过的问号块：外框 + 一道十字凹槽，和问号块在画面上能分开
+            case EMPTY_BLOCK -> {
+                if (gy == 0 || gx == 0 || gy == 15 || gx == 15) {
+                    yield 3;
+                }
+                boolean notch = ((gy == 5 || gy == 6) && gx >= 4 && gx <= 11)
+                        || (gx == 7 && gy >= 5 && gy <= 10);
+                yield notch ? 3 : 1;
+            }
+
             // 金币：16×16 内的椭圆，中间留一道竖向暗槽
             case COIN -> {
                 double dx = (gx - 7.5) / 5.0;
@@ -146,37 +335,341 @@ public final class TileArt {
                 yield Math.abs(gx - 7.5) < 1.5 ? 2 : 1;
             }
 
-            // 水管管口：上 4 行是管口的粗边，下面是管身；左侧竖向高光，两侧描边
-            case PIPE_RIM -> {
-                if (gx == 0 || gx == 15 || gy == 4) {
-                    yield 3;                     // 两侧描边 + 管口与管身的分界
+            // 纵向管口左半：上 3 行是管口的粗边，gy==3 是分界；管身从 gx=2 起，
+            // gx 0/1 在分界以下让出背景（管口比管身宽 2px）。
+            case PIPE_RIM_L -> {
+                if (gy == 3) {
+                    yield 3;                     // 管口与管身的分界
                 }
-                yield (gx >= 2 && gx <= 4) ? 2 : 1;   // 竖向高光
+                if (gx <= 1) {
+                    yield gy < 3 ? 3 : 0;         // 粗边外沿 / 管身左侧让位
+                }
+                if (gy >= 4 && gx == 2) {
+                    yield 3;                     // 管身左描边
+                }
+                if (gx >= 3 && gx <= 5) {
+                    yield 2;                     // 竖向高光
+                }
+                yield 1;
             }
 
-            case PIPE_SHAFT -> {
-                if (gx == 0 || gx == 15) {
+            // 纵向管口右半：整个图案左右镜像
+            case PIPE_RIM_R -> {
+                if (gy == 3) {
                     yield 3;
                 }
-                yield (gx >= 2 && gx <= 4) ? 2 : 1;
+                if (gx >= 14) {
+                    yield gy < 3 ? 3 : 0;
+                }
+                if (gy >= 4 && gx == 13) {
+                    yield 3;
+                }
+                if (gx >= 10 && gx <= 12) {
+                    yield 2;
+                }
+                yield 1;
             }
 
-            // 旗杆杆身：正中一根 2px 宽的杆
-            case POLE -> (gx == 7 || gx == 8) ? 1 : 0;
+            case PIPE_SHAFT_L -> {
+                if (gx <= 1) {
+                    yield 0;
+                }
+                if (gx == 2) {
+                    yield 3;
+                }
+                if (gx >= 3 && gx <= 5) {
+                    yield 2;
+                }
+                yield 1;
+            }
 
-            // 城堡顶部：上 4 行是垛口（隔 4px 一个缺口），下面接砖墙
+            case PIPE_SHAFT_R -> {
+                if (gx >= 14) {
+                    yield 0;
+                }
+                if (gx == 13) {
+                    yield 3;
+                }
+                if (gx >= 10 && gx <= 12) {
+                    yield 2;
+                }
+                yield 1;
+            }
+
+            // 横向管口上排：顶部 3 行是粗边，左右端面描边，下面用水平条纹表现环形纹
+            case PIPE_H_RIM_TOP -> {
+                if (gy == 0 || gx == 0 || gx == 15) {
+                    yield 3;
+                }
+                if (gy <= 2) {
+                    yield 2;
+                }
+                if (gy == 3) {
+                    yield 3;
+                }
+                yield gy % 4 == 0 ? 2 : 1;
+            }
+
+            // 横向管口下排：上下镜像
+            case PIPE_H_RIM_BOTTOM -> {
+                if (gy == 15 || gx == 0 || gx == 15) {
+                    yield 3;
+                }
+                if (gy >= 13) {
+                    yield 2;
+                }
+                if (gy == 12) {
+                    yield 3;
+                }
+                yield gy % 4 == 0 ? 2 : 1;
+            }
+
+            // 横向管身上排：管身比管口窄，上 4 行让出背景；左右与相邻 metatile
+            // 连续，不能描边（否则管道每 16px 冒出一道竖线）
+            case PIPE_H_SHAFT_TOP -> {
+                if (gy < 4) {
+                    yield 0;
+                }
+                if (gy == 4) {
+                    yield 3;
+                }
+                if (gy <= 6) {
+                    yield 2;
+                }
+                yield 1;
+            }
+
+            // 横向管身下排：镜像
+            case PIPE_H_SHAFT_BOTTOM -> {
+                if (gy > 11) {
+                    yield 0;
+                }
+                if (gy == 11) {
+                    yield 3;
+                }
+                if (gy >= 9) {
+                    yield 2;
+                }
+                yield 1;
+            }
+
+            // 横纵管接头：换成竖向条纹，和管口的水平条纹区分开
+            case PIPE_H_JOINT_TOP -> {
+                if (gy == 0 || gx == 15) {
+                    yield 3;
+                }
+                if (gy <= 2) {
+                    yield 2;
+                }
+                if (gy == 3) {
+                    yield 3;
+                }
+                yield gx % 4 == 0 ? 2 : 1;
+            }
+
+            case PIPE_H_JOINT_BOTTOM -> {
+                if (gy == 15 || gx == 15) {
+                    yield 3;
+                }
+                if (gy >= 13) {
+                    yield 2;
+                }
+                if (gy == 12) {
+                    yield 3;
+                }
+                yield gx % 4 == 0 ? 2 : 1;
+            }
+
+            // 树冠上缘：以 metatile 底部为心的半椭圆，弧外露天空。
+            // 圆心必须落在下方、且 gy 方向按 16 缩放，否则只覆盖下半格
+            // （$b8/$b9 落在 metatile 的<b>上</b>半格）会出现整片空白。
+            case TREE_TOP -> insideDome(gx, gy) ? leaf(gx, gy) : 0;
+
+            // 树冠下缘：整块实心，底边压一道深色
+            case TREE_BOTTOM -> gy == 15 ? 3 : leaf(gx, gy);
+
+            // 树干平台：左/右端由 tile 号决定要不要描边；上半主体色、下半亮色
+            case LEDGE -> {
+                boolean leftEnd = tile == 0x4b || tile == 0x4c;
+                boolean rightEnd = tile == 0x50 || tile == 0x51;
+                if (gy == 0) {
+                    yield 3;
+                }
+                if (leftEnd && gx <= 1) {
+                    yield 3;
+                }
+                if (rightEnd && gx >= 14) {
+                    yield 3;
+                }
+                yield gy >= 9 ? 2 : 1;
+            }
+
+            // 蘑菇平台上缘：同样用半椭圆（$6b-$6f/$75/$76 都在 metatile 上半格）
+            case MUSHROOM_TOP -> {
+                double dx = (gx - 7.5) / 8.0;
+                double dy = (gy - 16.0) / 14.0;
+                yield dx * dx + dy * dy > 1.0 ? 0 : leaf(gx, gy);
+            }
+
+            // 蘑菇平台下缘：帽檐两侧收进，底边压深色
+            case MUSHROOM_BOTTOM -> {
+                if (gy >= 13 && (gx <= 2 || gx >= 13)) {
+                    yield 0;
+                }
+                if (gy == 15) {
+                    yield 3;
+                }
+                yield leaf(gx, gy);
+            }
+
+            // 树干：竖向木纹，两侧描边
+            case TRUNK -> {
+                if (gx <= 1 || gx >= 14) {
+                    yield 3;
+                }
+                yield (gx == 4 || gx == 11) ? 3 : 1;
+            }
+
+            // 城堡顶部：上 4 行是垛口（隔 4px 一个缺口），下面接墙
             case CASTLE_TOP -> {
                 if (gy < 4) {
                     yield (gx % 8) < 4 ? 1 : 0;
                 }
-                yield gy == 4 ? 3 : 1;
+                if (gy == 4) {
+                    yield 3;
+                }
+                // $a9/$aa 是带砖纹的版本，砖缝让它在画面上和 $9d/$9e 分得开
+                if (tile == 0xa9 || tile == 0xaa) {
+                    if (gy % 4 == 0) {
+                        yield 3;
+                    }
+                    yield gy % 4 == 1 ? 2 : 1;
+                }
+                yield 1;
             }
+
+            // 城堡门洞上缘：中间一个半圆拱挖空，两侧是砖墙
+            case CASTLE_ENTRANCE -> {
+                double dx = gx - 7.5;
+                double dy = gy - 8.0;
+                yield dx * dx + dy * dy <= 56.0 ? 1 : 3;   // 拱内纯黑，拱外砖墙
+            }
+
+            // 云与灌木：与树冠同一个半椭圆，下半格压深色当阴影
+            case FOLIAGE -> insideDome(gx, gy) ? (gy >= 14 ? 3 : shadeOfFoliage(gx, gy)) : 0;
+            // 云的下沿（$39-$3c 落在云底行的上半格）：倒置半椭圆，越往下越窄
+            case FOLIAGE_BOTTOM -> insideDomeUpsideDown(gx, gy)
+                    ? (gy >= 14 ? 3 : shadeOfFoliage(gx, gy)) : 0;
+
+            // 水面 / 岩浆顶：顶上一道深色，下面三层波浪高光
+            case WATER -> {
+                if (gy == 0) {
+                    yield 3;
+                }
+                yield gy <= 3 ? 2 : 1;
+            }
+
+            // 横绳：正中一根 2px 粗的绳
+            case ROPE -> (gy == 3 || gy == 4) ? 1 : 0;
+
+            // 旗杆杆身 / 竖绳：正中一根 2px 宽的杆
+            case POLE -> (gx == 7 || gx == 8) ? 1 : 0;
+
+            // 滑轮：$3e/$3f 画在右半格，$5b/$5c 画在左半格，圆心跟着半边定
+            case PULLEY -> {
+                double cx = (tile == 0x3e || tile == 0x3f) ? 11.5 : 3.5;
+                double dx = gx - cx;
+                double dy = gy - 7.5;
+                double r = dx * dx + dy * dy;
+                if (r > 42.25) {
+                    yield 0;                     // 半径 6.5 之外是背景
+                }
+                yield r > 16.0 ? 1 : 3;          // 轮圈 / 轮心
+            }
+
+            // 桥：$c0 是护栏（竖栏杆），其余是桥面（上亮下深）
+            case BRIDGE -> {
+                if (tile == 0xc0) {
+                    yield gx % 4 == 1 ? 1 : 0;
+                }
+                if (gy >= 12) {
+                    yield 3;
+                }
+                yield gy <= 2 ? 2 : 1;
+            }
+
+            // 栅栏：立柱 + 上下两道横杆，中间镂空
+            case FENCE -> {
+                if (gx % 4 == 0) {
+                    yield 1;
+                }
+                yield (gy == 3 || gy == 11) ? 2 : 0;
+            }
+
+            // 子弹炮：$2a/$40 是底座，$ca-$cd 是炮口，$c6-$c9 是炮管
+            case CANNON -> {
+                if (tile == 0x2a || tile == 0x40) {
+                    if (gy >= 12) {
+                        yield 3;
+                    }
+                    yield gy >= 8 ? 2 : 1;
+                }
+                if (gy == 0 || gy == 15) {
+                    yield 3;                     // 炮身上下描边
+                }
+                if (gy <= 2) {
+                    yield 2;                     // 顶部高光
+                }
+                yield gx % 6 == 0 ? 3 : 1;       // 炮管分段竖纹
+            }
+
+            // 海草：一根左右摆动的水草，根部压深色
+            case SEAPLANT -> {
+                if (gy == 15) {
+                    yield 3;
+                }
+                double swing = Math.sin((gy + gx) * 0.5) * 1.5;
+                yield Math.abs(gx - 7.5 + swing) > 3.5 ? 0 : leaf(gx, gy);
+            }
+
+            // 斧头：左边木柄，右边半圆斧刃
+            case AXE -> {
+                if (gx <= 6) {
+                    yield (gy >= 7 && gy <= 9) ? 1 : 0;
+                }
+                double dx = gx - 6.0;
+                double dy = gy - 8.0;
+                yield dx * dx + dy * dy <= 36.0 ? 2 : 0;
+            }
+
+            // 绿色矮桩：稀疏的横向木纹，两侧描边
+            case STUMP -> {
+                if (gx <= 1 || gx >= 14) {
+                    yield 3;
+                }
+                yield (gy == 0 || gy == 7 || gy == 15) ? 3 : 1;
+            }
+
+            // 链条：一串竖向环
+            case CHAIN -> (gx >= 5 && gx <= 10 && gy % 6 < 4) ? 1 : 0;
 
             // 旗杆顶球：球心在 (7.5, 11.5)、半径 4.5 的圆
             case BALL -> {
                 double dx = gx - 7.5;
                 double dy = gy - 11.5;
                 yield dx * dx + dy * dy <= 20.25 ? 1 : 0;
+            }
+
+            // 背景里的山：斜坡向内的实心区域，斜边压一道亮色。
+            // 同一个 $30 会同时出现在 metatile 的左下格与右上格，所以斜坡必须用
+            // 对角线（gy + gx）切，用 gy - gx 会让右上格整片落空。
+            case MOUNTAIN -> {
+                int d = switch (tile) {
+                    case 0x33 -> gy - gx;            // 山的右坡：右下三角
+                    case 0x34 -> 1;                  // 山脚：整块实心
+                    default -> gy + gx - 16;         // $30/$31/$32：左下三角
+                };
+                yield d > 0 ? (d == 1 ? 2 : 1) : 0;
             }
 
             // 通用方块：带边框，并按 tile 号在不同位置打一个缺口，保证不同 tile 可区分

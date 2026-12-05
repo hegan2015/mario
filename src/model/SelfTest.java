@@ -28,6 +28,7 @@ public final class SelfTest {
         tileCollision();
         cameraFollow();
         areaDecode11();
+        areaScenery();
         enemyStream11();
         levelAddressing();
         levelLoading();
@@ -849,7 +850,7 @@ public final class SelfTest {
         // ---- 基础地形：overworld 地面填第 11/12 行 ----
         Asserts.eq("第 11 行地形 metatile", m.tileAt(0, 11), 0x54);
         Asserts.eq("第 12 行地形 metatile", m.tileAt(0, 12), 0x54);
-        Asserts.eq("第 10 行仍为空", m.tileAt(0, 10), 0);
+        Asserts.eq("第 10 行地面以上为空（该列无背景装饰）", m.tileAt(5, 10), 0);
 
         // ---- 三个坑：Hole_Empty 的 length+1 语义 ----
         Asserts.eq("坑 1 首列", m.tileAt(69, 11), 0);
@@ -932,6 +933,81 @@ public final class SelfTest {
         Asserts.that("管道可站", m.collisionAt(57, 7) == TileMap.Collision.SOLID, "");
         Asserts.that("砖块可撞碎", m.collisionAt(20, 7) == TileMap.Collision.BREAKABLE, "");
         Asserts.that("坑里可穿过", m.collisionAt(69, 11) == TileMap.Collision.PASSABLE, "");
+    }
+
+    /**
+     * 背景/前景装饰（{@link AreaDecoder}，asm:3082-3226 {@code RenderSceneryTerrain}）。
+     *
+     * <p>为什么必须单测：头部解出的 {@code backgroundScenery} 早先全工程没有消费者，
+     * 1-1 的天空里既没有云也没有山和灌木——字节解对了，画面却是空的。
+     * 期望值取自 asm:3085 {@code BackSceneryData} 的 1-1 用到的页 0 段。
+     */
+    private static void areaScenery() {
+        System.out.println("[AreaDecoder] 背景/前景装饰");
+
+        // ---- 1-1：头部 $50 $21 → 背景=2（山与灌木），前景=0 ----
+        AreaDecoder.Result r = AreaDecoder.decode(Levels.L_GROUND_AREA6.clone(), Levels.AREA_TYPE_GROUND);
+        Asserts.eq("1-1 背景装饰类型", r.backgroundScenery, 2);
+        Asserts.eq("1-1 前景装饰类型", r.foregroundScenery, 0);
+        TileMap m = r.tileMap;
+
+        // 山：第 0-4 列，图案表一项连写 3 行
+        Asserts.eq("山左首行为空（表项 $00）", m.tileAt(0, 9), 0);
+        Asserts.eq("山左自第 10 行起", m.tileAt(0, 10), 0x05);
+        Asserts.eq("山中顶行", m.tileAt(2, 8), 0x07);
+        Asserts.eq("山中中行", m.tileAt(2, 9), 0x06);
+        Asserts.eq("山中底行", m.tileAt(2, 10), 0x0a);
+        Asserts.eq("山右顶行", m.tileAt(3, 9), 0x08);
+        Asserts.eq("山右底行", m.tileAt(3, 10), 0x09);
+        Asserts.eq("地形盖住装饰（第 11 行仍是地面）", m.tileAt(0, 11), 0x54);
+
+        // 云：第 8-10 列，占第 1-2 行
+        Asserts.eq("云左", m.tileAt(8, 1), 0x80);
+        Asserts.eq("云左第二行", m.tileAt(8, 2), 0x83);
+        Asserts.eq("云中", m.tileAt(9, 1), 0x81);
+        Asserts.eq("云右", m.tileAt(10, 1), 0x82);
+
+        // 灌木：第 11-15 列，只画第 10 行
+        Asserts.eq("灌木左", m.tileAt(11, 10), 0x02);
+        Asserts.eq("灌木中", m.tileAt(12, 10), 0x03);
+        Asserts.eq("灌木右", m.tileAt(15, 10), 0x04);
+
+        Asserts.that("山不挡人", m.collisionAt(0, 10) == TileMap.Collision.PASSABLE,
+                "collision=" + m.collisionAt(0, 10));
+        Asserts.that("云不挡人", m.collisionAt(8, 1) == TileMap.Collision.PASSABLE,
+                "collision=" + m.collisionAt(8, 1));
+
+        // ---- 远景按「页 % 3」循环：页 3 回到页 0 的数据（asm:3168-3181） ----
+        // 头部 $00 $10：地形控制 0（不铺地板）、背景=1（云）；随后翻到页 3 并放一个
+        // 只改滚动锁的 no-op 对象（行 13、b1=$45 → 下标 39），用来把关卡撑到 4 页。
+        byte[] clouds = {0x00, 0x10, (byte) 0x0d, (byte) 0x23, (byte) 0x0d, (byte) 0x45, (byte) 0xfd};
+        TileMap c = AreaDecoder.decode(clouds, Levels.AREA_TYPE_GROUND).tileMap;
+        Asserts.eq("云数据列数（4 页）", c.width(), 64);
+        Asserts.eq("页 0 第 0 列（云右，自第 9 行）", c.tileAt(0, 9), 0x82);
+        Asserts.eq("页 0 第 0 列第二行", c.tileAt(0, 10), 0x85);
+        Asserts.eq("页 0 第 3 列（云左，自第 1 行）", c.tileAt(3, 1), 0x80);
+        Asserts.eq("页 1 第 16 列无装饰（表项 $00）", c.tileAt(16, 0), 0);
+        Asserts.eq("页 1 第 18 列（第 0 行起）", c.tileAt(18, 0), 0x80);
+        Asserts.eq("页 2 第 35 列（自第 5 行）", c.tileAt(35, 5), 0x80);
+        Asserts.eq("页 3 复用页 0", c.tileAt(48, 9), 0x82);
+
+        // ---- 前景装饰：头部最低 3 位 = 1 即「水中」，整列铺水面与水 ----
+        byte[] water = {0x01, 0x01, (byte) 0xfd};
+        AreaDecoder.Result wr = AreaDecoder.decode(water, AreaAddress.TYPE_WATER);
+        TileMap w = wr.tileMap;
+        Asserts.eq("水中前景类型", wr.foregroundScenery, 1);
+        Asserts.eq("第 0 行是水面线", w.tileAt(0, 0), 0x86);
+        Asserts.eq("第 1 行是水", w.tileAt(0, 1), 0x87);
+        Asserts.eq("第 10 行仍是水", w.tileAt(0, 10), 0x87);
+        Asserts.eq("地形盖住前景（第 11 行仍是水底地形）", w.tileAt(0, 11), 0x69);
+        Asserts.that("水不挡人", w.collisionAt(0, 0) == TileMap.Collision.PASSABLE,
+                "collision=" + w.collisionAt(0, 0));
+
+        // ---- 最低 3 位 >= 4 归 BackgroundColorCtrl，不算前景装饰（asm:4404-4412） ----
+        byte[] colorCtrl = {0x07, 0x00, (byte) 0xfd};
+        AreaDecoder.Result cc = AreaDecoder.decode(colorCtrl, Levels.AREA_TYPE_GROUND);
+        Asserts.eq("d2-d0=7 不算前景装饰", cc.foregroundScenery, 0);
+        Asserts.eq("d2-d0=7 不往缓冲写东西", cc.tileMap.tileAt(0, 0), 0);
     }
 
     /**

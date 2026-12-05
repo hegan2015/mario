@@ -239,6 +239,80 @@ public final class AreaDecoder {
     /** 吊桥长度被原版固定为 12（asm:4032 {@code ldy #$0c}），共 13 列。 */
     private static final int CASTLE_BRIDGE_COLUMNS = 13;
 
+    // ---- 背景 / 前景装饰（asm:3082-3226 {@code RenderSceneryTerrain}） ----
+
+    /** 远景装饰最多写到第 10 行：原版 {@code cpy #$0b} 即停（asm:3203）。 */
+    private static final int SCENERY_ROW_LIMIT = 11;
+    /** 每种远景占 48 字节：3 页 × 16 列，页号按 {@code 页 % 3} 循环。asm:3082 {@code BSceneDataOffsets} */
+    private static final int[] B_SCENE_DATA_OFFSETS = {0x00, 0x30, 0x60};
+
+    /** 远景数据：低 4 位是图案编号（1-12，从 1 起算），高 4 位是起始行；0 表示本列无装饰。asm:3085 */
+    private static final int[] BACK_SCENERY_DATA = {
+            // 云：页 0
+            0x93, 0x00, 0x00, 0x11, 0x12, 0x12, 0x13, 0x00,
+            0x00, 0x51, 0x52, 0x53, 0x00, 0x00, 0x00, 0x00,
+            // 云：页 1
+            0x00, 0x00, 0x01, 0x02, 0x02, 0x03, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00, 0x91, 0x92, 0x93, 0x00,
+            // 云：页 2
+            0x00, 0x00, 0x00, 0x51, 0x52, 0x53, 0x41, 0x42,
+            0x43, 0x00, 0x00, 0x00, 0x00, 0x00, 0x91, 0x92,
+            // 山与灌木：页 0
+            0x97, 0x87, 0x88, 0x89, 0x99, 0x00, 0x00, 0x00,
+            0x11, 0x12, 0x13, 0xa4, 0xa5, 0xa5, 0xa5, 0xa6,
+            // 山与灌木：页 1
+            0x97, 0x98, 0x99, 0x01, 0x02, 0x03, 0x00, 0xa4,
+            0xa5, 0xa6, 0x00, 0x11, 0x12, 0x12, 0x12, 0x13,
+            // 山与灌木：页 2
+            0x00, 0x00, 0x00, 0x00, 0x01, 0x02, 0x02, 0x03,
+            0x00, 0xa4, 0xa5, 0xa5, 0xa6, 0x00, 0x00, 0x00,
+            // 树与栅栏：页 0
+            0x11, 0x12, 0x12, 0x13, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x9c, 0x00, 0x8b, 0xaa, 0xaa,
+            // 树与栅栏：页 1
+            0xaa, 0xaa, 0x11, 0x12, 0x13, 0x8b, 0x00, 0x9c,
+            0x9c, 0x00, 0x00, 0x01, 0x02, 0x03, 0x11, 0x12,
+            // 树与栅栏：页 2
+            0x12, 0x13, 0x00, 0x00, 0x00, 0x00, 0xaa, 0xaa,
+            0x9c, 0xaa, 0x00, 0x8b, 0x00, 0x01, 0x02, 0x03
+    };
+
+    /**
+     * 图案编号 → 自上而下 3 行的 metatile。asm:3107 {@code BackSceneryMetatiles}
+     *
+     * <p>表里大量 0：原版照样写进刚清空的缓冲，等价于「这行不写」。
+     */
+    private static final int[] BACK_SCENERY_METATILES = {
+            0x80, 0x83, 0x00, // 云 左
+            0x81, 0x84, 0x00, // 云 中
+            0x82, 0x85, 0x00, // 云 右
+            0x02, 0x00, 0x00, // 灌木 左
+            0x03, 0x00, 0x00, // 灌木 中
+            0x04, 0x00, 0x00, // 灌木 右
+            0x00, 0x05, 0x06, // 山 左
+            0x07, 0x06, 0x0a, // 山 中
+            0x00, 0x08, 0x09, // 山 右
+            0x4d, 0x00, 0x00, // 栅栏
+            0x0d, 0x0f, 0x4e, // 高树
+            0x0e, 0x4e, 0x4e  // 矮树
+    };
+
+    /** 三种前景各自的表基址，每种 13 字节（整列写满）。asm:3121 {@code FSceneDataOffsets} */
+    private static final int[] F_SCENE_DATA_OFFSETS = {0x00, 0x0d, 0x1a};
+
+    /** 前景装饰：按行 0-12 整列写，0 表示该行不写。asm:3124 {@code ForeSceneryData} */
+    private static final int[] FORE_SCENERY_DATA = {
+            // 水中
+            0x86, 0x87, 0x87, 0x87, 0x87, 0x87, 0x87,
+            0x87, 0x87, 0x87, 0x87, 0x69, 0x69,
+            // 城堡内墙
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x45, 0x47,
+            0x47, 0x47, 0x47, 0x47, 0x00, 0x00,
+            // 水面之上
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00, 0x86, 0x87
+    };
+
     /** 城堡吊桥在第几行（供 {@link World} 的塌桥推进读取）。 */
     static int castleBridgeRow() {
         return CASTLE_BRIDGE_ROW;
@@ -278,21 +352,25 @@ public final class AreaDecoder {
         public final int playerEntrance;
         /** 头部第二字节低 4 位：地形控制（决定地板/天花板行数）。 */
         public final int terrainControl;
-        /** 头部第二字节 d5-d4：背景装饰类型。 */
+        /** 头部第二字节 d5-d4：背景装饰类型（1 云 / 2 山与灌木 / 3 树与栅栏 / 0 无）。 */
         public final int backgroundScenery;
+        /** 头部第一字节 d2-d0：前景装饰类型（1 水中 / 2 城堡内墙 / 3 水面之上 / 0 无）。 */
+        public final int foregroundScenery;
         /** 头部第二字节 d7-d6：区域样式（3 表示云上关）。 */
         public final int areaStyle;
         /** 旗杆所在列，没有旗杆时为 -1。 */
         public final int flagpoleColumn;
 
         Result(TileMap tileMap, int widthTiles, int timerSetting, int playerEntrance,
-               int terrainControl, int backgroundScenery, int areaStyle, int flagpoleColumn) {
+               int terrainControl, int backgroundScenery, int foregroundScenery,
+               int areaStyle, int flagpoleColumn) {
             this.tileMap = tileMap;
             this.widthTiles = widthTiles;
             this.timerSetting = timerSetting;
             this.playerEntrance = playerEntrance;
             this.terrainControl = terrainControl;
             this.backgroundScenery = backgroundScenery;
+            this.foregroundScenery = foregroundScenery;
             this.areaStyle = areaStyle;
             this.flagpoleColumn = flagpoleColumn;
         }
@@ -314,6 +392,11 @@ public final class AreaDecoder {
         int h1 = areaData[1] & 0xff;
         int timerSetting = (h0 & 0xc0) >> 6;
         int playerEntrance = (h0 & 0x38) >> 3;
+        // asm:4404-4412：低 3 位 < 4 才是前景装饰，>= 4 归 BackgroundColorCtrl（本工程未实现配色控制）
+        int foregroundScenery = h0 & 0x07;
+        if (foregroundScenery >= 4) {
+            foregroundScenery = 0;
+        }
         int terrainControl = h1 & 0x0f;
         int backgroundScenery = (h1 & 0x30) >> 4;
         int areaStyle = (h1 & 0xc0) >> 6;
@@ -360,8 +443,53 @@ public final class AreaDecoder {
                 map.setTile(tx, ty, mt, collisionOf(mt));
             }
         }
+        // 装饰最后写、只填仍空着的格：等价于原版每列「远景 → 前景 → 地形 → 对象」的覆盖顺序。
+        renderScenery(map, backgroundScenery, foregroundScenery);
         return new Result(map, width, timerSetting, playerEntrance,
-                terrainControl, backgroundScenery, areaStyle, flagpole);
+                terrainControl, backgroundScenery, foregroundScenery, areaStyle, flagpole);
+    }
+
+    /**
+     * 背景/前景装饰。asm:3160-3226 {@code RenderSceneryTerrain}
+     *
+     * <p>原版每列都重清 {@code MetatileBuffer} 再依次写远景、前景、地形，
+     * 所以装饰只出现在地形与对象没占到的地方；这里最后统一补一遍即可等价。
+     * 装饰不参与原版的块缓冲下限过滤（asm:3268），它只影响画面、不影响碰撞，
+     * 因此直接落到 {@link TileMap} 上，碰撞取 {@link #collisionOf} 的结果（多数是 PASSABLE）。
+     */
+    private static void renderScenery(TileMap map, int backgroundScenery, int foregroundScenery) {
+        if (backgroundScenery > 0 && backgroundScenery <= B_SCENE_DATA_OFFSETS.length) {
+            int base = B_SCENE_DATA_OFFSETS[backgroundScenery - 1];
+            for (int col = 0; col < map.width(); col++) {
+                // 原版只记住当前页号与页内列号：远景表按「页 % 3」每 16 列一段循环
+                int index = base + (col / 16 % 3) * 16 + col % 16;
+                int cell = BACK_SCENERY_DATA[index];
+                if (cell == 0) {
+                    continue;
+                }
+                int offset = ((cell & 0x0f) - 1) * 3;
+                int row = cell >> 4;
+                // 原版从 (低 4 位 - 1) * 3 起连写 3 个字节，写满 3 格或写到第 11 行就停（asm:3199-3206）
+                for (int i = 0; i < 3 && row < SCENERY_ROW_LIMIT; i++, row++, offset++) {
+                    putScenery(map, col, row, BACK_SCENERY_METATILES[offset]);
+                }
+            }
+        }
+        if (foregroundScenery > 0 && foregroundScenery <= F_SCENE_DATA_OFFSETS.length) {
+            int offset = F_SCENE_DATA_OFFSETS[foregroundScenery - 1];
+            for (int col = 0; col < map.width(); col++) {
+                for (int row = 0; row < ROWS; row++) {
+                    putScenery(map, col, row, FORE_SCENERY_DATA[offset + row]);
+                }
+            }
+        }
+    }
+
+    private static void putScenery(TileMap map, int col, int row, int metatile) {
+        if (metatile == 0 || map.tileAt(col, row) != 0) {
+            return;
+        }
+        map.setTile(col, row, metatile, collisionOf(metatile));
     }
 
     // ------------------------------------------------------------------

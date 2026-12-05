@@ -60,6 +60,7 @@ public final class UiSelfTest {
         nextAreaLoaded();
         statusBarIsBlack();
         enemiesAndItemsDrawn();
+        sceneryDrawn();
         fireballsDrawn();
         chrLoadDecoding();
         chrBytesParsing();
@@ -598,8 +599,15 @@ public final class UiSelfTest {
                 Level.Exit.FLAGPOLE, false, 0, java.util.List.<byte[]>of(), map);
     }
 
-    /** 一个非 0 的地面 metatile 号（$00 是空洞，会被 drawTiles 跳过）。 */
-    private static final int GROUND_MT = 0b00_000010;
+    /**
+     * 一个非 0 的地面 metatile 号（$00 是空洞，会被 drawTiles 跳过）。
+     *
+     * <p>取 {@code Palette1_MTiles} 第 20 项 {@code cracked rock terrain}
+     * （{@code $b4/$b6/$b5/$b7}）。原先用的是 bush left（{@code $24/$35}）——
+     * 那两块在原版注释里就是 blank，手绘后整屏同色，「手绘表有多种颜色」这条
+     * 断言会因为测试自己选的方块而假失败。
+     */
+    private static final int GROUND_MT = 0b01_010100;
 
     private static Level level(Level.Background bg) {
         return new Level(1, 1, bg, Camera.ScrollLock.NONE,
@@ -727,7 +735,9 @@ public final class UiSelfTest {
         World w = new World(model.LevelLoader.load(1, 1));
 
         BufferedImage empty = r.render(w);
-        int bg = empty.getRGB(2, 200);
+        // 取色点必须在「一定没有瓦片」的天空行：背景装饰会占到第 8-10 行
+        //（1-1 第 0 列就有山的左斜面），原先取 y=200 会采到山的颜色。
+        int bg = empty.getRGB(2, 40);
         check("未放敌人时对照区为空", countNotColor(empty, 92, 108, 192, 208, bg) == 0,
                 "已有 " + countNotColor(empty, 92, 108, 192, 208, bg) + " 个非背景像素");
 
@@ -779,6 +789,35 @@ public final class UiSelfTest {
                 !java.util.Arrays.equals(EnemyArt.koopa(0), EnemyArt.shell()), "点阵相同");
         check("Goomba 两个动画相位不同",
                 !java.util.Arrays.equals(EnemyArt.goomba(0), EnemyArt.goomba(1)), "点阵相同");
+    }
+
+    /**
+     * 背景装饰（云 / 山 / 灌木）必须真的画到屏幕上。
+     *
+     * <p>数据层解出的 {@code backgroundScenery} 早先没有消费者，1-1 的天空一片空白，
+     * 而 {@code TileArt} 里云的图案一直是现成的——解出来却没人用。这里按 asm:3085
+     * 的 1-1 页 0 段钉住位置：云在第 8-10 列第 1-2 行，山在第 0-4 列第 8-10 行，
+     * 灌木在第 11-15 列第 10 行。
+     */
+    private static void sceneryDrawn() {
+        System.out.println("[Renderer] 背景装饰");
+        Renderer r = new Renderer(ChrSheet.placeholder(256));
+        BufferedImage img = r.render(new World(model.LevelLoader.load(1, 1)));
+        int sky = img.getRGB(240, 40);
+
+        // 世界 y = 32 + 行 × 16，所以第 1 行是 48..64、第 10 行是 192..208。
+        int clouds = countNotColor(img, 128, 176, 48, 80, sky);
+        check("云画在第 8-10 列第 1-2 行", clouds > 200, "云像素=" + clouds);
+        int hill = countNotColor(img, 0, 80, 160, 192, sky);
+        check("山画在第 0-4 列第 8-9 行", hill > 200, "山像素=" + hill);
+        int bushes = countNotColor(img, 176, 256, 192, 208, sky);
+        check("灌木画在第 11-15 列第 10 行", bushes > 80, "灌木像素=" + bushes);
+        // 云 $80 与灌木 $02 的 tile 号在 ROM 里就是同一组（$24,$24,$24,$35），
+        // 靠调色板组分开：云走 Palette2（asm:2217）、灌木走 Palette0（asm:2130）。
+        // 所以这里断言的是「调色板组不同」，抄错表会让两条都落到同一组。
+        check("云 $80 与灌木 $02 调色板组不同",
+                MetatileGraphics.paletteGroup(0x80) == 2 && MetatileGraphics.paletteGroup(0x02) == 0,
+                "组=" + MetatileGraphics.paletteGroup(0x80) + "/" + MetatileGraphics.paletteGroup(0x02));
     }
 
     /**
@@ -1328,8 +1367,11 @@ public final class UiSelfTest {
     private static void metatilesLookDifferent() {
         System.out.println("[ChrSheet] metatile 图案可区分");
         ChrSheet chr = ChrSheet.placeholder(256);
-        int[] mts = {0x54, 0x51, 0x61, 0xc0, 0x10};
-        String[] names = {"地面石块", "砖块", "立体实心块", "金币", "水管口"};
+        // 0xc2 = Palette3 第 2 项 coin（$a5,$a7,$a6,$a8）；
+        // 0xc0 = Palette3 第 0 项 question block（$53-$56）。这两个是不同东西：
+        // 早先把 $53-$56 当成金币画椭圆，问号块因此在画面上变成一枚硬币。
+        int[] mts = {0x54, 0x51, 0x61, 0xc2, 0xc0, 0x10};
+        String[] names = {"地面石块", "砖块", "立体实心块", "金币", "问号块", "水管口"};
         Map<String, String> sigs = new LinkedHashMap<>();
         for (int i = 0; i < mts.length; i++) {
             sigs.put(names[i], signature(chr, mts[i]));
@@ -1349,6 +1391,27 @@ public final class UiSelfTest {
         // 金币是悬空物，四角必须是透明
         check("金币四角透明", sigs.get("金币").charAt(0) == '0',
                 "金币图案左上角不是透明");
+        // 问号块是实心方块：四角有描边、正中不透明，而且不能画成一枚硬币
+        String q = sigs.get("问号块");
+        check("问号块四角不透明", q.charAt(0) != '0', "问号块左上角是透明，像悬空物");
+        check("问号块正中是实体", q.charAt(8 * 16 + 8) != '0', "问号块中心透明");
+
+        // 四张 metatile 表里出现的每个 tile 都必须有专门手绘图案。
+        // 早先 89/118 个实际出现的 tile 落到 GENERIC（通用带边框方块），
+        // 管道右半、树台、横向管道、城堡门窗在画面上全是同一种灰块。
+        int missing = 0;
+        StringBuilder miss = new StringBuilder();
+        for (int g = 0; g < 4; g++) {
+            for (int i = 0; i < MetatileGraphics.countOf(g); i++) {
+                for (int tile : MetatileGraphics.tiles((g << 6) | i)) {
+                    if (!TileArt.hasArt(tile)) {
+                        missing++;
+                        miss.append(String.format("$%02x ", tile));
+                    }
+                }
+            }
+        }
+        check("四张表的每个 tile 都有专门图案", missing == 0, "仍走占位：" + miss);
     }
 
     /** 把 metatile 的 4 个 8×8 图块按 TL/BL/TR/BR 拼成 16×16 索引签名。 */

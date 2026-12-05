@@ -33,11 +33,12 @@
 | 音乐数据 | 20 header + 1349 字节字节池 + 8/8/33 索引表 | `python3 tools/gen_songs.py`（末行应为 1349 字节 / 20 header） |
 | 敌人行为 | Goomba/Koopa 的踩踏、踢壳、扁帧数等 | `src/model/SelfTest.java` 对应断言 |
 | 计分与经济 | 踩踏连锁、金币、1UP、顶块 | 同上 |
+| 背景/前景装饰 | `BSceneDataOffsets`/`BackSceneryData`/`BackSceneryMetatiles`/`FSceneDataOffsets`/`ForeSceneryData` 逐项抄入（asm:3082-3160） | `src/model/AreaDecoder.java` 的 `areaScenery` 自测 + `Renderer` 侧像素计数 |
 
 自测现状（`sh run.sh --test`）：
 
 ```
-逻辑内核 619 / 差分比对器 25 / 渲染 212 / 音乐层 145     失败 0
+逻辑内核 737 / 差分比对器 25 / 渲染 237 / 音乐层 245     失败 0
 ```
 
 ---
