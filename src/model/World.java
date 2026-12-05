@@ -47,6 +47,12 @@ public class World {
     /** 浮空数字（踩敌得分提示），对应原版 6 槽位的 {@code FloateyNum_*}（asm:1284）。 */
     public final List<FloateyNum> floateyNums = new ArrayList<>();
 
+    /** 顶碎砖块飞出的碎砖（纯表现，asm:7417 {@code SpawnBrickChunks}）。 */
+    public final List<BrickChunk> brickChunks = new ArrayList<>();
+
+    /** 正在上弹的块（纯表现，asm:7483 {@code BouncingBlockHandler}）。 */
+    public final List<BlockBump> blockBumps = new ArrayList<>();
+
     /** 关卡剩余时间（游戏内单位）。初值取自关卡头部 GameTimerSetting。 */
     public int timeLeft;
 
@@ -457,6 +463,8 @@ public class World {
         stepFloateyNums();
         // 6.5 顶块反应（砖块击碎 / 问号块出物 / 金币）
         stepBlockBump();
+        // 6.6 顶块表现推进（碎砖飞散 / 空块上弹）
+        stepBlockEffects();
         // 7. 道具/特效推进
         stepItems();
         // 8. 实体间碰撞（玩家×敌人、玩家×道具、火球×敌人）
@@ -907,12 +915,47 @@ public class World {
     }
 
     /**
+     * 某块当前的上弹偏移（逻辑像素，0 表示没在弹）。
+     *
+     * <p>渲染层据此把整块上移，而不是再画一个块——见 {@link BlockBump} 的类注释。
+     */
+    public int bumpOffsetPx(int tileX, int tileY) {
+        for (BlockBump b : blockBumps) {
+            if (b.tileX() == tileX && b.tileY() == tileY) {
+                return b.offsetPx();
+            }
+        }
+        return 0;
+    }
+
+    /**
+     * 顶块表现层推进：碎砖飞散与空块上弹。
+     *
+     * <p>放在 {@code stepBlockBump} 之后：本帧刚生成的碎砖/顶块也要当帧走一步，
+     * 否则第一帧停在原位、肉眼能看出迟滞。
+     */
+    public void stepBlockEffects() {
+        for (BrickChunk c : brickChunks) {
+            c.step();
+        }
+        brickChunks.removeIf(c -> !c.alive());
+        for (BlockBump b : blockBumps) {
+            b.step();
+        }
+        blockBumps.removeIf(b -> !b.alive());
+    }
+
+    /** 已用过的空块 metatile（asm:7270 出物后写回的 {@code $c4}）。 */
+    private static final int USED_BLOCK_TILE = 0xc4;
+
+    /**
      * 顶块反应：照 asm:4180 {@code QuestionBlock} 与 asm:12200 附近的块缓冲语义。
      *
      * <p>问号块 {@code $c0/$c1} 出物后变空块 {@code $c4}；隐藏金币 {@code $5f} 同理；
      * 砖块（{@code BREAKABLE}）大 Mario 顶碎、小 Mario 只弹。金币满 100 加一命。
      */
-    protected void stepBlockBump() {
+    /** 顶块判定。{@code public} 是为了让 ui 层的渲染自测能直接触发一次顶砖（同包外不可见会挡住回归）。 */
+    public void stepBlockBump() {
         int tx = player.headBumpTx;
         int ty = player.headBumpTy;
         if (tx < 0 || ty < 0) {
@@ -961,12 +1004,22 @@ public class World {
             default -> {
                 if (tileMap.collisionAt(tx, ty) == TileMap.Collision.BREAKABLE) {
                     if (player.form == Player.Form.SMALL) {
+                        // 小马里奥顶不碎：块原地弹一下（asm:7483 BouncingBlockHandler）
+                        blockBumps.add(new BlockBump(tx, ty));
                         emit(Event.Type.SOUND, "bump");
                     } else {
                         tileMap.setTile(tx, ty, 0, TileMap.Collision.PASSABLE);
                         score += 50;
+                        // 4 片碎砖飞散（asm:7417 SpawnBrickChunks）
+                        brickChunks.addAll(List.of(
+                                BrickChunk.shatter(tx * 16, blockTopPx(ty))));
                         emit(Event.Type.SOUND, "breakblock");
                     }
+                } else if (tile == USED_BLOCK_TILE) {
+                    // 已用过的空块（$c4）仍是 block object，顶到照样弹一下，
+                    // 否则玩家会以为按键没生效。地面/水管不是 block object，不弹。
+                    blockBumps.add(new BlockBump(tx, ty));
+                    emit(Event.Type.SOUND, "bump");
                 }
             }
         }

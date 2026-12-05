@@ -47,6 +47,7 @@ public final class UiSelfTest {
         placeholderChrVaries();
         metatilesLookDifferent();
         tileScaling();
+        brickEffectsDrawn();
         gameAdvancesWhenImplemented();
         hudLayout();
         fontAbstraction();
@@ -603,6 +604,59 @@ public final class UiSelfTest {
         return new Level(1, 1, bg, Camera.ScrollLock.NONE,
                 Level.Exit.FLAGPOLE, false, 0,
                 java.util.List.<byte[]>of(), new TileMap(32, 15));
+    }
+
+    /**
+     * 顶砖的视觉反馈必须真的画到画面上，而不只是模型里多了个对象。
+     *
+     * <p>回归的是「砖块一帧内直接消失、上方零像素变化」那个 bug：修复前
+     * 大马里奥顶碎砖只有 11 个像素变化（就是砖本身没了），小马里奥顶砖<b>0</b> 个变化。
+     */
+    private static void brickEffectsDrawn() {
+        System.out.println("[Renderer] 顶砖的碎片与上弹");
+        Renderer r = new Renderer(ChrSheet.placeholder(256));
+        int bx = 8, by = 8;
+
+        World big = new World(level(Level.Background.OVERWORLD));
+        big.player.form = Player.Form.BIG;
+        big.tileMap.setTile(bx, by, 0x51, TileMap.Collision.BREAKABLE);
+        BufferedImage before = r.render(big);
+        big.player.headBumpTx = bx;
+        big.player.headBumpTy = by;
+        big.stepBlockBump();
+        for (int i = 0; i < 3; i++) {
+            big.stepBlockEffects();
+        }
+        BufferedImage after = r.render(big);
+        check("顶碎砖后画面有明显变化（砖没了 + 碎片飞出）",
+                countDiff(before, after) > 300, "变化像素=" + countDiff(before, after));
+
+        World small = new World(level(Level.Background.OVERWORLD));
+        small.player.form = Player.Form.SMALL;
+        small.tileMap.setTile(bx, by, 0x51, TileMap.Collision.BREAKABLE);
+        BufferedImage b0 = r.render(small);
+        small.player.headBumpTx = bx;
+        small.player.headBumpTy = by;
+        small.stepBlockBump();
+        for (int i = 0; i < 3; i++) {
+            small.stepBlockEffects();
+        }
+        BufferedImage b1 = r.render(small);
+        check("小马里奥顶砖：砖块整体上移而非消失",
+                countDiff(b0, b1) > 300 && small.tileMap.tileAt(bx, by) == 0x51,
+                "变化像素=" + countDiff(b0, b1) + " tile=" + small.tileMap.tileAt(bx, by));
+    }
+
+    private static int countDiff(BufferedImage a, BufferedImage b) {
+        int d = 0;
+        for (int y = 0; y < a.getHeight(); y++) {
+            for (int x = 0; x < a.getWidth(); x++) {
+                if (a.getRGB(x, y) != b.getRGB(x, y)) {
+                    d++;
+                }
+            }
+        }
+        return d;
     }
 
     private static void renderProducesCorrectSize() {
@@ -1460,6 +1514,36 @@ public final class UiSelfTest {
         done.nextStage = done.level.stage();
         gc.tick();
         check("通关 8 世界时不切关", gc.currentWorld() == done, "gameComplete 却切了关");
+
+        oneUpJingleRestoresBgm();
+    }
+
+    /**
+     * 1-up 短曲播完后必须接回区域 BGM。
+     *
+     * <p>回归的是这个 bug：{@code case "oneup"} 曾直接映射到 {@code Song.VICTORY}
+     * 却不做恢复，吃绿蘑菇或金币满 100 之后，33 段地面 BGM 被 385 帧的胜利短曲
+     * <b>永久</b>顶掉（{@code play()} 是整通道换曲，没有叠加）。
+     */
+    private static void oneUpJingleRestoresBgm() {
+        MarioGame g = new MarioGame();
+        World w = g.currentWorld();
+        check("地面关开局是 33 段 BGM", g.music().segmentCount() == 33,
+                "segments=" + g.music().segmentCount());
+
+        w.events.add(new World.Event(World.Event.Type.SOUND, "oneup"));
+        g.playPendingEvents();
+        check("1-up 先播胜利短曲", g.music().segmentCount() == 1,
+                "segments=" + g.music().segmentCount());
+
+        // Song.VICTORY 实测 385 帧，跑够 420 帧确保短曲自然播完。
+        // tickFrame 要自己推：测试里没调 start()，音频线程没起，不推就永远播不完。
+        for (int i = 0; i < 420; i++) {
+            g.music().tickFrame();
+            g.tick();
+        }
+        check("1-up 短曲播完接回地面 BGM", g.music().segmentCount() == 33,
+                "segments=" + g.music().segmentCount() + "，BGM 被顶掉后没接回来");
     }
 
     /** 指定行带里有没有纯白像素：遮罩把底下压暗后，纯白只可能来自后画的文字。 */

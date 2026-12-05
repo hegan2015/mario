@@ -244,6 +244,7 @@ public final class MarioGame extends JPanel {
         eventCursor = 0;
         victoryMessageNo = -1;
         clock.reset();
+        resumeAreaMusicAfterJingle = false;   // 重开新一局，上一局的 1-up 待接标志必须清掉
         music.stop();
         music = audio.MusicPlayer.forSong(areaSongOf(world.level));
         music.start();
@@ -280,6 +281,7 @@ public final class MarioGame extends JPanel {
         eventCursor = 0;
         victoryMessageNo = -1;
         clock.reset();
+        resumeAreaMusicAfterJingle = false;   // 新关卡自带新 BGM，旧的待接标志作废
         music.stop();
         music = audio.MusicPlayer.forSong(areaSongOf(world.level));
         music.start();
@@ -307,6 +309,7 @@ public final class MarioGame extends JPanel {
         Input in = new Input(left, right, up, down, run, jump);
         advanceWorld(world, steps, in);
         playPendingEvents();
+        resumeAreaMusicIfJingleDone();
         // 过关（旗杆/斧头演出全部走完）→ 自动进下一关。gameComplete 是打通 8 世界，
         // 停在通关画面上不切，理由见 loadNextArea 注释。
         if (world.areaComplete && !world.gameComplete) {
@@ -340,6 +343,29 @@ public final class MarioGame extends JPanel {
     /** World 用这个前缀上报 VictoryMode 文案号，见 {@code World#stepVictoryMessages}。 */
     private static final String HUD_VICTORY_PREFIX = "victoryMessage=";
 
+    /**
+     * 1-up 短曲播完后是否要接回区域 BGM。
+     *
+     * <p>不接就会永久停在胜利曲上：{@code music.play()} 是<b>整条通道换曲</b>，
+     * 没有「音效叠加」的概念。原版 1-up 走独立的方波2 音效通道，BGM 不受影响，
+     * 本作只有一条配乐通道，只能靠「短曲播完再换回来」模拟。
+     */
+    private boolean resumeAreaMusicAfterJingle;
+
+    /**
+     * 1-up 短曲播完后接回当前区域的 BGM。
+     *
+     * <p>判据用 {@code music.finished()} 而不是写死帧数：曲长由曲目数据决定
+     * （实测 {@code Song.VICTORY} 385 帧），写死会在换曲目数据后失效。
+     */
+    private void resumeAreaMusicIfJingleDone() {
+        if (!resumeAreaMusicAfterJingle || !music.finished()) {
+            return;
+        }
+        resumeAreaMusicAfterJingle = false;
+        music.play(areaSongOf(world.level));
+    }
+
     /** 声音事件 → 配乐。只处理有对应曲子的，音效留给音频层后续接入。 */
     private void applySound(String detail) {
         switch (detail) {
@@ -351,7 +377,13 @@ public final class MarioGame extends JPanel {
                     music.play(audio.MusicPlayer.Song.LEVEL_COMPLETE);
             case "timeup" -> music.play(audio.MusicPlayer.Song.TIME_UP);
             case "starpower" -> music.play(audio.MusicPlayer.Song.AREA_STAR);
-            case "oneup", "victory" -> music.play(audio.MusicPlayer.Song.VICTORY);
+            // 1-up 只是<b>短音效</b>，不该顶掉区域 BGM（原版 asm:1302 Sfx_ExtraLife 走方波2，
+            // BGM 照常继续）。这里播完 385 帧的胜利短曲后必须接回 BGM，见 resumeAreaMusic。
+            case "oneup" -> {
+                music.play(audio.MusicPlayer.Song.VICTORY);
+                resumeAreaMusicAfterJingle = true;
+            }
+            case "victory" -> music.play(audio.MusicPlayer.Song.VICTORY);
             // asm:1139-1140 EndOfCastleMusic：斧头塌桥后进 VictoryMode 时播的曲子。
             case "winCastle" -> music.play(audio.MusicPlayer.Song.WIN_CASTLE);
             default -> { }        // 其余是短音效（币、踩、碎砖），不占配乐通道

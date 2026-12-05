@@ -3,6 +3,7 @@ package ui;
 import java.awt.image.BufferedImage;
 
 import model.Camera;
+import model.BrickChunk;
 import model.Enemy;
 import model.Fixed;
 import model.FloateyNum;
@@ -65,6 +66,7 @@ public final class Renderer {
         // 敌人与道具画在瓦片之上、玩家之下：玩家踩在 Goomba 头上时应该被画在上面。
         // 原版的 OAM 优先级也是玩家（$00-$07）高于敌人（$0e 之后）。
         drawItems(img, world);
+        drawBrickChunks(img, world);
         drawEnemies(img, world);
         drawPlayer(img, world);
         drawFloateyNums(img, world);
@@ -233,8 +235,11 @@ public final class Renderer {
                     continue; // $00 是空洞 metatile（asm:3909 附近），跳过
                 }
                 int dx = tx * tile - (leftPx % tile);
+                int dy = PLAYFIELD_TOP + ty * tile;
+                // 正在上弹的块整体上移，见 BlockBump 类注释
+                dy += world.bumpOffsetPx(worldTileX, ty);
                 // metatile 号 → 2×2 个 tile 号 + 调色板组，全部来自 asm（MetatileGraphics）
-                chr.drawMetatile(img, mt, dx, PLAYFIELD_TOP + ty * tile, tile);
+                chr.drawMetatile(img, mt, dx, dy, tile);
             }
         }
     }
@@ -345,6 +350,42 @@ public final class Renderer {
      * <p>{@code Item.x/y} 是<b>世界像素</b>且与 TileMap 同一逻辑空间
      * （行 11 的砖块顶 = 208），所以屏幕 y 直接取 {@code topPx()}。
      */
+    /**
+     * 某块被顶碎时飞出的 4 片碎砖。
+     *
+     * <p>碎砖在原版是独立的 block object 精灵（tile {@code $84}、调色板 3，
+     * asm:14163 {@code DrawBrickChunks}），不在瓦片表里，所以单独画一遍。
+     * 颜色沿用砖块的橙色，尺寸 8×8（一块砖的四分之一）。
+     */
+    private void drawBrickChunks(BufferedImage img, World world) {
+        int left = world.camera.leftBound();
+        for (BrickChunk c : world.brickChunks) {
+            int y = c.topPx();
+            drawChunkPiece(img, c.leftPieceX() - left, y);
+            drawChunkPiece(img, c.rightPieceX() - left, y);
+        }
+    }
+
+    /** 画 8×8 的一片碎砖。 */
+    private void drawChunkPiece(BufferedImage img, int sx, int sy) {
+        for (int y = 0; y < 8; y++) {
+            int ty = sy + y;
+            if (ty < 0 || ty >= SCREEN_H) {
+                continue;
+            }
+            for (int x = 0; x < 8; x++) {
+                int tx = sx + x;
+                if (tx < 0 || tx >= SCREEN_W) {
+                    continue;
+                }
+                img.setRGB(tx, ty, BRICK_CHUNK_COLOR);
+            }
+        }
+    }
+
+    /** 碎砖颜色（砖块橙色）。 */
+    private static final int BRICK_CHUNK_COLOR = 0xffc84c0c;
+
     private void drawItems(BufferedImage img, World world) {
         int left = world.camera.leftBound();
         for (Item it : world.items) {

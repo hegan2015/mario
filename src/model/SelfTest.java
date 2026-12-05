@@ -45,6 +45,7 @@ public final class SelfTest {
         respawnRestoresAreaMusic();
         powerUpItems();
         flagRaiseAndNextArea();
+        brickShatterAndBump();
 
         System.exit(Asserts.summary());
     }
@@ -1970,6 +1971,85 @@ public final class SelfTest {
      * <p>数值全部来自 asm:7126 {@code SetupPowerUp} 与 asm:11244
      * {@code HandlePowerUpCollision}，不是编的。
      */
+    /**
+     * 顶砖的表现层：大马里奥顶碎砖要飞出碎块（asm:7380 {@code BrickShatter} →
+     * asm:7417 {@code SpawnBrickChunks}），小马里奥只把砖顶得上弹（asm:7482
+     * {@code BouncingBlockHandler}）。
+     *
+     * <p><b>回归的是「零反馈」这个 bug</b>：修复前砖块在一帧内直接置 0，
+     * 上方既没有碎块也没有位移，实测 20 帧内像素变化为 0。
+     */
+    private static void brickShatterAndBump() {
+        System.out.println("[World] 顶砖的视觉反馈");
+
+        // 找 1-1 里第一块可顶碎的砖
+        World w = new World(LevelLoader.load(1, 1));
+        int bx = -1, by = -1;
+        outer:
+        for (int ty = 0; ty < w.tileMap.height(); ty++) {
+            for (int tx = 0; tx < w.tileMap.width(); tx++) {
+                if (w.tileMap.collisionAt(tx, ty) == TileMap.Collision.BREAKABLE) {
+                    bx = tx;
+                    by = ty;
+                    break outer;
+                }
+            }
+        }
+        Asserts.that("1-1 里能找到可顶碎的砖", bx >= 0, "没找到 BREAKABLE 瓦片");
+
+        // 大马里奥：砖碎，飞出两列碎块
+        w.player.form = Player.Form.BIG;
+        w.player.headBumpTx = bx;
+        w.player.headBumpTy = by;
+        w.stepBlockBump();
+        Asserts.eq("顶碎后砖块被移除", w.tileMap.collisionAt(bx, by).name(), "PASSABLE");
+        Asserts.eq("碎块对象数 = 2（每对象画左右各一片 = 4 片）", w.brickChunks.size(), 2);
+
+        BrickChunk top = w.brickChunks.get(0);
+        BrickChunk bottom = w.brickChunks.get(1);
+        Asserts.that("下面那片的初速比上面那片的绝对值小（$fa 与 $fc）",
+                top.vy() < bottom.vy(), "top.vy=" + top.vy() + " bottom.vy=" + bottom.vy());
+
+        int ox = bx * 16;
+        int y0 = top.topPx();
+        // 左右两片必须向相反方向分开：原版只给一个左移速度，右片靠镜像摆放
+        Asserts.eq("起始时左片在原位", top.leftPieceX(), ox);
+        Asserts.eq("起始时右片 = 原位 + 6（asm:14200 的 +6 偏移）", top.rightPieceX(), ox + 6);
+
+        w.stepBlockEffects();
+        Asserts.that("左片向左移动", top.leftPieceX() < ox, "left=" + top.leftPieceX());
+        Asserts.that("右片向右移动", top.rightPieceX() > ox + 6, "right=" + top.rightPieceX());
+        Asserts.that("碎块向上飞", top.topPx() < y0, "y " + y0 + " -> " + top.topPx());
+
+        // 落到屏幕外必须被回收，否则碎块会永久堆积
+        int guard = 0;
+        while (!w.brickChunks.isEmpty() && guard++ < 400) {
+            w.stepBlockEffects();
+        }
+        Asserts.that("碎块落地后被回收", w.brickChunks.isEmpty(), "还剩 " + w.brickChunks.size() + " 个");
+
+        // 小马里奥：砖不碎，但要上弹一下再落回
+        World small = new World(LevelLoader.load(1, 1));
+        small.player.form = Player.Form.SMALL;
+        small.player.headBumpTx = bx;
+        small.player.headBumpTy = by;
+        small.stepBlockBump();
+        Asserts.eq("小马里奥顶不碎砖", small.tileMap.collisionAt(bx, by).name(), "BREAKABLE");
+        Asserts.eq("小马里奥顶砖：产生 1 个上弹对象", small.blockBumps.size(), 1);
+        Asserts.eq("上弹起点无位移", small.bumpOffsetPx(bx, by), 0);
+
+        small.stepBlockEffects();
+        Asserts.that("上弹后砖块向上位移（负值）", small.bumpOffsetPx(bx, by) < 0,
+                "offset=" + small.bumpOffsetPx(bx, by));
+
+        guard = 0;
+        while (!small.blockBumps.isEmpty() && guard++ < 200) {
+            small.stepBlockEffects();
+        }
+        Asserts.that("上弹结束后砖块回原位", small.bumpOffsetPx(bx, by) == 0,
+                "offset=" + small.bumpOffsetPx(bx, by));
+    }
+
     private static void powerUpItems() {
         System.out.println("[World] 道具实体");
 
