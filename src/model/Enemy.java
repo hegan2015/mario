@@ -29,6 +29,19 @@ public interface Enemy {
     /** 是否存活。 */
     boolean alive();
 
+    /**
+     * 是否已被消灭——含「正在播放死亡/压扁动画、尚未从列表移除」的过渡态。
+     *
+     * <p>与 {@link #alive()} 的区别：Goomba 被踩后先进入 {@code flatTimer} 压扁倒计时，
+     * 这段时间 {@code alive()} 仍为 {@code true}（还要继续画），但对玩家而言它已经被消灭了。
+     * 统计击杀数必须用这个口径，否则踩死 Goomba 一个都记不上。
+     *
+     * <p>默认等于 {@code !alive()}；有过渡态的敌人覆写。
+     */
+    default boolean defeated() {
+        return !alive();
+    }
+
     /** 推进一帧，自己决定怎么动。 */
     void step(World w);
 

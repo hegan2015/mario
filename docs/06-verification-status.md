@@ -98,3 +98,25 @@ DiffRunner.Result r = DiffRunner.compare(baseline.header, baseline.rows, actual.
 - 生成器注释里记着已经踩过的坑（`gen_area_data.py` 的 `L_`/`E_` 前缀与终止符截断、
   `gen_songs.py` 的 unused space 边界）。改脚本前必须读完，否则会重新踩一遍。
 - 新增物理/敌人常量时，注释里**必须带 `asm:行号`**。没有行号的数值不接受。
+  唯一例外是 §6 列出的「有意偏离复刻」项，它们必须 `CUSTOM` 标注并在此登记。
+
+## 6. 有意偏离复刻的清单
+
+这一节记的是**明知与原版不同、由用户明确要求**的改动。它们没有 `asm:行号` 可引，
+所以不适用 §5 的硬约束；但必须在此登记，否则会被后来的复核当成移植错误「修回去」。
+
+| 项 | 原版行为（已核实） | 本作行为 | 位置 |
+|---|---|---|---|
+| 过关烟花发数 | `GameTimerFireworks`（`asm:10467-10481`）**只看游戏时间末位**：1→1 发、3→3 发、6→6 发，其余不放。`FireworksCounter` 在全反汇编里只有 5 处引用（定义 + `asm:8640/8653/10479/10525`），**没有任何一处读命数、死亡数、金币数或击杀数**。 | 在时间末位基数上叠加：本关无死亡 +2、每击杀 10 敌 +1（最多 +2）、金币 ≥20 枚 +1，合计封顶 6 发，为 0 则不放。 | `World.stepGameTimerFireworks()`、常量 `FW_*` |
+
+**为什么封顶 6**：爆炸位置表 `FireworksXPosData`/`FireworksYPosData`（`asm:8627-8632`）
+各只有 6 项，且取位公式是 `idx = fireworksCounter + fireworksState`。令
+`fireworksState = 6 - 发数`，N 发正好用掉表末尾 N 项——这正是原版 `ldy #$05/#$03/#$00`
+在做的事（它自注 "possibly not necessary"）。发数一旦超过 6，这张表就映射不出位置。
+
+**新增的统计量**（原版无对应符号，仅服务于上述自定义规则）：
+- `World.deaths`：在 `killPlayer()` 里累加，`DYING` 状态下的重复调用不重复计数。
+  重生于同一区域时**不清零**——否则「本关无死亡」加成永远成立，规则失去意义。
+- `World.killCount`：用 `Enemy.defeated()` 的前后状态对比判定，踩扁 `Goomba`（`flatTimer`
+  倒数中，`alive` 仍为 true）计入，踩行走的 `Koopa` 只是缩壳、**不计入**。
+

@@ -56,6 +56,12 @@ public final class Goomba implements Enemy {
     /** 是否已被踩扁（仍在「扁」状态倒计时中）。 */
     public boolean flattened() { return flatTimer > 0; }
 
+    /**
+     * 被踩扁即算已消灭：压扁倒计时期间 {@link #alive()} 仍是 {@code true}
+     * （还要继续画那个扁片），但对玩家来说这只 Goomba 已经不存在了。
+     */
+    @Override public boolean defeated() { return !alive || flatTimer > 0; }
+
     @Override public boolean stompable() { return alive && flatTimer == 0; }
 
     @Override public int boxWidth() { return BOX_W; }

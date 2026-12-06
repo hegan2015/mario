@@ -74,6 +74,24 @@ public class World {
     public int lives = 2;
 
     /**
+     * 本关累计死亡次数（<b>自定义规则</b>，非原版字段，原版无对应符号）。
+     *
+     * <p>只给烟花发数公式用，见 {@link #stepGameTimerFireworks}。在 {@link #killPlayer()}
+     * 里 +1，<b>重生（{@link #respawn()}）不清零</b>——否则「死过一次就再也扣不到分」，
+     * 这个惩罚项等于白设。换关时随新 {@code World} 实例自然归零。
+     */
+    public int deaths;
+
+    /**
+     * 本关累计消灭敌人数（<b>自定义规则</b>，非原版字段）。
+     *
+     * <p>口径是「敌人被永久消灭」，用 {@link Enemy#defeated()} 判定，所以
+     * <b>踩出龟壳不算</b>（那只是缩壳，之后还能再打）而踩死 Goomba 算。
+     * 同样只在换关时归零。
+     */
+    public int killCount;
+
+    /**
      * 连踩计数 = 原版 {@code StompChainCounter}（{@code $0484}）。
      * 每踩一个 +1（asm:11503），玩家落地即清零（asm:12021）。
      */
@@ -801,13 +819,17 @@ public class World {
             // 1) 踢壳，asm:11347-11374。必须在踩踏判定之前：原版这段走 ExPEC 直接返回，
             //    既不给 -4 反弹，也不进 ChkForPlayerInjury。
             if (e.stompKicksShell()) {
+                boolean wasDefeated = e.defeated();
                 e.stomp(this);
+                countKillIfNewlyDefeated(e, wasDefeated);
                 awardKickedShell(eL, eT);
                 continue;
             }
 
             if (isStomp() && e.stompable()) {
+                boolean wasDefeated = e.defeated();
                 e.stomp(this);
+                countKillIfNewlyDefeated(e, wasDefeated);
                 awardStompedEnemy(eL, eT);
                 player.vy = STOMP_BOUNCE_SPEED;
                 player.vyFraction = 0;
@@ -815,6 +837,21 @@ public class World {
                 hurtPlayer();
                 return;      // 一帧只处理一次受伤，避免重复扣血
             }
+        }
+    }
+
+    /**
+     * 统计击杀：只要本次动作把敌人的 {@link Enemy#defeated()} 从 false 变成 true 就记一个。
+     *
+     * <p>用「前后状态对比」而不是「调了 stomp 就算」，是因为这两种动作经常<b>不</b>杀死敌人：
+     * 踩行走中的 Koopa 只是缩壳（{@code alive} 仍为 true），侧撞行走龟在
+     * {@code Koopa.kill} 里也是转成缩壳。若按调用次数计数，会把缩壳算成击杀、虚增发数。
+     *
+     * <p><b>自定义规则</b>用，非原版符号。
+     */
+    private void countKillIfNewlyDefeated(Enemy e, boolean wasDefeated) {
+        if (!wasDefeated && e.defeated()) {
+            killCount++;
         }
     }
 
@@ -1047,7 +1084,9 @@ public class World {
                     continue;
                 }
                 if (hitsEnemy(fb, e)) {
+                    boolean wasDefeated = e.defeated();
                     e.kill(this);       // 内含 Sfx_EnemySmack 与 100/200 分结算
+                    countKillIfNewlyDefeated(e, wasDefeated);
                     fb.explode();
                     break;
                 }
@@ -1582,42 +1621,81 @@ public class World {
     }
 
     /**
-     * asm:10467 {@code GameTimerFireworks}：按游戏时间的<b>末位</b>决定烟花发数。
+     * 决定本次过关放几发烟花。
+     *
+     * <p><b>这是自定义规则，不是原版复刻。</b>原版 asm:10467 {@code GameTimerFireworks}
+     * 只看游戏时间末位（1/3/6 → 1/3/6 发，其余不放），且已核实
+     * {@code FireworksCounter} 在全反汇编里只有定义 + 4 处读写，没有任何一处碰命数、
+     * 金币或杀敌数。此处按用户要求在时间末位之外叠加表现加成，属于**偏离复刻**，
+     * 已在 {@code docs/06} 单列，注释里也无法给出 {@code asm:行号}（原版无此逻辑）。
      *
      * <pre>
-     * 末位 1 → 1 发（Enemy_State = 5）
-     * 末位 3 → 3 发（Enemy_State = 3）
-     * 末位 6 → 6 发（Enemy_State = 0）
-     * 其它   → $ff（负数 = 一发都不放）
+     * 基数：时间末位 1→1、3→3、6→6、其它→0        （保留原版手感，asm:10469-10478）
+     * +2   本关一次没死               （{@link #FW_BONUS_NO_DEATH}）
+     * +1   每消灭 {@link #FW_KILLS_PER_BONUS} 个敌人，最多 +{@link #FW_BONUS_KILLS_MAX}
+     * +1   金币达到 {@link #FW_COIN_THRESHOLD} 枚
+     * 合计封顶 {@link #FW_MAX} 发，为 0 则不放
      * </pre>
      *
-     * <p>发数就是末位本身，不是别的换算：asm:10469-10478 的 {@code SetFWC} 是
-     * {@code sta FireworksCounter}，A 一直是刚读出的末位。{@code ldy} 那三行设的是
-     * {@code Enemy_State}（爆炸位置的表偏移），不参与发数。
+     * <p><b>为什么封顶 6</b>：爆炸位置表 {@link #FIREWORKS_X_POS}/{@link #FIREWORKS_Y_POS}
+     * 各只有 6 项（asm:8627-8632），{@code idx = fireworksCounter + fireworksState}
+     * 必须落在 0..5。令 {@code fireworksState = 6 - 发数}，N 发正好用掉表末尾 N 项——
+     * 这正是原版 {@code ldy #$05/#$03/#$00} 在做的事（它自注 "possibly not necessary"）。
+     * 发数一旦超过 6，这个映射就失效，只能任取位置，所以上限就定在 6。
      */
     private void stepGameTimerFireworks() {
-        int lastDigit = timeLeft % 10;
-        if (lastDigit == 1) {
-            fireworksCounter = 1;
-            fireworksState = 5;
-        } else if (lastDigit == 3) {
-            fireworksCounter = 3;
-            fireworksState = 3;
-        } else if (lastDigit == 6) {
-            fireworksCounter = 6;
-            fireworksState = 0;
-        } else {
-            // asm:10479 lda #$ff：原版把这个字节当**有符号数**用，$ff = -1。
-            // 判定处 asm:10522 是 `beq` + `bmi` 两条（0 与负数都不放），
-            // 所以这里必须存 -1 而不是 0xff：存 0xff 在 Java 里是正 255，
-            // 会通过 `> 0` 的检查，把「不放烟花」变成「放 255 颗」，
-            // 白加 127500 分（实测 1-1 通关分数因此涨到 143550）。
+        int n = fireworksBaseForTimeDigit(timeLeft % 10);
+        if (deaths == 0) {
+            n += FW_BONUS_NO_DEATH;
+        }
+        n += Math.min(killCount / FW_KILLS_PER_BONUS, FW_BONUS_KILLS_MAX);
+        if (coins >= FW_COIN_THRESHOLD) {
+            n += FW_BONUS_COINS;
+        }
+
+        if (n <= 0) {
+            // 沿用原版 asm:10479 的 `#$ff` 约定，且必须存 -1 而不是 0xff：
+            // 判定处 stepRaiseFlag 是 `> 0`，存 255 会变成放 255 颗、白加 127500 分。
             fireworksCounter = -1;
             fireworksState = 0;
+        } else {
+            n = Math.min(n, FW_MAX);
+            fireworksCounter = n;
+            fireworksState = FW_MAX - n;      // N 发正好用掉位置表末尾 N 项
         }
         fireworksTimer = 0;      // 进这一步时 FrenzyEnemyTimer 早已归零，允许立刻放第一发
         flagTask = FlagTask.TIME_SCORE;
     }
+
+    /** 原版 asm:10469-10478 的基数：时间末位 1/3/6 → 1/3/6 发，其余 0 发。 */
+    static int fireworksBaseForTimeDigit(int lastDigit) {
+        return switch (lastDigit) {
+            case 1 -> 1;
+            case 3 -> 3;
+            case 6 -> 6;
+            default -> 0;
+        };
+    }
+
+    // ---- 自定义烟花加成的可调参数（无 asm 依据，改这里即可调平衡）----
+
+    /** 本关一次没死的加成发数。 */
+    static final int FW_BONUS_NO_DEATH = 2;
+
+    /** 每消灭多少个敌人加 1 发。 */
+    static final int FW_KILLS_PER_BONUS = 10;
+
+    /** 击杀加成最多加几发。 */
+    static final int FW_BONUS_KILLS_MAX = 2;
+
+    /** 金币加成门槛（枚）。 */
+    static final int FW_COIN_THRESHOLD = 20;
+
+    /** 达到金币门槛加几发。 */
+    static final int FW_BONUS_COINS = 1;
+
+    /** 发数上限，受位置表项数约束（见 {@link #stepGameTimerFireworks}）。 */
+    static final int FW_MAX = FIREWORKS_X_POS.length;
 
     /**
      * asm:10484 {@code AwardGameTimerPoints}：剩余时间换成分数。
@@ -2246,6 +2324,11 @@ public class World {
      * </ol>
      */
     public void killPlayer() {
+        // 自定义规则：每死一次 +1，供烟花发数公式扣分用（原版无此计数）。
+        // 加 DYING 保护：踩坑/超时/撞敌可能在同一帧或连续帧重复调到，只记一次。
+        if (player.life != Player.Life.DYING) {
+            deaths++;
+        }
         // asm:11429：水平速度归零，尸体不再横向滑动
         player.vx = 0;
         player.xMoveForce = 0;

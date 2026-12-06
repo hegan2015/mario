@@ -1714,6 +1714,9 @@ public final class SelfTest {
         w.player.vyFraction = 0;
         w.step(Input.NONE);
         Asserts.eq("前置：踩一次后变成静止的壳", k.state().name(), Koopa.State.SHELL.name());
+        // 踩行走的乌龟只是缩壳、没被消灭，不该计入击杀数
+        // （否则「击杀数」会虚高，烟花公式的输入就错了）
+        Asserts.eq("踩龟缩壳不计入击杀数", w.killCount, 0);
 
         // 再碰一次：这次是踢壳，且玩家垂直速度为 0（不下落）也照样踢
         while (!World.enemyCollisionOnFrame(w.frame())) {
@@ -1814,6 +1817,10 @@ public final class SelfTest {
             int scoreBefore = w.score;
             w.step(Input.NONE);
             Asserts.that("第 " + (k + 1) + " 只被踩扁", g.flattened(), "未被踩");
+            // 踩扁计入击杀数（自定义烟花公式的输入之一）。Goomba 被踩后
+            // 走 flatTimer 倒计时、alive 仍为 true，所以这里验的是 Enemy.defeated()
+            // 的口径：压扁中也算消灭。
+            Asserts.eq("第 " + (k + 1) + " 只计入击杀数", w.killCount, k + 1);
 
             // 前几次的浮空数字还在屏上（显示 43 帧），所以看最新那个
             FloateyNum latest = w.floateyNums.get(w.floateyNums.size() - 1);
@@ -1885,6 +1892,10 @@ public final class SelfTest {
         w.gameEngineSubroutine = World.SUB_PLAYER_CTRL;
         w.killPlayer();
         Asserts.that("致死即置 DYING", p.life == Player.Life.DYING, "life=" + p.life);
+        Asserts.eq("致死计入死亡次数", w.deaths, 1);
+        // 同一局里再调一次不应重复计数（致死已置 DYING，属重复调用）
+        w.killPlayer();
+        Asserts.eq("重复致死不重复计数", w.deaths, 1);
         Asserts.that("致死切到死亡子程序 $0b", w.gameEngineSubroutine == 0x0b,
                 "sub=" + w.gameEngineSubroutine);
         Asserts.that("致死竖直速度 $fc(-4) 向上弹", p.vy == -4, "vy=" + p.vy);
@@ -2459,40 +2470,60 @@ public final class SelfTest {
         Asserts.that("进城堡后升旗流程启动", w.flagTask != World.FlagTask.IDLE,
                 "flagTask 仍为 IDLE");
 
-        // 时间尾数决定烟花数（asm:10459-10468），只接受 0..6
+        // ---- 烟花发数：自定义综合规则 ----
+        // 注意：原版 asm:10467 GameTimerFireworks 只看时间末位（1/3/6 → 1/3/6 发）。
+        // 这里按用户要求叠加「无死亡 / 击杀数 / 金币」加成，是**有意偏离复刻**
+        // （FireworksCounter 在全反汇编里只有 5 处引用，没有任何一处读命数/金币/杀敌）。
+        // 下面逐项验算四个输入各自的贡献，任何一项回归都会立刻红。
         World f = new World(LevelLoader.load(1, 1));
-        f.timeLeft = 343;                       // 尾数 3 → 3 发
+        f.timeLeft = 343;                       // 尾数 3 → 基数 3
         f.exitPhase = World.ExitPhase.DONE;
         f.flagTask = World.FlagTask.FIREWORKS;
         f.fireworksCounter = -1;
         f.flagTaskTick();
-        Asserts.eq("时间尾数 3 → 3 发烟花", f.fireworksCounter, 3);
-        Asserts.eq("尾数 3 的 Enemy_State = 3", f.fireworksState, 3);
+        // 新开一局 deaths=0、coins=0、killCount=0 → 只剩「无死亡 +2」
+        Asserts.eq("尾数3：基数3 + 无死亡2 = 5 发", f.fireworksCounter, 5);
+        Asserts.eq("5 发时表偏移 = 6-5 = 1", f.fireworksState, 1);
 
-        // asm:10468-10474：装进 FireworksCounter 的就是「时间末位本身」——
-        // 尾数 1 → 1 发、尾数 6 → 6 发。这里曾是移植错误（1 → 5 发、6 → 0 发），
-        // 玩家看到的就是「过关不放烟花」。
-        Asserts.eq("时间尾数 1 → 1 发烟花", fireworkCountFor(1), 1);
-        Asserts.eq("时间尾数 6 → 6 发烟花", fireworkCountFor(6), 6);
-        Asserts.eq("尾数 1 的 Enemy_State = 5", fireworkStateFor(1), 5);
-        Asserts.eq("尾数 6 的 Enemy_State = 0", fireworkStateFor(6), 0);
-        Asserts.eq("时间尾数 8 → 不放烟花", fireworkCountFor(8), -1);
+        Asserts.eq("尾数1：1 + 2 = 3 发", fireworkCountFor(1, 0, 0, 0), 3);
+        Asserts.eq("尾数1 的表偏移 = 3", fireworkStateFor(1, 0, 0, 0), 3);
+        // 尾数 6 的基数是 6，加 2 后被上限拉回 6
+        Asserts.eq("尾数6：6 + 2 封顶 = 6 发", fireworkCountFor(6, 0, 0, 0), 6);
+        Asserts.eq("尾数6 的表偏移 = 0", fireworkStateFor(6, 0, 0, 0), 0);
+        // 末位不是 1/3/6 时基数为 0，只剩加成
+        Asserts.eq("尾数8：基数0 + 无死亡2 = 2 发", fireworkCountFor(8, 0, 0, 0), 2);
+        Asserts.eq("尾数8 的表偏移 = 6-2 = 4", fireworkStateFor(8, 0, 0, 0), 4);
+
+        // 上限：爆炸位置表 FireworksXPosData/YPosData 各只有 6 项（asm:8627-8632），
+        // idx = counter + state 必须落在 0..5，故发数不可能超过 6。
+        Asserts.eq("加成拉满也不超过 6 发", fireworkCountFor(6, 0, 99, 99), 6);
+
+        // 死亡：死过一次就没有「无死亡」那 2 发
+        Asserts.eq("死过1次：尾数3 = 3 发", fireworkCountFor(3, 1, 0, 0), 3);
+        // 击杀：每 10 个 +1，最多 +2
+        Asserts.eq("杀9个：不够1发（0+2+0）", fireworkCountFor(0, 0, 9, 0), 2);
+        Asserts.eq("杀10个：+1 发", fireworkCountFor(0, 0, 10, 0), 3);
+        Asserts.eq("杀99个：最多 +2 发", fireworkCountFor(0, 0, 99, 0), 4);
+        // 金币：满 20 枚 +1
+        Asserts.eq("死过且金币19：仍不放", fireworkCountFor(0, 1, 0, 19), -1);
+        Asserts.eq("死过且金币20：+1 发", fireworkCountFor(0, 1, 0, 20), 1);
 
         // 真放一遍：位置取自 FireworksXPosData/YPosData，32 帧一发，
         // 每发画 3 帧爆炸、24 帧后炸完才响 + 计 500 分。
         fireworkBursts();
 
         World f0 = new World(LevelLoader.load(1, 1));
-        f0.timeLeft = 340;                      // 尾数 0 → 不发
+        f0.timeLeft = 340;                      // 尾数 0 → 基数 0
+        f0.deaths = 1;                          // 且死过：无死亡加成也拿不到
         f0.exitPhase = World.ExitPhase.DONE;
         f0.flagTask = World.FlagTask.FIREWORKS;
         f0.fireworksCounter = -1;
         f0.flagTaskTick();
-        // asm:10479：尾数不是 1/3/6 时写 #$ff 标记「不放烟花」，不是 0。
-        // 该字节在原版按**有符号**用（asm:10522 的 beq + bmi），故存 -1；
+        // 全项为 0 时仍沿用原版 asm:10479 的 `#$ff` 约定存 -1（不是 0）：
+        // 该字节在原版按**有符号**用（asm:10522 的 beq + bmi），
         // 若存 0xff 会变成正 255，通过 stepRaiseFlag 的 `> 0` 检查，
         // 实际放出 255 颗烟花、白加 127500 分。
-        Asserts.eq("时间尾数 0 → 不放烟花（$ff 记为 -1）", f0.fireworksCounter, -1);
+        Asserts.eq("尾数0 且死过 → 不放烟花（$ff 记为 -1）", f0.fireworksCounter, -1);
 
         // 回归：这个 -1 必须真的不触发烟花，而不只是存对了值。
         int firedBefore = f0.fireworksFired;
@@ -2578,26 +2609,32 @@ public final class SelfTest {
         }
     }
 
-    /** 时间尾数为 {@code digit} 时进 GameTimerFireworks 一步，返回发数（$-1$ = 不放）。 */
-    private static int fireworkCountFor(int digit) {
+    /**
+     * 造一个「已经走到 GameTimerFireworks 那一步」的世界，跑一步，返回它。
+     *
+     * <p>参数是自定义规则的四个输入：时间尾数、死亡次数、击杀数、金币数。
+     */
+    private static World fireworkWorld(int timeLeft, int deaths, int kills, int coins) {
         World w = new World(LevelLoader.load(1, 1));
-        w.timeLeft = digit;
+        w.timeLeft = timeLeft;
+        w.deaths = deaths;
+        w.killCount = kills;
+        w.coins = coins;
         w.exitPhase = World.ExitPhase.DONE;
         w.flagTask = World.FlagTask.FIREWORKS;
         w.fireworksCounter = 0;
         w.flagTaskTick();
-        return w.fireworksCounter;
+        return w;
     }
 
-    /** 同上，返回原版 star flag object 的 Enemy_State（决定烟花用表里哪几项）。 */
-    private static int fireworkStateFor(int digit) {
-        World w = new World(LevelLoader.load(1, 1));
-        w.timeLeft = digit;
-        w.exitPhase = World.ExitPhase.DONE;
-        w.flagTask = World.FlagTask.FIREWORKS;
-        w.fireworksCounter = 0;
-        w.flagTaskTick();
-        return w.fireworksState;
+    /** 给定四个输入时算出的发数（-1 = 不放）。 */
+    private static int fireworkCountFor(int digit, int deaths, int kills, int coins) {
+        return fireworkWorld(digit, deaths, kills, coins).fireworksCounter;
+    }
+
+    /** 同上，返回 star flag object 的 Enemy_State（决定烟花用位置表里哪几项）。 */
+    private static int fireworkStateFor(int digit, int deaths, int kills, int coins) {
+        return fireworkWorld(digit, deaths, kills, coins).fireworksState;
     }
 
     /**
@@ -2610,13 +2647,13 @@ public final class SelfTest {
         System.out.println("[World] 过关烟花：位置、节拍、爆炸结算");
 
         World w = new World(LevelLoader.load(1, 1));
-        w.timeLeft = 346;                        // 尾数 6 → 6 发，Enemy_State = 0
+        w.timeLeft = 346;                        // 尾数 6 → 基数 6，加无死亡 2 后封顶仍是 6
         w.exitPhase = World.ExitPhase.DONE;
         w.flagTask = World.FlagTask.FIREWORKS;
         w.fireworksCounter = 0;
         w.flagTaskTick();
-        Asserts.eq("尾数 6 → 6 发（发数就是末位）", w.fireworksCounter, 6);
-        Asserts.eq("尾数 6 的 Enemy_State = 0（表项从头用起）", w.fireworksState, 0);
+        Asserts.eq("尾数6 → 6 发（基数为 6，被上限拉回）", w.fireworksCounter, 6);
+        Asserts.eq("6 发的表偏移 = 0（表项从头用起）", w.fireworksState, 0);
 
         int poleCol = -1;
         for (int tx = 0; tx < w.tileMap.width(); tx++) {
