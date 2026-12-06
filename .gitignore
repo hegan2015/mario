@@ -19,6 +19,11 @@ probe/out/
 # 系统垃圾
 .DS_Store
 
+# IDE 生成物：由 IntelliJ 打开工程时自动生成，与构建无关。
+# 入 .gitignore 而非入库，避免每次改代码都带上无关的索引/配置差异。
+.idea/
+*.iml
+
 # 本地临时工作区：探针、诊断截图（不属于交付物）
 # 生成器已长期保留在 tools/ 并入库：gen_area_data.py、gen_songs.py、
 # extract_levels.py（1-1 版面校验用）。数据类生成物禁止手改，改脚本重生成。
