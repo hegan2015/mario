@@ -361,6 +361,9 @@ public final class MarioGame extends JPanel {
                     music.play(audio.MusicPlayer.Song.LEVEL_COMPLETE);
             case "timeup" -> music.play(audio.MusicPlayer.Song.TIME_UP);
             case "starpower" -> music.play(audio.MusicPlayer.Song.AREA_STAR);
+            // asm:5340-5346：星无敌快结束（计时到 $04）时 GetAreaMusic 重取区域曲。
+            // 不接这一条，星曲会一直压在区域 BGM 上（区域曲已改成循环，见 MusicPlayer）。
+            case "starmusicend" -> music.play(areaSongOf(world.level));
             case "victory" -> music.play(audio.MusicPlayer.Song.VICTORY);
             // asm:1139-1140 EndOfCastleMusic：斧头塌桥后进 VictoryMode 时播的曲子。
             case "winCastle" -> music.play(audio.MusicPlayer.Song.WIN_CASTLE);

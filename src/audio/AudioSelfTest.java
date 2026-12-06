@@ -31,6 +31,7 @@ public final class AudioSelfTest {
         envelopeDecay();
         singleTrackPlayback();
         groundLoop();
+        areaMusicLoops();
         everySongPlayable();
         areaSongsDiffer();
         switchingSongsHasNoResidue();
@@ -335,6 +336,83 @@ public final class AudioSelfTest {
         Asserts.eq("段序列不乱序", order.toString(), ints(MusicData.GROUND_SEQUENCE.length));
         Asserts.that("循环有鼓点", drumFrames > 0, "鼓通道全程未发声");
         System.out.println("  一圈 " + frames + " 帧（约 " + (frames / 60) + " 秒），鼓点 " + drumFrames + " 帧");
+    }
+
+    /**
+     * 区域曲必须循环、事件曲必须播完即停，照 asm:15706-15731。
+     *
+     * <p>回归的是这个 bug：{@link MusicPlayer#forSong(MusicPlayer.Song)} 曾只让
+     * {@code AREA_GROUND} 走 33 段循环，其余区域曲一律按「事件曲」播一次就
+     * {@code finish()}。于是进 1-2（地下）听完 756 帧（约 12.6 秒）就彻底静音，
+     * 而且 {@code finished} 之后没有任何路径会把它接回来——表现出来正是
+     * 「第二关背景音乐突然没有了」。水下曲（1536 帧）、城堡曲（480 帧）同理。
+     *
+     * <p>{@code asm:15715-15716} 是铁证：{@code lda AreaMusicBuffer / and #%01011111 /
+     * bne MusicLoopBack}——只要缓冲区里还有任何区域曲就重头再来。掩码把 bit5
+     * （进关小前奏）排除在外，所以小前奏与全部事件曲仍然是播一次。
+     */
+    private static void areaMusicLoops() {
+        System.out.println("[Audio] 区域曲循环 / 事件曲播一次");
+
+        MusicPlayer.Song[] area = {
+            MusicPlayer.Song.AREA_GROUND,
+            MusicPlayer.Song.AREA_WATER,
+            MusicPlayer.Song.AREA_UNDERGROUND,
+            MusicPlayer.Song.AREA_CASTLE,
+            MusicPlayer.Song.AREA_STAR,
+        };
+        // 单圈最长的是水下曲（1536 帧），取 1600 帧为一个观察窗，跑满 3 个窗。
+        final int lapLen = 1600;
+        final int laps = 3;
+        for (MusicPlayer.Song song : area) {
+            Asserts.that(song + " 按区域曲循环", MusicPlayer.loopsAsAreaMusic(song),
+                    "被判成播一次即停");
+            MusicPlayer p = MusicPlayer.forSong(song);
+            int[] lapSound = new int[laps];
+            for (int f = 0; f < lapLen * laps; f++) {
+                p.tickFrame();
+                if (!p.finished() && p.melodyPeriod() >= 0) {
+                    lapSound[Math.min(laps - 1, f / lapLen)]++;
+                }
+            }
+            Asserts.that(song + " 跑了 " + (lapLen * laps) + " 帧仍未停", !p.finished(),
+                    "中途已 finished，进关后会永久静音");
+            for (int i = 0; i < laps; i++) {
+                Asserts.that(song + " 第 " + (i + 1) + " 个窗口有声", lapSound[i] > 100,
+                        "该窗口只响了 " + lapSound[i] + " 帧");
+            }
+        }
+
+        // 事件曲绝不能循环：死亡曲一旦循环就会盖住复活后的区域 BGM。
+        MusicPlayer.Song[] events = {
+            MusicPlayer.Song.DIE,
+            MusicPlayer.Song.LEVEL_COMPLETE,
+            MusicPlayer.Song.TIME_UP,
+            MusicPlayer.Song.GAME_OVER,
+            MusicPlayer.Song.WIN_CASTLE,
+        };
+        for (MusicPlayer.Song song : events) {
+            Asserts.that(song + " 不按区域曲循环", !MusicPlayer.loopsAsAreaMusic(song),
+                    "被误判成区域曲");
+            MusicPlayer p = MusicPlayer.forSong(song);
+            int f = 0;
+            while (!p.finished() && f < 20000) {
+                p.tickFrame();
+                f++;
+            }
+            Asserts.that(song + " 播完即停", p.finished(), "跑了 " + f + " 帧仍未遇到终止符");
+        }
+
+        // 进关小前奏是唯一不循环的区域曲（被掩码 %01011111 排除）。
+        MusicPlayer lead = MusicPlayer.forSong(MusicPlayer.Song.AREA_PIPE_LEADIN);
+        Asserts.that("小前奏不算区域曲循环", !MusicPlayer.loopsAsAreaMusic(MusicPlayer.Song.AREA_PIPE_LEADIN),
+                "被误判成循环");
+        int leadFrames = 0;
+        while (!lead.finished() && leadFrames < 20000) {
+            lead.tickFrame();
+            leadFrames++;
+        }
+        Asserts.that("小前奏播完即停", lead.finished(), "跑了 " + leadFrames + " 帧仍未停");
     }
 
     /**

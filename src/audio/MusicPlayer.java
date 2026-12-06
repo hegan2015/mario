@@ -636,9 +636,37 @@ public final class MusicPlayer {
         return new MusicPlayer(segmentOf(song));
     }
 
-    /** 按 ui 层的曲目句柄取播放器：{@link Song#AREA_GROUND} 展开为 33 段循环，其余播一次。 */
+    /**
+     * 该曲目句柄是否按「区域曲」语义循环播放，照 asm:15711-15716。
+     *
+     * <p>原版在 {@code EndOfMusicData} 处判断：{@code lda AreaMusicBuffer}
+     * {@code and #%01011111} {@code bne MusicLoopBack}——只要缓冲区里还剩任何区域曲
+     * （bit0 地面 / bit1 水下 / bit2 地下 / bit3 城堡 / bit4 无敌星），曲终就
+     * {@code MusicLoopBack} 重头再来。掩码里的 {@code $20}（bit5，进关小前奏）被
+     * 刻意排除，所以小前奏与全部事件曲都是播一次即停。
+     *
+     * <p><b>为什么要单独判一次</b>：早先只有 {@link Song#AREA_GROUND} 走
+     * 33 段循环，其余区域曲交给 {@code forSong(SongData.Song)} 播一次就
+     * {@code finish()}。地下曲一遍 756 帧（约 12.6 秒）、城堡 480 帧、水下 1536 帧，
+     * 放完即永久静音——这就是「进 1-2 后背景音乐突然没了」的根因。
+     */
+    public static boolean loopsAsAreaMusic(Song song) {
+        return switch (song) {
+            case AREA_GROUND, AREA_WATER, AREA_UNDERGROUND, AREA_CASTLE, AREA_STAR -> true;
+            // 进关小前奏（bit5 被掩码排除）与全部事件曲：播一次即停。
+            default -> false;
+        };
+    }
+
+    /**
+     * 按 ui 层的曲目句柄取播放器：{@link Song#AREA_GROUND} 展开为 33 段循环，
+     * 其余区域曲单段循环，事件曲播一次。
+     */
     public static MusicPlayer forSong(Song song) {
-        return song == Song.AREA_GROUND ? groundLoop() : forSong(song.source());
+        if (song == Song.AREA_GROUND) {
+            return groundLoop();
+        }
+        return new MusicPlayer(new Segment[] {segmentOf(song.source())}, loopsAsAreaMusic(song));
     }
 
     /**
@@ -711,12 +739,13 @@ public final class MusicPlayer {
         return this;
     }
 
-    /** 实例复用：按曲目句柄切曲（{@link Song#AREA_GROUND} 为 33 段循环）。 */
+    /** 实例复用：切到另一首曲目，从曲首开始；区域曲循环、事件曲播一次（见 {@link #loopsAsAreaMusic}）。 */
     public synchronized MusicPlayer play(Song song) {
         if (song == Song.AREA_GROUND) {
             setSequence(groundSegments(), true);
         } else {
-            play(song.source());
+            // 不能直接调 play(SongData.Song)：那条路径一律不循环，区域曲会放完即静音。
+            setSequence(new Segment[] {segmentOf(song.source())}, loopsAsAreaMusic(song));
         }
         return this;
     }

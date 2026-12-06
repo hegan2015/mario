@@ -371,6 +371,16 @@ public class World {
     int intervalTimerControl = INTERVAL_TIMER_CTRL;
 
     /**
+     * 当前 {@link Player#injuryTimer} 的倒数是否由「无敌星」置起。
+     *
+     * <p>为什么要单独记：原版 {@code InjuryTimer}（{@code $079e}）与
+     * {@code StarInvincibleTimer}（{@code $079f}）是<b>两个</b>计时器，这里合用了
+     * 一个 {@code injuryTimer} 字段。而 asm:5340-5346 的「星快用完时把区域曲换回来」
+     * 只对星生效，受伤无敌（{@code INJURY_TIMER_INIT}）不该触发，所以得有个标志区分。
+     */
+    boolean starTimerActive;
+
+    /**
      * 连踩容错计时 = 原版 {@code StompTimer}（{@code $0791}）。
      *
      * <p>它是<b>帧计时器</b>（{@code $0791 - $0780 = $11}，下标 ≤ {@code $14}），每帧减 1。
@@ -577,6 +587,15 @@ public class World {
             intervalTimerControl = INTERVAL_TIMER_CTRL;
             if (player.injuryTimer > 0) {
                 player.injuryTimer--;
+                // asm:5340-5346：星无敌只剩 $04 时 GetAreaMusic 把区域曲换回来。
+                // 条件是「玩家不在屏幕下沿」+区间计时器刚过（本分支即后者）。
+                if (starTimerActive && player.injuryTimer == STAR_MUSIC_RESTORE_AT
+                        && !playerBelowScreen()) {
+                    emit(Event.Type.SOUND, "starmusicend");
+                }
+                if (player.injuryTimer == 0) {
+                    starTimerActive = false;
+                }
             }
             // asm:796-800 的区间计时器段（下标 $15-$23，每 $14 帧减 1）。
             // WorldEndTimer = $07a1 落在该段（$07a1-$0780 = $21），因此是每 21 帧减 1。
@@ -1421,6 +1440,7 @@ public class World {
             }
             case STAR -> {
                 player.injuryTimer = STAR_INVINCIBLE_TIMER;  // asm:11250 lda #$23
+                starTimerActive = true;
                 emit(Event.Type.SOUND, "starpower");         // asm:11252 StarPowerMusic
             }
             default -> {
@@ -1436,6 +1456,14 @@ public class World {
 
     /** 星人无敌时长，asm:11250 {@code lda #$23}。 */
     static final int STAR_INVINCIBLE_TIMER = 0x23;
+
+    /**
+     * 星快用完时把区域曲换回来的计时阈值，asm:5342 {@code cmp #$04}。
+     *
+     * <p>不是「到 0 才换」：原版提前 4 个区间计时单位（4×21≈84 帧）就
+     * {@code jsr GetAreaMusic}，让星曲淡出、区域曲先起，避免无敌刚结束那一下突兀。
+     */
+    static final int STAR_MUSIC_RESTORE_AT = 0x04;
 
     /**
      * 变身，照 asm:11268 {@code UpToSuper} / {@code UpToFiery} 的 {@code SetPRout} 语义。
@@ -2409,6 +2437,7 @@ public class World {
         stompChainCounter = 0;
         stompTimer = 0;
         player.injuryTimer = 0;
+        starTimerActive = false;
         deathFallLimitPx = DEATH_FALL_LIMIT_PX;
     }
 }

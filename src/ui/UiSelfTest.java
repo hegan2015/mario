@@ -1703,9 +1703,16 @@ public final class UiSelfTest {
         check("形态跨关保留（不变小）", n.player.form == Player.Form.FIRE,
                 "form=" + n.player.form);
 
-        // 1-2 是地下关，BGM 必须跟着换（不是 33 段的地面曲）
-        check("换关后配乐换成地下曲", g.music().segmentCount() != 33,
-                "segments=" + g.music().segmentCount());
+        // 1-2 是地下关，BGM 必须跟着换。
+        // 断言到「曲目身份」而不只是「段数不是 33」：后者对任何非地面曲都成立，
+        // 换成水下曲、城堡曲甚至事件曲都能蒙混过关。
+        check("换关后配乐换成地下曲",
+                g.music().currentSong() == audio.MusicPlayer.Song.AREA_UNDERGROUND.source(),
+                "当前曲目=" + g.music().currentSong().name()
+                        + " segments=" + g.music().segmentCount());
+        // 地下曲必须按区域曲语义循环：播一次就停等于进 1-2 十几秒后静音。
+        check("地下曲按区域曲循环", !g.music().finished(),
+                "已 finished，进 1-2 后会永久静音");
 
         // 打通 8 世界（gameComplete）不该切关——next 指回本关，切了就是原地重开
         MarioGame gc = new MarioGame();
