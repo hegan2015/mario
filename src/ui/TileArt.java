@@ -234,14 +234,6 @@ public final class TileArt {
         return (gy + gx / 3) % 4 == 0 ? 2 : 1;
     }
 
-    /** 椭圆内判定：心 (cx, cy)，半径 (rx, ry)。 */
-    private static boolean inEllipse(double x, double y,
-                                     double cx, double cy, double rx, double ry) {
-        double dx = (x - cx) / rx;
-        double dy = (y - cy) / ry;
-        return dx * dx + dy * dy <= 1.0;
-    }
-
     // ---------------------------------------------------------------- 云 / 灌木
     //
     // 云和灌木在 ROM 里就是同一批 tile（$25、$35-$3c），只靠调色板组分开：
@@ -270,26 +262,64 @@ public final class TileArt {
      * 云 / 灌木的逐行左右边界：{@code CLOUD_ROWS[y] = {lo, hi}}，坐标是整朵云内的像素坐标
      * （0..47 × 0..23）。这张表<b>就是</b>最终剪影，不再由椭圆并集间接算出来。
      *
-     * <p>为什么从「几团椭圆取并」改成硬编码行表：tile 掩码决定 y0..7 只有 x16..31 能画、
-     * y8..23 才放开到 x8..39，而几团椭圆取并之后剪影是算出来的，实测会出现两种一眼就假的形状：
-     * <ul>
-     *   <li>某一行的宽度比它上下两行都宽 2 像素——单行鼓包，看着像腰上勒了条带子；</li>
-     *   <li>连续很多行宽度一模一样——贴着掩码的直边墙，看着像块砖。</li>
-     * </ul>
-     * 直接写行表就不会有这些意外：宽度自上而下先增后减，每种宽度最多连着 4 行，
-     * 过完最宽处立刻回落，两侧永远以 x=23.5 为轴对称（每一行都满足 lo + hi == 47）。
+     * <p>这张表<b>只能</b>在掩码给的窗口里画：{@code y0..7} 只有 {@code x16..31}、
+     * {@code y8..23} 才放开到 {@code x8..39}。所以 {@code y7 → y8} 是整朵云唯一的
+     * 「放开」关节点——上面 8 行再怎么张也顶到 16 像素宽为止，下面才可能到 31 像素。
      *
-     * <p>顶部刻意不早顶满：y0 只有 8 像素宽，到 y5 才碰到 y0..7 的掩码上限 16，
-     * 这样 y8 放开到 32 像素宽以后，中段能接着往外张开，不会在 y8 留一道竖直的台阶。
+     * <p>三团鼓包靠宽度节奏读出来，不画任何分界线：
+     * <pre>
+     *   y0..6  中团张开 6 → 15
+     *   y7     收口到 12   ← 中团下沿的凹口
+     *   y8..13 掩码放开后往两边张 17 → 27
+     *   y14..15 右团先收
+     *   y16..19 底座斜裙摆张开到最宽 31
+     *   y20..23 圆收
+     * </pre>
+     *
+     * <p>不碰掩码边界：{@code y0..7} 最宽只到 {@code x17..30}、下面最宽 {@code x9..38}，
+     * 各留 1 像素。顶到边界的话，那几行会有一段不是由剪影收边、而是被掩码硬切成直线的侧壁。
      */
     private static final int[][] CLOUD_ROWS = {
-        {20, 27}, {19, 28}, {18, 29}, {17, 30}, {17, 30},    // y0..4   顶部圆顶，只占中格
-        {16, 31}, {16, 31}, {16, 31},                        // y5..7   顶到 y0..7 的掩码边界
-        {15, 32}, {14, 33}, {13, 34}, {12, 35}, {11, 36},    // y8..12  掩码放开后逐行往外张
-        {10, 37}, {9, 38}, {9, 38}, {9, 38}, {9, 38},        // y13..17 张到最宽 30
-        {10, 37}, {10, 37}, {11, 36}, {11, 36},              // y18..21 往下收回
-        {12, 35}, {12, 35},                                  // y22..23 平底
+        {21, 26}, {20, 28}, {18, 29}, {17, 30},              // y0..3   中团张开
+        {17, 30}, {18, 30}, {18, 29}, {18, 29},              // y4..7   顶窗口只剩 16 宽，缓收
+        {16, 32}, {15, 34}, {14, 35}, {13, 36},              // y8..11  掩码放开，两侧往外张
+        {12, 37}, {11, 38}, {10, 38}, {9, 38},               // y12..15 张到最宽 30（肩部 3 行）
+        {10, 37}, {11, 36}, {12, 35}, {13, 34},              // y16..19 逐行收 1
+        {14, 33}, {15, 32}, {17, 30}, {19, 28},              // y20..23 底边圆收
     };
+
+    /**
+     * 预计算的下方阴影掩码：{@code CLOUD_SHADE[y][x]} 为 true 的像素取浅蓝（索引 2）。
+     *
+     * <p>不写死「最后两行是阴影」的横带：横带在底边收口以后会在左右两角留下
+     * 一条比剪影还宽的黑蓝块。这里对每一列量出最下方那一行 {@code bot}，
+     * 把 {@code bot-1..bot} 都算阴影，阴影于是沿着底边轮廓走——中间平、两侧斜。
+     *
+     * <p>只压两行：早先压三行，在底边收得快的地方整个底边连着三行都是浅蓝，
+     * 云的白色主体被挤成一小块，读起来像顶盖在蓝底座上的一坨，不像云。
+     */
+    private static final boolean[][] CLOUD_SHADE = buildCloudShade();
+
+    private static boolean[][] buildCloudShade() {
+        boolean[][] m = new boolean[CLOUD_ROWS.length][48];
+        for (int x = 0; x < 48; x++) {
+            int bot = -1;
+            for (int y = 0; y < CLOUD_ROWS.length; y++) {
+                if (cloudSolid(x, y)) {
+                    bot = y;
+                }
+            }
+            if (bot < 0) {
+                continue;
+            }
+            for (int y = bot - 1; y <= bot; y++) {
+                if (y >= 0 && cloudSolid(x, y)) {
+                    m[y][x] = true;
+                }
+            }
+        }
+        return m;
+    }
 
     /**
      * 云 / 灌木的实心判定：落在该行的左右边界内，且不在 tile 掩码外。
@@ -309,15 +339,13 @@ public final class TileArt {
     }
 
     /**
-     * 云 / 灌木一个像素：外面透明，轮廓描黑，内部主体色，底部压浅蓝阴影。
+     * 云 / 灌木一个像素：外面透明，轮廓描黑，内部主体色，靠底边两行压浅蓝阴影。
      *
      * <p>描边只认「四邻里有一个在云外」。云是一整团白，所以不画内部的分界线——
-     * 画上反而像切开的馒头。云的层次全靠剪影本身：上下收口、左右不贴掩码边界。
+     * 画上反而像切开的馒头。云的层次全靠剪影和底部阴影：上下收口、左右不贴掩码边界、
+     * 鼓包之间有凹口。
      *
-     * <p>阴影直接取行表的最后两行（{@code CLOUD_ROWS.length - 3} 起），是一条横带，
-     * 不跟侧壁走：早先按「下方 2 行内会出界」来判，新的斜收边会在左右各冒出一两个
-     * 孤立阴影点，看着像脏点。灌木只用到 y0..15，够不到这条带，所以灌木没有底部阴影——
-     * 它本来就踩在草上，不需要。
+     * <p>阴影查 {@link #CLOUD_SHADE}，跟着底边轮廓走，不是一条横贯整宽的带子。
      */
     private static int cloudPixel(int tile, int gx, int gy) {
         int x = foliageOriginX(tile) + gx;
@@ -329,16 +357,13 @@ public final class TileArt {
                 || !cloudSolid(x, y - 1) || !cloudSolid(x, y + 1)) {
             return 3;                             // 外轮廓
         }
-        if (y >= CLOUD_ROWS.length - 3) {
-            return 2;                             // 底部两行横带
-        }
-        return 1;
+        return CLOUD_SHADE[y][x] ? 2 : 1;
     }
 
     // ------------------------------------------------------------------- 树冠
     //
     // 树冠只有一列 metatile 宽（$b8-$bd 走 Palette0 绿色组），按 tile 号分三段：
-    //   $b8/$b9 = 上缘（圆顶）    $ba/$bb = 中段（整宽的叶冠）    $bc/$bd = 下部（收口 + 树干）
+    //   $b8/$b9 = 上缘（圆顶）    $ba/$bb = 中段（叶冠）    $bc/$bd = 下部（收口 + 树干）
     // 高树的第二格是 [$ba,$bc,$bb,$bd]、矮树是 [$b8,$bc,$b9,$bd]，所以 $bc/$bd
     // 在两种树里都落在最底部，可以稳定地当「树干」画。
 
@@ -354,111 +379,113 @@ public final class TileArt {
     }
 
     /**
-     * 树冠上缘：一个平缓的圆顶。
+     * 整棵树的逐行左右边界：{@code TREE_ROWS[y] = {lo, hi}}，坐标是整棵树内的像素坐标
+     * （0..15 × 0..23），三段各占 8 行：{@code y0..7} 上缘、{@code y8..15} 中段、
+     * {@code y16..23} 下部 + 树干。
      *
-     * <p>纵向半径取得比一格高（7.5）是有意的：localY 7 时它正好铺满整宽 16 像素，
-     * 才能和下面的中段接成一片。若按半径 7 收口，最底一行就窄了两像素，
-     * 上下两段之间会露出一道两像素宽的空隙。
+     * <p>为什么整棵树只写一张表、而不是每段各写一份（早先是三份）：矮树把上缘和下段
+     * 直接拼在一起，高树在上缘和中段之间再插一次中段，三份各自的收口逻辑互不通气，
+     * 拼出来的接缝只能靠「段边一律当实心」糊过去。一张表就没有接缝可言。
+     *
+     * <p><b>中段第 0 行和第 7 行必须等宽</b>：中段这个 tile 在高树里连着画两遍，
+     * 画第二遍时纸面上紧挨着的是第 7 行的像素、往下却是第 0 行，两行不一样宽的话
+     * 接缝上会凭空多出一道横向台阶。
+     *
+     * <p>早先中段的设计在每行宽度的 1/3、2/3 处各画一条深色竖线当「叶瓣分界」，
+     * 中段一重复，整棵树就成了四条从头贯到尾的竖条纹——16 像素宽的树冠读起来
+     * 是根带条纹的绿柱子，不像树。现在<strong>不画任何纵向分界线</strong>：
+     * 树冠的层次交给剪影和底边的深色阴影，树干靠本色区分。
+     *
+     * <p>剪影的形状是「一个圆顶球 + 一根细树干」，中间<b>不再收腰</b>：早先每 8 行
+     * 收一次腰（{@code x2..13}），而中段这个 tile 在高树里连画两遍，于是树上出现
+     * 两道一模一样的深腰，读起来是三个叠起来的球，不是一棵树。现在中段只在两侧
+     * 各缩 1 像素，当叶缘的毛边，宽度节奏是单调往外张再单调收回。
+     *
+     * <p>最后三行收到 {@code x5..10}（6 宽）是<b>必须</b>的：树下面是 {@code $4e}
+     * 树干 metatile，那里就是 6 宽（见 {@code TRUNK}）。早先这里收到 6 宽又裂开成
+     * {@code x4..11} 当「根部外张」，而 {@code $4e} 画的是一条 16 宽的实心木板，
+     * 于是树的下半截突然粗了一倍多——一棵树长在了一块木板戳上。
      */
-    private static boolean treeCapSolid(int gx, int localY) {
-        return inEllipse(gx, localY, 7.5, 6.5, 8.0, 7.5);
-    }
+    private static final int[][] TREE_ROWS = {
+        {6, 9}, {5, 10}, {4, 11}, {3, 12},                   // y0..3   圆顶收出 4 宽的顶尖
+        {2, 13}, {1, 14}, {0, 15}, {0, 15},                  // y4..7   张开到整宽
+        {0, 15}, {0, 15}, {1, 14}, {1, 14},                  // y8..11  中段：两侧各缩 1 像素的叶缘
+        {0, 15}, {0, 15}, {0, 15}, {0, 15},                  // y12..15 回到整宽（y15 必须等于 y8）
+        {0, 15}, {1, 14}, {2, 13}, {3, 12},                  // y16..19 叶冠下沿往树干收
+        {4, 11},                                             // y20
+        {5, 10}, {5, 10}, {5, 10},                           // y21..23 树干 6 宽，与 $4e 的 6 宽对齐
+    };
+
+    /** 树干从这一行（树内坐标）开始，整段用深色画，和叶冠分开。 */
+    private static final int TREE_TRUNK_FROM = 21;
 
     /**
-     * 树的下半部：先收口成树身，最后一行向外张开成根。
+     * 预计算的底边阴影掩码：{@code TREE_SHADE[y][x]} 为 true 的像素取深绿（索引 2）。
      *
-     * <p>第 0 行只比中段最窄那行宽一像素——中段末尾是束腰（x2..13），这里若直接
-     * 铺满 16 像素，会在束腰下面鼓出一圈，看着像套了个环。
+     * <p>和云同理，沿最下方那一行往上数两行，阴影就跟着叶冠底边和树干的轮廓走；
+     * 写成固定几行的话，叶冠收口成树干那几行会横着切一道直线。
      */
-    private static boolean treeBaseSolid(int gx, int localY) {
-        return switch (localY) {
-            case 0, 1 -> gx >= 1 && gx <= 14;
-            case 2 -> gx >= 2 && gx <= 13;
-            case 3 -> gx >= 3 && gx <= 12;
-            case 4, 5, 6 -> gx >= 5 && gx <= 10;   // 树干
-            default -> gx >= 4 && gx <= 11;        // 根部外张
-        };
+    private static final boolean[][] TREE_SHADE = buildTreeShade();
+
+    private static boolean[][] buildTreeShade() {
+        boolean[][] m = new boolean[TREE_ROWS.length][16];
+        for (int x = 0; x < 16; x++) {
+            int bot = -1;
+            for (int y = 0; y < TREE_ROWS.length; y++) {
+                if (treeSolid(x, y)) {
+                    bot = y;
+                }
+            }
+            if (bot < 0) {
+                continue;
+            }
+            for (int y = bot - 2; y <= bot; y++) {
+                if (y >= 0 && treeSolid(x, y)) {
+                    m[y][x] = true;
+                }
+            }
+        }
+        return m;
     }
 
-    /**
-     * 树冠中段：每 8 行一个叶团——中间三行整宽，上下各收一两像素。
-     *
-     * <p>中段是一整格 16×8 的 tile，会沿树身重复（高树用了两次）。若一路整宽，
-     * 树冠侧边就是一条二十多像素的直线，看着是根绿柱子。收出「束腰」以后，
-     * 轮廓每 8 行起伏一次，重复出来正好是一簇簇的叶团。
-     */
-    private static boolean treeMidSolid(int gx, int localY) {
-        return switch (localY) {
-            case 0 -> gx >= 1 && gx <= 14;
-            case 1, 2, 3 -> true;
-            case 4, 5, 6 -> gx >= 1 && gx <= 14;
-            default -> gx >= 2 && gx <= 13;
-        };
-    }
-
-    /** 某一段在某一行是否实心；越界一律算「外面」，贴边那列才描得出轮廓。 */
-    private static boolean treeSolid(int gx, int localY, int band) {
-        if (gx < 0 || gx > 15 || localY < 0 || localY > 7) {
+    /** 树内坐标 {@code (gx, y)} 是否实心；越界一律算「外面」，贴边那列才描得出轮廓。 */
+    private static boolean treeSolid(int gx, int y) {
+        if (gx < 0 || gx > 15 || y < 0 || y >= TREE_ROWS.length) {
             return false;
         }
-        return switch (band) {
-            case 0 -> treeCapSolid(gx, localY);
-            case 1 -> treeMidSolid(gx, localY);
-            default -> treeBaseSolid(gx, localY);
-        };
+        int[] r = TREE_ROWS[y];
+        return gx >= r[0] && gx <= r[1];
     }
 
     /**
-     * 树冠一个像素。
+     * 树一个像素。
      *
      * <p>$b8/$b9 落在 metatile 上半格（gy 0..7）、$bc/$bd 落在下半格（gy 8..15），
-     * 所以先折成 0..7 的段内行号再判形状——照原样用 gy，收口那几行永远命中不到。
-     * 段与段的交界（localY 上/下越界）一律算实心，否则上下两段之间会横着裂出一道黑线。
+     * 所以先折成 0..7 的段内行号，再加段号 × 8 换算成整棵树内的行号——直接用 gy
+     * 的话，下半格的收口几行永远命中不到。
+     *
+     * <p>上下方向只在段内判（{@code localY 0/7} 不判）：中段这个 tile 在高树里
+     * 连画两遍，第二遍的上一行在表里是第 7 行、在画面上下方却是第 0 行，
+     * 跨段去查表会让接缝凭空裂出一道横线。
      */
     private static int treePixel(int tile, int gx, int gy) {
-        int band = treeBand(tile);
         int localY = gy & 7;
-        if (!treeSolid(gx, localY, band)) {
+        int y = treeBand(tile) * 8 + localY;
+        if (!treeSolid(gx, y)) {
             return 0;
         }
-        // 跨段方向按实心处理，两段接缝才不会裂线。
-        boolean up = localY > 0 && !treeSolid(gx, localY - 1, band);
-        boolean down = localY < 7 && !treeSolid(gx, localY + 1, band);
-        if (up || down || !treeSolid(gx - 1, localY, band)
-                || !treeSolid(gx + 1, localY, band)) {
-            return 3;
+        boolean up = localY > 0 && !treeSolid(gx, y - 1);
+        boolean down = localY < 7 && !treeSolid(gx, y + 1);
+        if (up || down || !treeSolid(gx - 1, y) || !treeSolid(gx + 1, y)) {
+            return 3;                              // 外轮廓
         }
-        if (band == 0) {
-            return 1;                              // 圆顶与叶冠同色，接缝处不画线
+        if (y >= TREE_TRUNK_FROM) {
+            return 2;                              // 树干与根用深绿，和叶冠分开
         }
-        if (band == 1) {
-            return treeMidPixel(gx, localY);
-        }
-        return localY >= 4 ? 2 : 1;                // 树干用深色，和叶冠分开
-    }
-
-    /**
-     * 树冠中段一个像素：两道叶瓣分界，按当行实际宽度三等分取位。
-     *
-     * <p>吃 {@code localY}（0..7）而不是 gy：$ba/$bb 在高树里既落在 $0d 下半格（gy 8..15）
-     * 又落在 $0f 上半格（gy 0..7），归一后两处的叶瓣才接得上，不会在格子交界处错位。
-     * 分界位置跟着当行的收缩走（束腰那两行往里让一格），否则分界线会紧贴轮廓，
-     * 只在边上剩一个像素，反而显得脏。
-     */
-    private static int treeMidPixel(int gx, int localY) {
-        int lo = 0;
-        while (lo < 16 && !treeMidSolid(lo, localY)) {
-            lo++;
-        }
-        int hi = 15;
-        while (hi >= 0 && !treeMidSolid(hi, localY)) {
-            hi--;
-        }
-        int third = (hi - lo + 1) / 3;
-        if (gx == lo + third || gx == hi - third) {
-            return 2;                              // 叶瓣分界
-        }
-        return 1;
+        // 叶冠内部：每 8 行一道斜纹当叶簇，不画纵向分界线（中段 tile 会重复，
+        // 竖线一重复就成了从头贯到尾的条纹柱）。斜纹用 gx/3 错位，读起来是叶簇
+        // 而不是横向的梯子；密度再高就会糊成花纹布。
+        return TREE_SHADE[y][gx] ? 2 : ((y + gx / 3) % 8 == 0 ? 2 : 1);
     }
 
     /** 单个像素的调色板索引。gx/gy 是 16×16 metatile 内的坐标。 */
@@ -717,12 +744,24 @@ public final class TileArt {
                 yield leaf(gx, gy);
             }
 
-            // 树干：竖向木纹，两侧描边
+            // 树干（$4e）：一根 6 像素宽的柱子，落在 x5..10，两侧真透明。
+            //
+            // 这个 tile 是整棵树的「树干那几格」——高树和矮树的 metatile 第 3 行都是 $4e
+            // （矮树第 2、3 行都是）。早先这里画成整 16 像素宽、不透明的木板，于是树冠
+            // 下面接的不是树干而是一块和树冠一样粗的板子。宽度和描边位置要跟
+            // TREE_ROWS 的最后三行（x5..10）严格对齐，树的上下半截才是同一根柱子。
             case TRUNK -> {
-                if (gx <= 1 || gx >= 14) {
+                if (gx < 5 || gx > 10) {
+                    yield 0;                       // 树干两侧是天空
+                }
+                if (gx == 5 || gx == 10) {
+                    yield 3;                       // 左右描边
+                }
+                // 木纹：每 4 行一道，在中间两个内部像素之间交替，不贴到两侧描边
+                if (gy % 4 == 2 && gx == ((gy / 4) % 2 == 0 ? 7 : 8)) {
                     yield 3;
                 }
-                yield (gx == 4 || gx == 11) ? 3 : 1;
+                yield 2;
             }
 
             // 城堡顶部：上 4 行是垛口（隔 4px 一个缺口），下面接墙
