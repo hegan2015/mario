@@ -777,6 +777,48 @@ public final class Player {
         return map.collisionAt(tx, ty);
     }
 
+    /** 普通金币瓦片（asm:12373 {@code cmp #$c2}）。 */
+    public static final int COIN_TILE = 0xc2;
+    /** 水下金币瓦片（asm:12375 {@code cmp #$c3}）。 */
+    public static final int WATER_COIN_TILE = 0xc3;
+
+    /** 本帧身体探点撞到的金币格列（-1 表示没撞到）。由 {@link World} 消费后清零。 */
+    public int coinTx = -1;
+
+    /** 本帧身体探点撞到的金币格行。 */
+    public int coinTy = -1;
+
+    /** 探测一个块缓冲点，返回<b>原始瓦片号</b>（{@link #probe} 只给碰撞属性，分不出空地与金币）。 */
+    private int probeTile(TileMap map, int index) {
+        int px = Fixed.px(x) + Tuning.BLOCK_BUFFER_X_ADDER[index];
+        int py = Fixed.px(y) + Tuning.BLOCK_BUFFER_Y_ADDER[index];
+        return map.tileAt(px >> 4, (py - Tuning.STATUS_BAR_HEIGHT) >> 4);
+    }
+
+    /**
+     * 金币瓦片检测，照 asm:12372 {@code CheckForCoinMTiles}。
+     *
+     * <p>原版在头部、左右脚、左右侧<b>每个探点</b>上各调一次这个例程：瓦片是
+     * {@code $c2}（普通）或 {@code $c3}（水下）就置进位，调用方随即跳到
+     * asm:12123 {@code HandleCoinMetatile} 擦掉瓦片并记一枚金币。
+     *
+     * <p>所以判定口径是「探点命中」，不是「玩家矩形与金币矩形相交」——后者会让
+     * 金币隔着一格也被吸走。这里只记坐标，擦瓦片和计分交给 {@link World}
+     * （保持「Player 不改地图」的分工，与顶砖头的 {@code headBumpTx/Ty} 同一套做法）。
+     */
+    private void checkCoinTile(TileMap map, int index) {
+        if (coinTx >= 0) {
+            return;      // 一帧只记一枚；原版命中即 rts 返回，同义
+        }
+        int t = probeTile(map, index);
+        if (t != COIN_TILE && t != WATER_COIN_TILE) {
+            return;
+        }
+        coinTx = (Fixed.px(x) + Tuning.BLOCK_BUFFER_X_ADDER[index]) >> 4;
+        coinTy = (Fixed.px(y) + Tuning.BLOCK_BUFFER_Y_ADDER[index]
+                - Tuning.STATUS_BAR_HEIGHT) >> 4;
+    }
+
     /**
      * 头部碰撞，照 asm:11947-11976。
      *
@@ -794,8 +836,12 @@ public final class Player {
         if (Fixed.px(y) < Tuning.PLAYER_BG_UPPER_EXTENT[sizeIdx]) {
             return;      // asm:11947：太高（在状态栏内），不判头
         }
+        if (probeTile(map, adder) == 0) {
+            return;      // asm:11951：头上那块是空的（beq DoFootCheck）
+        }
+        checkCoinTile(map, adder);                    // asm:11952 头顶金币
         if (probe(map, adder) == TileMap.Collision.PASSABLE) {
-            return;
+            return;      // 金币/装饰不挡头
         }
         if (vy >= 0) {
             return;      // asm:11953-11954：没在上升，撞头无意义
@@ -824,6 +870,8 @@ public final class Player {
         if (py >= 0xcf) {
             return;      // asm:11979：已经掉出屏幕下方，不判脚
         }
+        checkCoinTile(map, adder + 1);      // asm:11982 左脚
+        checkCoinTile(map, adder + 2);      // asm:11992 右脚
         TileMap.Collision leftFoot = probe(map, adder + 1);
         TileMap.Collision rightFoot = probe(map, adder + 2);
         boolean leftSolid = standsOn(leftFoot);
@@ -880,6 +928,7 @@ public final class Player {
             return;      // asm:12034-12038：在状态栏或屏幕底部之外，不判侧面
         }
         for (int i = 3; i <= 6; i++) {
+            checkCoinTile(map, adder + i);     // asm:12070 侧面
             TileMap.Collision c = probe(map, adder + i);
             if (c == TileMap.Collision.PASSABLE || c == TileMap.Collision.ONEWAY) {
                 continue;      // 单向平台不挡侧面，否则会撞在平台边缘过不去

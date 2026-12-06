@@ -47,6 +47,8 @@ public final class SelfTest {
         powerUpItems();
         flagRaiseAndNextArea();
         brickShatterAndBump();
+        coinTilePickup();
+        coinTileAllLevels();
         fireballThrowing();
 
         System.exit(Asserts.summary());
@@ -2046,6 +2048,136 @@ public final class SelfTest {
         Asserts.that("死亡时发了 die 事件", sawDie, "没有 die 事件");
         Asserts.that("复活时发了 respawn 事件", sawRespawn,
                 "没有 respawn 事件 → 死亡曲播完就永久静音");
+    }
+
+    /**
+     * 地上的金币瓦片要能被吃到，照 asm:11952/11982/11992/12070 {@code CheckForCoinMTiles}
+     * → asm:12123 {@code HandleCoinMetatile} → asm:7409 写空瓦片 + {@code GiveOneCoin}。
+     *
+     * <p><b>回归的是「金币只能看不能吃」</b>：修复前 {@code addCoin()} 只有问号块出币
+     * 那一条路径会调用，玩家走到金币格上什么都不发生，瓦片也一直是 {@code $c2}，
+     * 1-2 的 17 枚金币因此全部不可拾取。
+     *
+     * <p>摆位依据小马里奥的块缓冲几何（group=2 → adder=$0e，侧面探点 y=py+$18，
+     * 行号 =(probeY-$20)/16）：要命中 (tx,ty) 就取 {@code py=ty*16+8}、
+     * {@code px=tx*16-2}，此时侧面探点正好落在该格。
+     */
+    private static void coinTilePickup() {
+        System.out.println("[World] 金币瓦片可拾取");
+
+        World w = new World(LevelLoader.load(1, 2));
+        TileMap m = w.tileMap;
+
+        int before = w.coins;
+        int hit = 0;
+        int total = 0;
+        for (int ty = 0; ty < m.height(); ty++) {
+            for (int tx = 0; tx < m.width(); tx++) {
+                int t = m.tileAt(tx, ty);
+                if (t != Player.COIN_TILE && t != Player.WATER_COIN_TILE) {
+                    continue;
+                }
+                total++;
+                w.player.x = (tx * 16 - 2) * Fixed.PIXEL;
+                w.player.y = (ty * 16 + 8) * Fixed.PIXEL;
+                w.player.coinTx = -1;
+                w.player.coinTy = -1;
+                int c0 = w.coins;
+                w.step(Input.NONE);
+                if (w.coins == c0 + 1 && m.tileAt(tx, ty) == 0) {
+                    hit++;
+                }
+            }
+        }
+        Asserts.that("1-2 里确实有金币瓦片", total > 0, "一枚都找不到");
+        Asserts.eq("1-2 每枚金币都能拾取并擦掉瓦片", hit, total);
+        Asserts.eq("拾取金币后总数对得上", w.coins - before, total);
+
+        // 走过金币格时也应拾取。1-2 的金币都在 ty3/ty6 的高处，站着走不到，
+        // 所以在贴着地面的那一行（站立时侧面探点落在 ty10）放一枚再走过去。
+        World w2 = new World(LevelLoader.load(1, 2));
+        int cx = 40;
+        int cy = 10;
+        Asserts.that("测试格下方是地面",
+                w2.tileMap.collisionAt(cx, cy + 1) == TileMap.Collision.SOLID,
+                "下方不是 SOLID，摆位前提不成立");
+        w2.tileMap.setTile(cx, cy, Player.COIN_TILE, TileMap.Collision.PASSABLE);
+        int coins0 = w2.coins;
+        w2.player.x = (cx - 3) * 16 * Fixed.PIXEL;
+        w2.player.y = (11 * 16 - 32 + 16) * Fixed.PIXEL;   // 站在地面上
+        w2.player.coinTx = -1;
+        w2.player.coinTy = -1;
+        for (int i = 0; i < 60; i++) {
+            w2.step(new Input(false, true, false, false, true, false));
+        }
+        Asserts.that("走过去也能吃到金币", w2.coins > coins0,
+                "走了 60 帧金币仍是 " + w2.coins);
+        Asserts.eq("走过的金币瓦片被擦掉", w2.tileMap.tileAt(cx, cy), 0);
+
+        int coinsAfter = w2.coins;
+        for (int i = 0; i < 10; i++) {
+            w2.step(Input.NONE);
+        }
+        Asserts.eq("擦掉的金币不会重复计数", w2.coins, coinsAfter);
+    }
+
+    /**
+     * 全部 32 关的金币瓦片都要能拾取（1-2 之外的关卡不能有同类缺陷）。
+     *
+     * <p>摆位与 {@link #coinTilePickup()} 同口径：{@code px=tx*16-2, py=ty*16+8}
+     * 让小马里奥的侧面探点落在金币格上，再走一帧真实 {@code World#step}。
+     *
+     * <p>13 个关卡解码后没有散落金币瓦片（1-1、1-4、2-1、3-1、4-4、5-1、6-2、6-4、
+     * 7-1、7-4、8-2、8-3、8-4），核对过它们的对象流里确实没有 {@code IDX_ROW_COINS}
+     * 行对象——这些关的金币在问号块/砖块里，不走这条路。故断言分两层：逐关
+     * {@code hit == total}（覆盖率），以及全关总数快照 348（防解码器漏行导致总数悄悄变 0）。
+     */
+    private static void coinTileAllLevels() {
+        System.out.println("[World] 全部关卡金币瓦片可拾取");
+
+        int grandTotal = 0;
+        int grandHit = 0;
+        int levelsWithCoins = 0;
+        StringBuilder misses = new StringBuilder();
+        for (Level lv : LevelLoader.all()) {
+            World world = new World(lv);
+            TileMap m = world.tileMap;
+            int total = 0;
+            int hit = 0;
+            for (int ty = 0; ty < m.height(); ty++) {
+                for (int tx = 0; tx < m.width(); tx++) {
+                    int t = m.tileAt(tx, ty);
+                    if (t != Player.COIN_TILE && t != Player.WATER_COIN_TILE) {
+                        continue;
+                    }
+                    total++;
+                    world.player.x = (tx * 16 - 2) * Fixed.PIXEL;
+                    world.player.y = (ty * 16 + 8) * Fixed.PIXEL;
+                    world.player.coinTx = -1;
+                    world.player.coinTy = -1;
+                    int c0 = world.coins;
+                    world.step(Input.NONE);
+                    if (world.coins == c0 + 1 && m.tileAt(tx, ty) == 0) {
+                        hit++;
+                    }
+                }
+            }
+            grandTotal += total;
+            grandHit += hit;
+            if (total > 0) {
+                levelsWithCoins++;
+            }
+            if (hit != total) {
+                misses.append(lv.id()).append("(hit=").append(hit)
+                        .append("/total=").append(total).append(") ");
+            }
+        }
+        Asserts.that("有金币瓦片的关卡不止 1-2", levelsWithCoins >= 19,
+                "只有 " + levelsWithCoins + " 关有金币瓦片");
+        Asserts.that("每关金币瓦片都能拾取", misses.length() == 0,
+                "有漏掉的关卡：" + misses);
+        Asserts.eq("全关金币瓦片总数（ROM 数据快照）", grandTotal, 348);
+        Asserts.eq("全关金币实际拾取数", grandHit, grandTotal);
     }
 
     /**

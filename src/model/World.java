@@ -657,6 +657,10 @@ public class World {
         Input prev = forceWalk ? EXIT_WALK_INPUT : prevInput;
         // 未核准时 Player.step 内部会先抛 IllegalStateException
         player.step(in, prev, this);
+        // asm:11952/11982/11992/12070 的 CheckForCoinMTiles 命中后，原版就地跳
+        // HandleCoinMetatile（asm:12123）：擦掉金币瓦片并记一枚币。这里把「擦瓦片」
+        // 留给 World（Player 不改地图），所以紧跟着玩家物理消费一次。
+        stepCoinPickup();
         if (player.landedThisFrame) {
             // asm:12021 LandPlyr：落地即清零连踩计数，连击链断掉。
             stompChainCounter = 0;
@@ -1085,6 +1089,28 @@ public class World {
 
     /** 已用过的空块 metatile（asm:7270 出物后写回的 {@code $c4}）。 */
     private static final int USED_BLOCK_TILE = 0xc4;
+
+    /**
+     * 拾取玩家本帧碰到的金币瓦片，照 asm:12123 {@code HandleCoinMetatile}。
+     *
+     * <p>原版这条路径是：探点命中 {@code $c2}/{@code $c3} → {@code HandleCoinMetatile}
+     * → {@code ErACM}（把该格写成空瓦片并同步 VRAM）→ {@code GiveOneCoin}（加币 + 音效 + 计分）。
+     * 缺这一段时地上的金币只能看不能吃——{@code addCoin()} 原本只有问号块出币那一条路会调。
+     *
+     * <p>金币是 {@code PASSABLE}，玩家可以正常穿过它，所以擦掉瓦片不会影响后续碰撞。
+     */
+    public void stepCoinPickup() {
+        int tx = player.coinTx;
+        int ty = player.coinTy;
+        if (tx < 0) {
+            return;
+        }
+        player.coinTx = -1;
+        player.coinTy = -1;
+        tileMap.setTile(tx, ty, 0, TileMap.Collision.PASSABLE);   // asm:7409 写空瓦片
+        addCoin();                                               // asm:12124 GiveOneCoin
+        emit(Event.Type.SOUND, "coin");                          // asm:12377 Sfx_CoinGrab
+    }
 
     /**
      * 顶块反应：照 asm:4180 {@code QuestionBlock} 与 asm:12200 附近的块缓冲语义。
