@@ -242,6 +242,19 @@ public final class TileArt {
         return dx * dx + dy * dy <= 1.0;
     }
 
+    /**
+     * 超椭圆内判定：{@code |dx/rx|^n + |dy/ry|^n <= 1}。
+     *
+     * <p>n=2 就是普通椭圆；n 越大越「方」——顶部更平、腰身更直。
+     * 云的几个鼓包用 n=2~3，才能既有平缓的顶、又不至于像矩形。
+     */
+    private static boolean inSuper(double x, double y, double cx, double cy,
+                                   double rx, double ry, double n) {
+        double dx = Math.abs((x - cx) / rx);
+        double dy = Math.abs((y - cy) / ry);
+        return Math.pow(dx, n) + Math.pow(dy, n) <= 1.0;
+    }
+
     // ---------------------------------------------------------------- 云 / 灌木
     //
     // 云和灌木在 ROM 里就是同一批 tile（$25、$35-$3c），只靠调色板组分开：
@@ -267,131 +280,205 @@ public final class TileArt {
     }
 
     /**
-     * 云 / 灌木的实心范围，坐标是整朵云内的像素坐标。
+     * 组成一朵云的鼓包：{@code cx, cy, rx, ry, n}，坐标是整朵云内的像素坐标（0..47 × 0..23）。
+     * {@code n} 是超椭圆指数：2 为普通椭圆，>2 顶部更平、侧边更直。
      *
-     * <p>由三个鼓包拼成：中央鼓包最高最宽，左右两个鼓包低 8 像素、只从两侧鼓出来，
-     * 三个鼓包交界处的内凹自动成为分瓣的凹口。所有数字都受 tile 掩码约束：
+     * <p>四块各管一段，而且刻意<b>不让它们的并集铺满 32 像素宽</b>——这是这一版的关键。
+     * 上一版左右鼓包横向一直顶到 x8/x39，被 tile 掩码削平后，y13..y21 就成了
+     * 一整片 32 像素宽的直边墙，看着像块砖。
+     * 现在最宽处只有 y15 一行（x9..x38），上下各自回收，云的侧边才是弧的。
      * <ul>
-     *   <li>y0..7 只有中格（x16..31），所以中央鼓包的 rx=8.5 是上限——
-     *       再大一点 x15/x32 就被判成实心，可那两列没有 tile，描边会缺失；</li>
-     *   <li>y8..23 才有左右格（x8..39），所以左右鼓包的顶端不能高过 y8；</li>
-     *   <li>y24..31 没有任何 tile，因此下沿一律算「外面」，云的底边才是完整的一道黑线。</li>
+     *   <li>中央鼓包顶到 y0，撑出云顶那道大弧（它的横向范围正好是 x16..31，
+     *       也就是 y0..7 唯一有 tile 的区间）；</li>
+     *   <li>左右鼓包只在 y9..y21 鼓出来，且最外一列停在 x9/x38，不贴掩码边界；</li>
+     *   <li>下摆负责底部：它比左右鼓包窄，云底才会收口，而不是拖一条平底。</li>
      * </ul>
      */
-    private static boolean foliageSolid(int x, int y) {
+    private static final double[][] CLOUD_LOBES = {
+        {23.5, 10.0, 8.0, 12.0, 3.0},   // 中央鼓包（云顶）
+        {15.0, 15.0, 6.0, 6.0, 2.0},    // 左鼓包
+        {32.0, 15.0, 6.0, 6.0, 2.0},    // 右鼓包
+        {23.5, 18.0, 13.0, 7.0, 3.0},   // 下摆
+    };
+
+    /**
+     * 一个像素属于哪几个鼓包，按位标记；0 表示在云外。
+     *
+     * <p>掩码外（y0..7 的 x16..31 以外、y8..23 的 x8..39 以外、y24 及以下）一律算云外：
+     * 那里没有 tile 可画，若还判成实心，贴边那一列就判不出轮廓，云的侧边会豁口子。
+     */
+    private static int cloudTags(int x, int y) {
         if (y < 0 || y > 23) {
-            return false;                  // 云只占 y0..23，再往下是地面，不是云的延续
+            return 0;                      // 云只占 y0..23，再往下不是云的延续
         }
-        // 掩码外一律算「外面」：几何圆可以画出界，但界外没有 tile 可画，
-        // 若还判成实心，贴边那一列就判不出轮廓，云的侧边会豁一道口子。
         if (y < 8 ? (x < 16 || x > 31) : (x < 8 || x > 39)) {
-            return false;
+            return 0;
         }
-        return inEllipse(x, y, 23.5, 13, 8.5, 13.5)   // 中央鼓包
-                || inEllipse(x, y, 14, 16, 6.5, 9)     // 左鼓包
-                || inEllipse(x, y, 33, 16, 6.5, 9);    // 右鼓包
+        int tag = 0;
+        for (int i = 0; i < CLOUD_LOBES.length; i++) {
+            double[] l = CLOUD_LOBES[i];
+            if (inSuper(x, y, l[0], l[1], l[2], l[3], l[4])) {
+                tag |= 1 << i;
+            }
+        }
+        return tag;
+    }
+
+    /** 云 / 灌木的实心判定（任何一个鼓包覆盖即算）。 */
+    private static boolean cloudSolid(int x, int y) {
+        return cloudTags(x, y) != 0;
     }
 
     /**
-     * 云 / 灌木一个像素：外面透明，外轮廓描一道黑边，内部主体色，贴着下沿压浅蓝阴影。
+     * 云 / 灌木一个像素：外面透明，轮廓描黑，内部主体色，底部压浅蓝阴影。
      *
-     * <p>描边走「四邻是否在实心区内」，所以凹口、圆弧、底边都会被描到；
-     * 阴影按「往下 3 行还在不在实心区内」判，于是它跟着底部弧线走，
-     * 不会在左右两侧留下竖条。
+     * <p>描边只认「四邻里有一个在云外」。不另外画鼓包之间的内部分界线：
+     * 云是几团并成一片的白，画上内部分界反而像切开的馒头。
+     * 云的层次靠轮廓本身——上下收口、左右不贴掩码边界，弧线就出来了。
+     *
+     * <p>阴影要求「下方 2 行内就会出界」，于是它只落在底部最后两行，跟着底弧收口，
+     * 不会顺着侧壁拖出一整条竖影。
      */
     private static int cloudPixel(int tile, int gx, int gy) {
         int x = foliageOriginX(tile) + gx;
         int y = foliageOriginY(tile) + gy;
-        if (!foliageSolid(x, y)) {
+        if (!cloudSolid(x, y)) {
             return 0;
         }
-        if (!foliageSolid(x - 1, y) || !foliageSolid(x + 1, y)
-                || !foliageSolid(x, y - 1) || !foliageSolid(x, y + 1)) {
-            return 3;                     // 外轮廓（含三个鼓包之间的凹口）
+        if (!cloudSolid(x - 1, y) || !cloudSolid(x + 1, y)
+                || !cloudSolid(x, y - 1) || !cloudSolid(x, y + 1)) {
+            return 3;                             // 外轮廓
         }
-        return foliageSolid(x, y + 3) ? 1 : 2;
+        if (!cloudSolid(x, y + 2) || !cloudSolid(x, y + 3)) {
+            return 2;                             // 底部两行
+        }
+        return 1;
     }
 
     // ------------------------------------------------------------------- 树冠
     //
-    // 树冠只有一列 metatile 宽（$b8-$bd 走 Palette0 绿色组）。上段 $b8/$b9 是两团
-    // 叶球、中段 $ba/$bb 整宽、底段 $bc/$bd 收圆角——高树的第二格用
-    // [$ba,$bc,$bb,$bd]，所以 $ba/$bb 在两种树里都是「中间那一格」，可以按 tile 号定形状。
+    // 树冠只有一列 metatile 宽（$b8-$bd 走 Palette0 绿色组），按 tile 号分三段：
+    //   $b8/$b9 = 上缘（圆顶）    $ba/$bb = 中段（整宽的叶冠）    $bc/$bd = 下部（收口 + 树干）
+    // 高树的第二格是 [$ba,$bc,$bb,$bd]、矮树是 [$b8,$bc,$b9,$bd]，所以 $bc/$bd
+    // 在两种树里都落在最底部，可以稳定地当「树干」画。
 
-    /** 树冠上缘：两团叶球，叶球中心在 (4,7) 与 (12,7)，只取上半个，中间留凹口。 */
-    private static boolean treeCapSolid(int gx, int gy) {
-        // 叶球比一格宽（半径 6.5），两侧会被 metatile 边界切掉；越界一律算「外面」，
-        // 否则贴边那一列判不出轮廓，树冠侧面就少一道黑边。
-        if (gx < 0 || gx > 15) {
-            return false;
+    /** 0=上缘 1=中段 2=下部。 */
+    private static int treeBand(int tile) {
+        if (tile == 0xb8 || tile == 0xb9) {
+            return 0;
         }
-        return inEllipse(gx, gy, 4, 7, 6.5, 7.5)
-                || inEllipse(gx, gy, 12, 7, 6.5, 7.5);
+        if (tile == 0xba || tile == 0xbb) {
+            return 1;
+        }
+        return 2;
     }
 
-    /** 树冠底段：整宽，最后两行把左右下角收圆。localY 是底段内的行号 0..7。 */
-    private static boolean treeFootSolid(int gx, int localY) {
-        if (gx < 0 || gx > 15) {
-            return false;          // 越界算外面，左右两列才描得出轮廓
+    /**
+     * 树冠上缘：一个平缓的圆顶。
+     *
+     * <p>纵向半径取得比一格高（7.5）是有意的：localY 7 时它正好铺满整宽 16 像素，
+     * 才能和下面的中段接成一片。若按半径 7 收口，最底一行就窄了两像素，
+     * 上下两段之间会露出一道两像素宽的空隙。
+     */
+    private static boolean treeCapSolid(int gx, int localY) {
+        return inEllipse(gx, localY, 7.5, 6.5, 8.0, 7.5);
+    }
+
+    /**
+     * 树的下半部：先收口成树身，最后一行向外张开成根。
+     *
+     * <p>第 0 行只比中段最窄那行宽一像素——中段末尾是束腰（x2..13），这里若直接
+     * 铺满 16 像素，会在束腰下面鼓出一圈，看着像套了个环。
+     */
+    private static boolean treeBaseSolid(int gx, int localY) {
+        return switch (localY) {
+            case 0, 1 -> gx >= 1 && gx <= 14;
+            case 2 -> gx >= 2 && gx <= 13;
+            case 3 -> gx >= 3 && gx <= 12;
+            case 4, 5, 6 -> gx >= 5 && gx <= 10;   // 树干
+            default -> gx >= 4 && gx <= 11;        // 根部外张
+        };
+    }
+
+    /**
+     * 树冠中段：每 8 行一个叶团——中间三行整宽，上下各收一两像素。
+     *
+     * <p>中段是一整格 16×8 的 tile，会沿树身重复（高树用了两次）。若一路整宽，
+     * 树冠侧边就是一条二十多像素的直线，看着是根绿柱子。收出「束腰」以后，
+     * 轮廓每 8 行起伏一次，重复出来正好是一簇簇的叶团。
+     */
+    private static boolean treeMidSolid(int gx, int localY) {
+        return switch (localY) {
+            case 0 -> gx >= 1 && gx <= 14;
+            case 1, 2, 3 -> true;
+            case 4, 5, 6 -> gx >= 1 && gx <= 14;
+            default -> gx >= 2 && gx <= 13;
+        };
+    }
+
+    /** 某一段在某一行是否实心；越界一律算「外面」，贴边那列才描得出轮廓。 */
+    private static boolean treeSolid(int gx, int localY, int band) {
+        if (gx < 0 || gx > 15 || localY < 0 || localY > 7) {
+            return false;
         }
-        if (localY == 6) {
-            return gx >= 1 && gx <= 14;
-        }
-        if (localY == 7) {
-            return gx >= 2 && gx <= 13;
-        }
-        return true;
+        return switch (band) {
+            case 0 -> treeCapSolid(gx, localY);
+            case 1 -> treeMidSolid(gx, localY);
+            default -> treeBaseSolid(gx, localY);
+        };
     }
 
     /**
      * 树冠一个像素。
      *
-     * <p>$b8/$b9 在 metatile 上半格（gy 0..7），$bc/$bd 在下半格（gy 8..15），
-     * 底段必须先把 gy 折成 0..7 再判圆角——照原样用 gy 会永远命中不到收角那两行。
-     * 描边只朝真正露在外面的方向看：跨段的那一边一律算实心，
-     * 否则上下两段交界会横着裂出一道黑线。
+     * <p>$b8/$b9 落在 metatile 上半格（gy 0..7）、$bc/$bd 落在下半格（gy 8..15），
+     * 所以先折成 0..7 的段内行号再判形状——照原样用 gy，收口那几行永远命中不到。
+     * 段与段的交界（localY 上/下越界）一律算实心，否则上下两段之间会横着裂出一道黑线。
      */
     private static int treePixel(int tile, int gx, int gy) {
-        boolean cap = tile == 0xb8 || tile == 0xb9;
-        boolean foot = tile == 0xbc || tile == 0xbd;
+        int band = treeBand(tile);
         int localY = gy & 7;
-
-        if (cap && !treeCapSolid(gx, gy)) {
+        if (!treeSolid(gx, localY, band)) {
             return 0;
         }
-        if (foot && !treeFootSolid(gx, localY)) {
-            return 0;
-        }
-
-        boolean edge = (cap && (!treeCapSolid(gx, gy - 1) || !treeCapSolid(gx - 1, gy)
-                        || !treeCapSolid(gx + 1, gy)))
-                || (foot && (!treeFootSolid(gx, localY + 1) || !treeFootSolid(gx - 1, localY)
-                        || !treeFootSolid(gx + 1, localY)))
-                || (!cap && !foot && (gx == 0 || gx == 15));   // 中段只管左右两条直边
-        if (edge) {
+        // 跨段方向按实心处理，两段接缝才不会裂线。
+        boolean up = localY > 0 && !treeSolid(gx, localY - 1, band);
+        boolean down = localY < 7 && !treeSolid(gx, localY + 1, band);
+        if (up || down || !treeSolid(gx - 1, localY, band)
+                || !treeSolid(gx + 1, localY, band)) {
             return 3;
         }
-        // 叶球与底段的下沿压一道深色，整片绿才有体积感。
-        if (cap && gy >= 6) {
-            return 2;
+        if (band == 0) {
+            return 1;                              // 圆顶与叶冠同色，接缝处不画线
         }
-        if (foot && localY >= 5) {
-            return 2;
+        if (band == 1) {
+            return treeMidPixel(gx, localY);
         }
-        if (!cap && !foot) {
-            return treeMidPixel(gx, localY);   // 中段：斜向叶纹，不是一根纯色绿柱子
-        }
-        return 1;
+        return localY >= 4 ? 2 : 1;                // 树干用深色，和叶冠分开
     }
 
     /**
-     * 树冠中段一个像素：沿 {@code leaf} 那道 4 行周期的斜向叶纹走，和蘑菇盖、云下的笔触一致。
+     * 树冠中段一个像素：两道叶瓣分界，按当行实际宽度三等分取位。
      *
-     * <p>吃 {@code localY}（0..7）而不是 gy：$ba/$bb 在高树里既落在 $0f 上半格（gy 0..7）
-     * 又落在 $0d 下半格（gy 8..15），归一后两处纹路才接得上，不会在格子交界错行。
+     * <p>吃 {@code localY}（0..7）而不是 gy：$ba/$bb 在高树里既落在 $0d 下半格（gy 8..15）
+     * 又落在 $0f 上半格（gy 0..7），归一后两处的叶瓣才接得上，不会在格子交界处错位。
+     * 分界位置跟着当行的收缩走（束腰那两行往里让一格），否则分界线会紧贴轮廓，
+     * 只在边上剩一个像素，反而显得脏。
      */
     private static int treeMidPixel(int gx, int localY) {
-        return leaf(gx, localY);
+        int lo = 0;
+        while (lo < 16 && !treeMidSolid(lo, localY)) {
+            lo++;
+        }
+        int hi = 15;
+        while (hi >= 0 && !treeMidSolid(hi, localY)) {
+            hi--;
+        }
+        int third = (hi - lo + 1) / 3;
+        if (gx == lo + third || gx == hi - third) {
+            return 2;                              // 叶瓣分界
+        }
+        return 1;
     }
 
     /** 单个像素的调色板索引。gx/gy 是 16×16 metatile 内的坐标。 */
