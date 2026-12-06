@@ -351,24 +351,27 @@ public final class Renderer {
     }
 
     /**
-     * 画过关烟花爆炸，照 asm:10410 {@code RunFireworks} + asm:14268
-     * {@code DrawExplosion_Fireworks}。
+     * 画过关烟花爆炸，时序照 asm:10410 {@code RunFireworks}。
      *
-     * <p><b>为什么直接复用 {@link FireballArt#explosion}</b>：原版这一个例程被火球爆炸
-     * 与烟花共用，取的都是 {@code ExplosionTiles} 那三帧（asm:14256），所以两条路径
-     * 的点阵本来就该一样。
+     * <p><b>点阵已不再与火球爆炸共用</b>：原版 {@code DrawExplosion_Fireworks} 与
+     * {@code DrawExplosion_Fireball} 取同一套 {@code ExplosionTiles}（asm:14256），
+     * 所以早先直接复用了 {@link FireballArt#explosion}。但那只有 16×16、有效图案
+     * 占中间 12px，整屏看只是个小黄点。现改用 {@link FireworkArt} 的 32×32 专用点阵，
+     * 属<b>有意偏离原版</b>（登记在 docs/06 §6）。时序、发数、计分仍照原版机制。
      *
      * <p>坐标口径：{@code Firework.x} 已是世界像素（旗杆世界坐标 − 0x30 + 表偏移），
      * 故横坐标减摄像机左界；{@code y} 是屏幕像素（原版 Enemy_Y_HighPos = 1），直接可用。
+     * 点阵放大到 32×32 后要按 {@link FireworkArt#DRAW_OFFSET} 往左上回退，
+     * 否则爆炸中心会比原来右下偏 8px。
      */
     private void drawFireworks(BufferedImage img, World world) {
         int left = world.camera.leftBound();
         for (Firework fw : world.fireworks) {
-            int sx = fw.x - left;
-            int sy = fw.y;
-            blit(img, FireballArt.explosion(fw.gfxIndex()),
-                    FireballArt.EXPLODE_W, FireballArt.EXPLODE_W,
-                    sx, sy, FireballArt.PALETTE);
+            int sx = fw.x - left - FireworkArt.DRAW_OFFSET;
+            int sy = fw.y - FireworkArt.DRAW_OFFSET;
+            blit(img, FireworkArt.frame(fw.gfxIndex()),
+                    FireworkArt.SIZE, FireworkArt.SIZE,
+                    sx, sy, FireworkArt.PALETTE);
         }
     }
 

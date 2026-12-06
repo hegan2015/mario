@@ -9,6 +9,7 @@ import java.util.Map;
 
 import model.Camera;
 import model.Fixed;
+import model.Firework;
 import model.FloateyNum;
 import model.Goomba;
 import model.Item;
@@ -53,6 +54,7 @@ public final class UiSelfTest {
         fontAbstraction();
         metatileGraphics();
         floateyNumsDrawn();
+        fireworksAreBig();
         victoryMessageDrawn();
         gameOverOverlayDrawn();
         restartAfterGameOver();
@@ -495,6 +497,89 @@ public final class UiSelfTest {
         check("浮空数字让画面发生变化", differs(blank, img),
                 "加了浮空数字但画面一模一样，说明根本没画");
         check("浮空数字不画在状态栏里", !w.floateyNums.isEmpty(), "测试数据没加进去");
+    }
+
+    /**
+     * 烟花点阵必须够大够明显。
+     *
+     * <p>早先直接复用火球的 16×16 爆炸图（{@link FireballArt#explosion}），有效图案
+     * 只占中间约 12px，整屏看只是个小黄点。改成专用 {@link FireworkArt} 的 32×32
+     * 之后，这条测试锁住「不能再退化回小图」：包围盒必须 ≥ 28，渲染出的像素数要
+     * 明显多于旧版（旧版约 100 像素）。
+     *
+     * <p>顺便断言爆炸中心不因放大而偏移：{@code Firework.x/y} 原指 16×16 的左上角，
+     * 点阵改成 32×32 后要按 {@link FireworkArt#DRAW_OFFSET} 往左上回退。
+     */
+    private static void fireworksAreBig() {
+        System.out.println("[Renderer] 烟花够大");
+        check("点阵边长 32", FireworkArt.SIZE == 32, "SIZE=" + FireworkArt.SIZE);
+
+        int[] prev = null;
+        for (int f = 0; f < FireworkArt.FRAMES; f++) {
+            int[] pat = FireworkArt.frame(f);
+            int n = 0;
+            int minX = Integer.MAX_VALUE, maxX = -1, minY = Integer.MAX_VALUE, maxY = -1;
+            for (int y = 0; y < FireworkArt.SIZE; y++) {
+                for (int x = 0; x < FireworkArt.SIZE; x++) {
+                    if (pat[y * FireworkArt.SIZE + x] == 0) {
+                        continue;
+                    }
+                    n++;
+                    minX = Math.min(minX, x);
+                    maxX = Math.max(maxX, x);
+                    minY = Math.min(minY, y);
+                    maxY = Math.max(maxY, y);
+                }
+            }
+            check("第 " + f + " 帧非空", n > 0, "n=" + n);
+            int gw = maxX - minX + 1;
+            int gh = maxY - minY + 1;
+            // 起爆帧故意比全开帧小（形成「小→大」的扩张感），所以门槛分档：
+            // 第 0 帧 ≥ 20，后两帧 ≥ 28。旧版三帧都只有约 12。
+            int need = f == 0 ? 20 : 28;
+            check("第 " + f + " 帧包围盒 ≥ " + need + "（旧版约 12）", gw >= need && gh >= need,
+                    gw + "x" + gh);
+            if (prev != null) {
+                check("第 " + f + " 帧与上一帧不同", !java.util.Arrays.equals(prev, pat),
+                        "两帧点阵完全一样，等于没有动画");
+            }
+            prev = pat;
+        }
+
+        Renderer r = new Renderer(ChrSheet.placeholder(256));
+        World w = new World(level(Level.Background.OVERWORLD));
+        BufferedImage blank = r.render(w);
+
+        Firework fw = new Firework(120, 90);
+        for (int i = 0; i < Firework.FRAMES_PER_GFX + 1; i++) {
+            fw.step();                        // 推到第 1 帧（全开，最大）
+        }
+        w.fireworks.add(fw);
+        BufferedImage img = r.render(w);
+
+        int cnt = 0;
+        int minX = Integer.MAX_VALUE, maxX = -1, minY = Integer.MAX_VALUE, maxY = -1;
+        for (int y = 0; y < img.getHeight(); y++) {
+            for (int x = 0; x < img.getWidth(); x++) {
+                if (blank.getRGB(x, y) == img.getRGB(x, y)) {
+                    continue;
+                }
+                cnt++;
+                minX = Math.min(minX, x);
+                maxX = Math.max(maxX, x);
+                minY = Math.min(minY, y);
+                maxY = Math.max(maxY, y);
+            }
+        }
+        check("烟花真的画出来了", cnt > 200, "改变像素=" + cnt + "（旧版约 100）");
+        int dw = maxX - minX + 1;
+        int dh = maxY - minY + 1;
+        check("画面上占地 ≥ 28×28（旧版 12×12）", dw >= 28 && dh >= 28, dw + "x" + dh);
+
+        double cx = (minX + maxX) / 2.0;
+        double cy = (minY + maxY) / 2.0;
+        check("爆炸中心未被放大带偏", Math.abs(cx - 128) <= 1.5 && Math.abs(cy - 98) <= 1.5,
+                "中心=(" + cx + "," + cy + ") 期望≈(128,98)");
     }
 
     /** 两张图是否有任一像素不同。 */

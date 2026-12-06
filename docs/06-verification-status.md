@@ -120,3 +120,13 @@ DiffRunner.Result r = DiffRunner.compare(baseline.header, baseline.rows, actual.
 - `World.killCount`：用 `Enemy.defeated()` 的前后状态对比判定，踩扁 `Goomba`（`flatTimer`
   倒数中，`alive` 仍为 true）计入，踩行走的 `Koopa` 只是缩壳、**不计入**。
 
+**烟花尺寸也偏离了原版**（用户要求「做得大一些、明显一些」）：
+
+| 项 | 原版行为（已核实） | 本作行为 | 位置 |
+|---|---|---|---|
+| 烟花点阵 | `DrawExplosion_Fireworks` 与 `DrawExplosion_Fireball` 取同一套 `ExplosionTiles`（`asm:14256`），即 16×16、有效图案只占中间约 12px | 改用 32×32 专用点阵，三帧分别约 23×24（起爆）、30×30（全开）、30×30（溃散），全开帧像素数约为旧版 5 倍 | `ui/FireworkArt.java`、`Renderer.drawFireworks` |
+
+点阵放大后要按 `FireworkArt.DRAW_OFFSET` 往左上回退 8px，否则爆炸中心会比原来右下偏 8px
+（`UiSelfTest.fireworksAreBig` 断言中心仍在 ≈(128,98)）。**动画时序、发数、每发 500 分、
+32 帧间隔都没动**，只改了绘制。
+
