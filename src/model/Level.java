@@ -54,6 +54,31 @@ public final class Level {
 
     /** 滚动锁翻转列（对象 39/40/41），见 {@link AreaDecoder.Result#scrollLockColumns}。 */
     private final List<Integer> scrollLockColumns;
+    /** 传输区入口列（对象 39 的子集），见 {@link AreaDecoder.Result#warpZoneColumns}。 */
+    private final List<Integer> warpZoneColumns;
+    /** 循环命令列（对象 45），见 {@link AreaDecoder.Result#loopColumns}。 */
+    private final List<Integer> loopColumns;
+    /**
+     * 区域类型 0-3（水面/地面/地下/城堡），来自 AreaPointer 的 d6-d5。
+     * 定 {@code WarpZoneControl} 时要用（asm:3571-3575 判 {@code AreaType == 1}）。
+     * 手工构造的关卡默认 1（地面）。
+     */
+    private final int areaType;
+    /** 行 13 疯狂生成器的调度表，见 {@link AreaDecoder.Result#frenzySchedule}。 */
+    private final List<Frenzy.Entry> frenzySchedule;
+
+    /** 本关是否<b>真的落下</b>了隐藏 1-up 块（即解码时 {@code Hidden1UpFlag} 非零且数据里有该对象）。 */
+    private final boolean hidden1UpBlock;
+
+    /**
+     * 背景配色控制（原版 {@code BackgroundColorCtrl}，$0744）。0 = 按背景类型取色；
+     * 4-7 = 改用 {@code BackgroundColors} 的后 4 项（asm:1427-1429）。
+     *
+     * <p>用途见 {@link AreaDecoder.Result#backgroundColorCtrl}：它决定天空色，
+     * 还会外加一套地面组配色（5 白天地面组 / 6 夜天地面组 / 7 城堡组）。
+     * 手工构造的关卡为 0。
+     */
+    private final int backgroundColorCtrl;
 
     /** 兼容旧调用：进入方式取 0。仅用于手工构造的测试关卡，真实关卡走下面带 playerEntrance 的重载。 */
     public Level(int world, int stage, Background background,
@@ -79,6 +104,12 @@ public final class Level {
         this.tileMap = tileMap;
         this.pipes = List.of();
         this.scrollLockColumns = List.of();
+        this.warpZoneColumns = List.of();
+        this.loopColumns = List.of();
+        this.areaType = 1;
+        this.frenzySchedule = List.of();
+        this.hidden1UpBlock = false;
+        this.backgroundColorCtrl = 0;
     }
 
     public Level(int world, int stage, Background background,
@@ -95,6 +126,93 @@ public final class Level {
                  int timeLimit, int playerEntrance,
                  List<byte[]> rawObjectTable, TileMap tileMap,
                  List<AreaDecoder.PipeSpot> pipes, List<Integer> scrollLockColumns) {
+        this(world, stage, background, scrollLockType, exit, forceScroll, timeLimit,
+                playerEntrance, rawObjectTable, tileMap, pipes, scrollLockColumns, false);
+    }
+
+    /**
+     * @param hidden1UpBlock 本关是否<b>真的落下</b>了隐藏 1-up 块。落不落由
+     *                       {@code Hidden1UpFlag} 决定，见
+     *                       {@link AreaDecoder#decode(byte[], int, boolean)}；
+     *                       原版块渲染后会把标志清零（asm:4176-4177），
+     *                       所以它是「标志是否已被本关吃掉」的判据。
+     */
+    public Level(int world, int stage, Background background,
+                 Camera.ScrollLock scrollLockType, Exit exit, boolean forceScroll,
+                 int timeLimit, int playerEntrance,
+                 List<byte[]> rawObjectTable, TileMap tileMap,
+                 List<AreaDecoder.PipeSpot> pipes, List<Integer> scrollLockColumns,
+                 boolean hidden1UpBlock) {
+        this(world, stage, background, scrollLockType, exit, forceScroll, timeLimit,
+                playerEntrance, rawObjectTable, tileMap, pipes, scrollLockColumns,
+                hidden1UpBlock, 0);
+    }
+
+    /**
+     * @param backgroundColorCtrl 原版 {@code BackgroundColorCtrl}：0 = 按背景类型取色，
+     *                            4-7 = 用 {@code BackgroundColors} 后 4 项。见
+     *                            {@link AreaDecoder.Result#backgroundColorCtrl}。
+     */
+    public Level(int world, int stage, Background background,
+                 Camera.ScrollLock scrollLockType, Exit exit, boolean forceScroll,
+                 int timeLimit, int playerEntrance,
+                 List<byte[]> rawObjectTable, TileMap tileMap,
+                 List<AreaDecoder.PipeSpot> pipes, List<Integer> scrollLockColumns,
+                 boolean hidden1UpBlock, int backgroundColorCtrl) {
+        this(world, stage, background, scrollLockType, exit, forceScroll, timeLimit,
+                playerEntrance, rawObjectTable, tileMap, pipes, scrollLockColumns,
+                hidden1UpBlock, backgroundColorCtrl, List.of());
+    }
+
+    /**
+     * @param frenzySchedule 行 13 疯狂生成器（{@code $14/$17/$18}）的调度表，
+     *                       见 {@link AreaDecoder.Result#frenzySchedule}。
+     */
+    public Level(int world, int stage, Background background,
+                 Camera.ScrollLock scrollLockType, Exit exit, boolean forceScroll,
+                 int timeLimit, int playerEntrance,
+                 List<byte[]> rawObjectTable, TileMap tileMap,
+                 List<AreaDecoder.PipeSpot> pipes, List<Integer> scrollLockColumns,
+                 boolean hidden1UpBlock, int backgroundColorCtrl,
+                 List<Frenzy.Entry> frenzySchedule) {
+        this(world, stage, background, scrollLockType, exit, forceScroll, timeLimit,
+                playerEntrance, rawObjectTable, tileMap, pipes, scrollLockColumns,
+                hidden1UpBlock, backgroundColorCtrl, frenzySchedule, List.of(), List.of(), 1);
+    }
+
+    /**
+     * 不带循环命令列的旧签名，保留给自测里手工造关卡的场景（默认无 45 号对象）。
+     *
+     * @param warpZoneColumns 传输区入口列（对象 39），见 {@link AreaDecoder.Result#warpZoneColumns}。
+     * @param areaType        区域类型 0-3，来自 AreaPointer 的 d6-d5。
+     */
+    public Level(int world, int stage, Background background,
+                 Camera.ScrollLock scrollLockType, Exit exit, boolean forceScroll,
+                 int timeLimit, int playerEntrance,
+                 List<byte[]> rawObjectTable, TileMap tileMap,
+                 List<AreaDecoder.PipeSpot> pipes, List<Integer> scrollLockColumns,
+                 boolean hidden1UpBlock, int backgroundColorCtrl,
+                 List<Frenzy.Entry> frenzySchedule,
+                 List<Integer> warpZoneColumns, int areaType) {
+        this(world, stage, background, scrollLockType, exit, forceScroll, timeLimit,
+                playerEntrance, rawObjectTable, tileMap, pipes, scrollLockColumns,
+                hidden1UpBlock, backgroundColorCtrl, frenzySchedule,
+                warpZoneColumns, List.of(), areaType);
+    }
+
+    /**
+     * @param warpZoneColumns 传输区入口列（对象 39），见 {@link AreaDecoder.Result#warpZoneColumns}。
+     * @param loopColumns     循环命令列（对象 45），见 {@link AreaDecoder.Result#loopColumns}。
+     * @param areaType        区域类型 0-3，来自 AreaPointer 的 d6-d5。
+     */
+    public Level(int world, int stage, Background background,
+                 Camera.ScrollLock scrollLockType, Exit exit, boolean forceScroll,
+                 int timeLimit, int playerEntrance,
+                 List<byte[]> rawObjectTable, TileMap tileMap,
+                 List<AreaDecoder.PipeSpot> pipes, List<Integer> scrollLockColumns,
+                 boolean hidden1UpBlock, int backgroundColorCtrl,
+                 List<Frenzy.Entry> frenzySchedule,
+                 List<Integer> warpZoneColumns, List<Integer> loopColumns, int areaType) {
         this.world = world;
         this.stage = stage;
         this.background = background;
@@ -107,6 +225,12 @@ public final class Level {
         this.tileMap = tileMap;
         this.pipes = List.copyOf(pipes);
         this.scrollLockColumns = List.copyOf(scrollLockColumns);
+        this.warpZoneColumns = List.copyOf(warpZoneColumns);
+        this.loopColumns = List.copyOf(loopColumns);
+        this.areaType = areaType;
+        this.frenzySchedule = List.copyOf(frenzySchedule);
+        this.hidden1UpBlock = hidden1UpBlock;
+        this.backgroundColorCtrl = backgroundColorCtrl;
     }
 
     public int world() { return world; }
@@ -114,6 +238,9 @@ public final class Level {
     public int stage() { return stage; }
 
     public Background background() { return background; }
+
+    /** 背景配色控制（原版 {@code BackgroundColorCtrl}）：0 = 按背景类型取色，4-7 = 另用一套。 */
+    public int backgroundColorCtrl() { return backgroundColorCtrl; }
 
     public Camera.ScrollLock scrollLockType() { return scrollLockType; }
 
@@ -128,6 +255,14 @@ public final class Level {
 
     public List<byte[]> rawObjectTable() { return rawObjectTable; }
 
+    /**
+     * 本关是否<b>真的落下</b>了隐藏 1-up 块（asm:3505 {@code Hidden1UpBlock}）。
+     *
+     * <p>它同时是「{@code Hidden1UpFlag} 是否已被本关吃掉」的判据：原版块渲染时就把
+     * 标志清零（asm:4176-4177），标志为 0 时则连瓦片都不写。
+     */
+    public boolean hasHidden1UpBlock() { return hidden1UpBlock; }
+
     public TileMap tileMap() { return tileMap; }
 
     /** 可进入竖管的位置，供 {@code PiranhaPlant} 生成（asm:3849-3861）。 */
@@ -135,6 +270,16 @@ public final class Level {
 
     /** 滚动锁翻转列（对象 39/40/41 的列号），空表表示全程自由滚动。 */
     public List<Integer> scrollLockColumns() { return scrollLockColumns; }
+    /** 传输区入口列（对象 39 的子集）。 */
+    public List<Integer> warpZoneColumns() { return warpZoneColumns; }
+
+    /** 循环命令列（对象 45），只出现在 4-4 / 7-4 / 8-4。{@link World#stepLoopCommand} */
+    public List<Integer> loopColumns() { return loopColumns; }
+    /** 区域类型 0-3（水面/地面/地下/城堡）。 */
+    public int areaType() { return areaType; }
+
+    /** 行 13 疯狂生成器的调度表（{@code $14/$17/$18}），见 {@link Frenzy}。 */
+    public List<Frenzy.Entry> frenzySchedule() { return frenzySchedule; }
 
     /** 形如 "1-1"。 */
     public String id() {

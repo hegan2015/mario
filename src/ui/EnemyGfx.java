@@ -66,13 +66,34 @@ public final class EnemyGfx {
     public static final int PODOBOO = 0xcc;
 
     /**
-     * 整张表的前 {@code $d2} 字节（0x00-0xd1），顺序与 asm:13552-13595 完全一致。
+     * 青鱼第 1 帧（{@code fc fc b2 b3 b4 b5}），第 2 帧为 {@code $4e}（{@code +6}）。
      *
-     * <p>搬运范围截到 {@code $cc} 那一帧为止（{@code $cc}+6 = {@code $d2}），因为本项目
-     * 实现到的敌人最远就落在 {@code $cc}（岩浆泡）。这段区间内<b>已经包含</b>
-     * 刺猬 {@code $24}、云龟 {@code $90}、锤子兄弟 {@code $a8} 的帧数据；
-     * 其后的公主 {@code $9c} 与食人花 {@code $c0} 帧也在区间内但尚无调用方，
-     * 真正的库巴（{@code $d2} 起）、子弹、弹簧则未搬运。
+     * <p>三种形态共用这一张点阵：{@code EnemyGfxTableOffsets} 里 {@code $0a}（灰）、
+     * {@code $0b}（红）、{@code $14}（飞鱼）全是 {@code $48}（asm:13599-13600），
+     * 差别只在调色板与移动代码。第 1 行两格是空块 {@code $fc}，鱼身占第 2、3 行——
+     * 这正是判定盒 {@code $09}（{@code y+14..y+20}）落在鱼身内部的原因。
+     */
+    public static final int CHEEP_F1 = 0x48;
+
+    /**
+     * 子弹比尔（{@code fc fc e8 e7 ea e9}），asm:13590 {@code EnemyGraphicsTable}。
+     *
+     * <p>{@code EnemyGfxTableOffsets} 第 {@code $08} 项 = {@code $ea}（asm:13598 首行末位）。
+     * 只有一帧、没有动画；与青鱼同理，第 1 行两格是空块 {@code $fc}，弹体占第 2、3 行——
+     * 所以精灵顶要画在盒顶，见 {@code Renderer} 里 {@code instanceof BulletBill} 的分支。
+     */
+    public static final int BULLET_BILL = 0xea;
+
+    /**
+     * 整张表的字节序列，顺序与 asm:13552-13590 完全一致，长度 {@code $f0}（240）字节。
+     *
+     * <p><b>为什么必须一整段连续抄</b>：{@link #tileAt} 直接按绝对偏移下标取字节，
+     * 表里一旦缺了中间的帧，后面所有偏移都会错位。所以虽然本项目还没有调用方用到
+     * {@code $d2} 起的库巴 4 帧，也必须照原样补进来，才有位置放 {@code $ea} 的子弹比尔。
+     *
+     * <p>已经包含：刺猬 {@code $24}、云龟 {@code $90}、锤子兄弟 {@code $a8}、
+     * 岩浆泡 {@code $cc}、子弹比尔 {@code $ea}；公主 {@code $9c} 与食人花 {@code $c0}
+     * 在区间内但尚无调用方（它们走各自的绘制路径）。弹簧 {@code $f0} 起未搬运。
      */
     private static final byte[] TABLE = {
         // $00 buzzy beetle frame 1
@@ -145,6 +166,16 @@ public final class EnemyGfx {
         (byte) 0xec, (byte) 0xec, (byte) 0xed, (byte) 0xed, (byte) 0xee, (byte) 0xee,
         // $cc podoboo
         (byte) 0xfc, (byte) 0xfc, (byte) 0xd0, (byte) 0xd0, (byte) 0xd7, (byte) 0xd7,
+        // $d2 bowser front frame 1（本工程库巴走 EnemyArt 占位点阵，这 4 帧只为对齐偏移）
+        (byte) 0xbf, (byte) 0xbe, (byte) 0xc1, (byte) 0xc0, (byte) 0xc2, (byte) 0xfc,
+        // $d8 bowser rear frame 1
+        (byte) 0xc4, (byte) 0xc3, (byte) 0xc6, (byte) 0xc5, (byte) 0xc8, (byte) 0xc7,
+        // $de bowser front frame 2
+        (byte) 0xbf, (byte) 0xbe, (byte) 0xca, (byte) 0xc9, (byte) 0xc2, (byte) 0xfc,
+        // $e4 bowser rear frame 2
+        (byte) 0xc4, (byte) 0xc3, (byte) 0xc6, (byte) 0xc5, (byte) 0xcc, (byte) 0xcb,
+        // $ea bullet bill
+        (byte) 0xfc, (byte) 0xfc, (byte) 0xe8, (byte) 0xe7, (byte) 0xea, (byte) 0xe9,
     };
 
     /** 一帧占的字节数：3 行 × 2 列。 */

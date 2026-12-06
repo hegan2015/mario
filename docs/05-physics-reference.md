@@ -139,6 +139,7 @@ if Y_Speed >= 最大速度: Y_Speed = 最大速度; Y_MoveForce = 0
 | `JumpSwimTimer`（可变跳跃窗口） | `$20` = 32 帧 | `:6085` |
 | `DiffToHaltJump` | `$01` | `:6109` |
 | 水中 `VerticalForce`（水面以上） | `$18` | `:5943` |
+| 水面门限（`Player_Y_Position` 低位） | `$14`：低于它换 `$18` 重力，且按 A 不再给上升速度 | `:5941`、`:6127` |
 | 管道进入 `VerticalForce` | `$28` | `:5956` |
 | 跑步计时器 | `$0a` | `:6169` |
 | 跑步判定速度阈值 | `$21` | `:6165` |
@@ -159,6 +160,7 @@ InitJS:
   Y_MoveForce = 0；记录起跳点 JumpOrigin_Y
   Player_State = 1（跳跃）
   按水平速度查 y → 载入四张表
+  若在水中且 Y_Position < $14 → Y_Speed = 0（不许游出水面）
 ```
 
 **可变跳跃高度的真实机制**（`:5923-5936`，`JumpSwimSub`）：
@@ -170,6 +172,18 @@ InitJS:
 ```
 
 即：**松手即切换成下落重力**，这是"短按跳得矮"的根源。
+
+**水面另有一段，且不被上面短路**（`:5937-5944`）：`ProcSwim` 是 `DumpFall`/`ProcSwim`
+两支汇合后的落点，所以选完重力还要再走一遍：
+
+```
+若 SwimmingFlag（水关）:
+  GetPlayerAnimSpeed          → 泳姿的动画计时
+  若 Y_Position < $14 → VerticalForce = $18（水面重力，比下落力 $0a 大）
+```
+
+这两处是水下关唯一的上界约束——**地图上方没有瓦片，也没有其它出界判定**。
+调试时若发现"水下关一直往上飘"，先查这两条，不要去改水平的屏幕夹紧。
 
 ## 7. 瓦片碰撞（`:11903 PlayerBGCollision`、`:12319 ImpedePlayerMove`）
 
@@ -225,6 +239,58 @@ InitJS:
 与「小 Mario 只有 16 像素高」对不上。表中的字节本身是确定的，
 但组与大小的对应关系需用 ROM 实测（观察小 Mario 站在方块边缘的落地行为）才能定论。
 实现照表搬，未自行"修正"。
+
+### 7.4 攀爬与藤蔓（`:5508`、`:5667`、`:5880`、`:12150`、`:6706`）
+
+攀爬是**状态机 + 瓦片**两件事拼起来的，缺任何一半都动不了：状态 `Player_State = 3`
+只决定「走哪套物理」，能不能上下爬则取决于脚下探点是不是藤的 metatile `$26`。
+
+**抓藤在碰撞例程里，不在状态机里。** `CheckSideMTiles`（`:12150`）先取侧向探点的块内容，
+若为 `$26` 且 `Player_Y_Position >= $20`（避开状态栏），就调 `PutPlayerOnVine`：
+
+```
+VineCollision: cmp #$26 / bcs PutPlayerOnVine   ;不是藤就走普通挡人分支
+PutPlayerOnVine:
+  Player_X_Speed = 0
+  按 PlayerFacingDir 取 ClimbXPosAdder → 吸附 X（朝右 $f9、朝左 $07）
+  Player_State = 3
+```
+
+关键点：**`PutPlayerOnVine` 不碰 `Y_Speed`、`Y_MoveForce`、`Player_YMF_Dummy`、
+`ClimbSideTimer`**。抓藤只改 X 与状态。所以：
+
+- 抓上藤的那一帧，垂直速度仍是跳上来的那一份，`ClimbingSub` 的亚像素累加不被清零；
+- `ClimbSideTimer` 也不清零——爬着的每一帧侧面探点仍命中 `$26`，会反复走 `PutPlayerOnVine`。
+  若在那里清 Y 速度或冷却，爬藤就变成「每帧重新吸附」，上爬速度与左右换向冷却全被抹掉。
+- 顶部的 `$26` 不参与抓取：`ChkFlagpoleYPosLoop` 之外的 `cmp #$20 / bcs` 只保证
+  状态栏区域不抓，**「藤尖」与「藤身」是同一个 metatile**，没有「到头了」的判定。
+
+**上/下与左右换向（`ClimbingSub` `:5880`）**：用 `JoypadOverride`/上行键选档：
+
+| 按键 | `Climb_Y_Speed` | `Climb_Y_MForce` | 结果 |
+| --- | --- | --- | --- |
+| 上 | `$ff`（−1） | `$20` | 每帧 −1px，每 8 帧被 `$20` 进位抵掉 1px → 实测 8 帧上移 7px |
+| 下 | `$01`（+1） | `$ff` | 每帧 +1px，每 256 帧才抵 1px → 8 帧下移 15px（首帧只补小数） |
+| 都不按 | `$00` | `$00` | 原地不动（`beq ProcClimb` → y=0 档） |
+
+左右不是「横向移动」，而是**换朝向并沿藤吸附**：`ClimbSideTimer` 冷却 `$18`(24) 帧，
+冷却期内按键无效（`ClimbSideTimer != 0` 直接跳走）；只有真的按下左右才走到
+`ClimbXPosAdder`（`$0e,$04,$fc,$f2`）那一步，横移一次 14px 并翻转朝向。
+
+**爬行输入过滤**：爬态下 `Player_State == 3` 时 `PlayerPhysicsSub` 提前 `rts`（`:6046`），
+水平加速/摩擦/转向整段被跳过——所以爬藤时**不能用普通水平物理**。
+这也意味着爬态不会被 `ChkOnScr`/`SetFallS` 降级成下落（`cmp #$03` 那条）。
+
+**藤本身（`VineObjectHandler` `:6706`）**：
+
+```
+每 2 帧（FrameCounter bit1）长 1 像素，直到 VineHeightData[idx]（$30 或 $60）
+高 >= $20 后，往「藤尖 +$10」那一行写 $26（该格非空则不写）
+```
+
+`Setup_Vine`（`:6676`）由 `VineBlock` 在顶砖时调用，**没有「同一块只出一根」的去重**——
+原版每次顶 `$56`/`$5b` 都会再种一根。藤的 `$2f` 对象占敌人槽 5（最后一槽），
+槽满时 `Setup_Vine` 不执行。
 
 ## 8. 摄像机与滚动（`:5379 ScrollHandler`）
 

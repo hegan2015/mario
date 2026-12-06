@@ -52,6 +52,8 @@ public final class Goomba implements Enemy {
     @Override public int vy() { return vy8 >> 4; }
     @Override public int timer() { return flatTimer; }
     @Override public boolean alive() { return alive; }
+    @Override public int id() { return EnemySpawner.GOOMBA; }
+    @Override public void turnAround() { vx = -vx; }
 
     /** 是否已被踩扁（仍在「扁」状态倒计时中）。 */
     public boolean flattened() { return flatTimer > 0; }

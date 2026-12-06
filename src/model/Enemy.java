@@ -26,6 +26,64 @@ public interface Enemy {
     /** 该敌人专属计时器（语义由各实现自定）。 */
     int timer();
 
+    /**
+     * 原版对象号（asm:596-625 的 {@code Enemy_ID} 常量表）。
+     *
+     * <p>此前本接口<b>没有</b> ID，{@code World.isStomp()} 里只能写「当前敌人 ID 都小于
+     * {@code $07}，第二条分支走不到」——而 Blooper({@code $07})、Lakitu({@code $11})、
+     * Bowser({@code $2d}) 等补上之后，那些分支其实早已真实可达，只是判不出来。
+     *
+     * <p>默认 {@code -1} 表示「未声明」。原版分支全是 {@code cmp #$07 / bcs}
+     * （大于等于就走「大敌人」一侧），所以未知号按 &gt;= $07 处理更接近原版。
+     */
+    default int id() {
+        return -1;
+    }
+
+    /**
+     * 当前朝向，照 asm 的 {@code Enemy_MovingDir}：{@code 1}=右、{@code 2}=左、{@code 0}=无方向。
+     *
+     * <p>由 {@link #vx()} 推导，不给每个实现加字段：本工程所有敌人的水平速度一律
+     * 「正=向右、负=向左」。原地不动的物体（食人花、火焰棒、红飞龟）返回 0。
+     */
+    default int movingDir() {
+        int v = vx();
+        if (v > 0) {
+            return MOVING_RIGHT;
+        }
+        return v < 0 ? MOVING_LEFT : 0;
+    }
+
+    /** {@link #movingDir()} 的「向右」值，照 asm {@code Enemy_MovingDir} 的 {@code $01}。 */
+    int MOVING_RIGHT = 1;
+    /** {@link #movingDir()} 的「向左」值，照 asm {@code Enemy_MovingDir} 的 {@code $02}。 */
+    int MOVING_LEFT = 2;
+
+    /**
+     * 玩家从侧面撞到它时，它是否会被「转身」，照 asm:11684-11702 {@code EnemyTurnAround}。
+     *
+     * <p>原版例外表（<b>顺序有意义</b>：前三条先于 {@code cmp #$07} 生效）：
+     * <pre>
+     * PiranhaPlant($0d) / Lakitu($11) / HammerBro($05)  → 不转
+     * Spiny($12) / GreenParatroopaJump($0e)             → 转（虽然它们 ≥ $07）
+     * 其余 ID ≥ $07                                      → 不转
+     * 其余 ID &lt; $07                                      → 转
+     * </pre>
+     *
+     * <p>Spiny 与绿跳龟必须排在 {@code >= $07} 之前判，否则会被错当成「大敌人」而不转。
+     */
+    default boolean turnsAroundOnSideHit() {
+        int id = id();
+        if (id == EnemySpawner.PIRANHA_PLANT || id == EnemySpawner.LAKITU
+                || id == EnemySpawner.HAMMER_BRO) {
+            return false;
+        }
+        if (id == EnemySpawner.SPINY || id == EnemySpawner.GREEN_PARATROOPA_JUMP) {
+            return true;
+        }
+        return id >= 0 && id < EnemySpawner.BLOOPER;
+    }
+
     /** 是否存活。 */
     boolean alive();
 
@@ -104,11 +162,70 @@ public interface Enemy {
     }
 
     /**
+     * 是否是「被踢出去滑行的壳」，即敌人间碰撞里「撞死别人」的主动方。
+     *
+     * <p>原版没有单独标志，判的是 {@code Enemy_State >= $06}（asm:11631 <b>ProcEnemyCollisions</b>
+     * 的 {@code cmp #$06}）。滑行壳的 state 是 {@code $03 | d7 = $83}（asm:11352 踢壳时置 d7），
+     * 静止壳 {@code $02}、行走 {@code $00} 都跨不过这条线，所以整字节比较的结果恰好
+     * 只把滑行壳挑出来。（食人花的 {@code $06/$07} 也跨过这条线，但它在
+     * {@code EnemiesCollision} 入口就被 {@code cmp #PiranhaPlant / beq} 挡掉了，见 asm:11558。）
+     *
+     * <p>这里不复刻 state 字节，只暴露这一个判定：本工程没有任何地方需要
+     * {@code Enemy_State} 的其余位，暴露整字节会让每种敌人各写一份用不上的编码。
+     *
+     * <p>默认 {@code false}；只有 {@link Koopa} 的滑行态为真。
+     */
+    default boolean slidingShell() {
+        return false;
+    }
+
+    /**
+     * 掉头，照 asm:11702-11708 {@code RXSpd: lda Enemy_X_Speed / eor #$ff / tay / iny}
+     * （即取相反数）。供 {@link #turnsAroundOnSideHit()} 为真的敌人在玩家侧撞时调用。
+     *
+     * <p>默认空实现：原地不动的物体（食人花、火焰棒）没有水平速度可反转。
+     */
+    default void turnAround() {
+        // 默认无反应
+    }
+
+    /**
      * 侧向撞击或火球致死。
      *
      * @param w 用于入队音效/计分事件
      */
     default void kill(World w) {
         // 默认无反应
+    }
+
+    /**
+     * 被壳或砖块打败，照 asm:11173 {@code ShellOrBlockDefeat}。
+     *
+     * <p>与 {@link #kill(World)} 是<b>两条不同的路</b>：本方法无条件把对象置为「已被打败」
+     * （asm:11181-11184 去掉高位后 {@code ora #%00100000}），所以<b>行走态的龟也当场死</b>；
+     * 而 {@link #kill(World)} 在本工程里承担「玩家侧撞/火球」的语义，{@link Koopa} 在行走态
+     * 被它打只是缩壳。默认实现直接转调 {@code kill}：绝大多数敌人两种打的死法相同，
+     * 只有龟需要区分。
+     */
+    default void shellDefeat(World w) {
+        kill(w);
+    }
+
+    /**
+     * 本帧是否碰到玩家判定盒（像素坐标，左上闭右下开）。
+     *
+     * <p>默认实现就是「单盒 AABB」：{@code (x, y, boxWidth, boxHeight)} 与玩家盒判交。
+     * 多段物体必须覆写——{@link Firebar} 是绕支点旋转的一串火球，用单个大盒会让
+     * 玩家在火棒当帧扫不到的那半圆里隔空受伤。
+     *
+     * <p>抽成接口方法而不是在 {@code World} 里 {@code instanceof} 分派：碰撞判定是
+     * 每种敌人自己的几何，放回各自实现才不会随着物体种类增加把 {@code World} 变成
+     * 一个巨大的分支表。
+     */
+    default boolean overlapsPlayer(int pLeft, int pTop, int pRight, int pBottom) {
+        int l = Fixed.px(x());
+        int t = Fixed.px(y());
+        return pRight > l && pLeft < l + boxWidth()
+                && pBottom > t && pTop < t + boxHeight();
     }
 }

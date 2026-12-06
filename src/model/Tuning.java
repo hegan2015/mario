@@ -202,12 +202,110 @@ public final class Tuning {
     public static final int WATER_UP_FORCE = 0x18;
 
     /**
-     * 攀爬（藤蔓）时的垂直力。
-     * 出处 smbdis.asm:5959-5960 {@code lda #$28 / sta VerticalForce}
-     * （条件：GameEngineSubroutine == $0b）。
-     * 注：此处不是「水中下落」，原版水中下落走 FALL_M_FORCE。
+     * 「已到水面附近」的纵坐标门限：玩家 y 低于此值时按水面处理。
+     * 出处 smbdis.asm:5941 {@code cmp #$14}（{@code JumpSwimSub} 换水面重力）与
+     * smbdis.asm:6127 {@code cmp #$14}（{@code ProcJumping} 把垂直速度清零）。
+     *
+     * <p>比的是原版 8 位 {@code Player_Y_Position} 低位。本移植的 {@code Player.y}
+     * 是世界像素且与原版屏幕纵坐标同口径（状态栏也算在 0..31 行内），故可直接比。
      */
-    public static final int CLIMB_VERTICAL_FORCE = 0x28;
+    public static final int WATER_SURFACE_Y = 0x14;
+
+    /**
+     * 死亡演出里下坠用的垂直力。
+     * 出处 smbdis.asm:5956-5959 {@code lda #$28 / sta VerticalForce}，条件是
+     * {@code GameEngineSubroutine == $0b}——照 asm:5480 的跳转表，$0b 是
+     * {@code PlayerDeath}（死亡动画），<b>不是</b>攀爬。
+     *
+     * <p>早先这里命名成「CLIMB_VERTICAL_FORCE」（误按「爬」理解），容易让人把它
+     * 接到藤蔓物理上；真正的攀爬速度/力见 {@link #CLIMB_Y_SPEED} /
+     * {@link #CLIMB_Y_FORCE}（asm:6037 {@code Climb_Y_SpeedData}）。
+     */
+    public static final int DEATH_FALL_FORCE = 0x28;
+
+    // ==================== 藤蔓攀爬（smbdis.asm:5967 ClimbingSub） ====================
+
+    /**
+     * 攀爬时的垂直速度，按上/下键选档。出处 smbdis.asm:6037
+     * {@code Climb_Y_SpeedData: dc.b $00, $ff, $01}：
+     * <pre>
+     * 下标 0：没按上/下 → 0
+     * 下标 1：按上       → $ff = -1 像素/帧
+     * 下标 2：按下       → $01 = +1 像素/帧
+     * </pre>
+     */
+    public static final int[] CLIMB_Y_SPEED = {0x00, 0xff, 0x01};
+
+    /**
+     * 攀爬时的亚像素力，与 {@link #CLIMB_Y_SPEED} 同下标累加进 YMF 假变量。
+     * 出处 smbdis.asm:6040 {@code Climb_Y_MForceData: dc.b $00, $20, $ff}。
+     *
+     * <p>要害：这个力<b>不进速度、只进位</b>（进位会 {@code adc} 到纵坐标上），
+     * 所以实测速度是「1 像素/帧 ± 进位带来的额外像素」：
+     * 上爬 $20 每 8 帧进一次 → 0.875 像素/帧；下爬 $ff 几乎每帧进位 → 约 2 像素/帧。
+     * 这就是原版「下藤比上藤快一倍多」的来源。
+     */
+    public static final int[] CLIMB_Y_FORCE = {0x00, 0x20, 0xff};
+
+    /**
+     * 在藤上按左右键时的横向位移（像素，有符号）。
+     * 出处 smbdis.asm:5961-5963 {@code ClimbAdderLow: $0e, $04, $fc, $f2} +
+     * {@code ClimbAdderHigh: $00, $00, $ff, $ff}，下标 = 按下方向（0=右 / 2=左）
+     * + 朝向（0=朝右 / 1=朝左）：
+     * <pre>
+     * 按右·朝右 → +14（滑到藤的另一侧，仍抓住）
+     * 按右·朝左 → +4 （脱手）
+     * 按左·朝右 → -4 （脱手）
+     * 按左·朝左 → -14（滑到藤的另一侧，仍抓住）
+     * </pre>
+     */
+    public static final int[] CLIMB_X_ADDER = {0x0e, 0x04, -0x04, -0x0e};
+
+    /** 侧移后的冷却帧数。出处 smbdis.asm:5989 {@code ldy #$18}。 */
+    public static final int CLIMB_SIDE_TIMER = 0x18;
+
+    /**
+     * 抓住藤蔓时把玩家吸附到藤上的横向偏移（像素），下标 0 = 朝向偏右、1 = 朝向偏左。
+     * 出处 smbdis.asm:5964-5965 {@code ClimbXPosAdder: dc.b $f9, $07}：
+     * 朝右抓 → 左边缘落在「藤列 ×16 − 7」，朝左抓 → 「+7」。
+     * 这样右（左）侧探点正好落在藤格的低半字节 6（9）上，下一帧还能再抓住。
+     */
+    public static final int[] CLIMB_SNAP_X = {-7, 7};
+
+    /**
+     * 可攀爬窗口：块缓冲探点的横向坐标低半字节必须落在
+     * {@code [CLIMB_WINDOW_MIN, CLIMB_WINDOW_MAX)}。出处 smbdis.asm:12152-12157
+     * {@code cpy #$06 / bcc / cpy #$0a / bcc}——藤的实际物理宽度只有中间 4 像素。
+     */
+    public static final int CLIMB_WINDOW_MIN = 0x06;
+    public static final int CLIMB_WINDOW_MAX = 0x0a;
+
+    /** 藤蔓瓦片号。出处 smbdis.asm:6732 {@code lda #$26}。 */
+    public static final int VINE_TILE = 0x26;
+
+    /**
+     * 藤蔓最高多少像素，按「本关已种的第几根」查表。
+     * 出处 smbdis.asm:6704 {@code VineHeightData: dc.b $30, $60}，下标是
+     * {@code VineFlagOffset - 1}（asm:6709-6711 {@code ldy VineFlagOffset / dey}），
+     * 即<b>第一根长 48px、第二根起长 96px</b>。
+     *
+     * <p>原版表只有 2 项且不查边界：种第三根时 {@code y=2} 会越界读到
+     * {@code VineObjectHandler} 的指令字节（{@code $a2} = 162px）。那是 bug 不是行为，
+     * 本作按「夹到表尾」处理，见 {@code World.spawnVine}。
+     */
+    public static final int[] VINE_MAX_HEIGHTS = {0x30, 0x60};
+
+    /** 单根藤的最高像素（表内最大项），供渲染/自测取上界用。 */
+    public static final int VINE_MAX_HEIGHT = 0x60;
+
+    /** 藤高到这个像素数才开始写可攀瓦片。出处 smbdis.asm:6726 {@code cmp #$20}。 */
+    public static final int VINE_CLIMBABLE_HEIGHT = 0x20;
+
+    /** 顶出藤蔓的砖块 metatile（原版 BlockCode 跳表下标 5 = VineBlock）。asm:7256、7283 */
+    public static final int VINE_BRICK_METATILE_GROUND = 0x56;
+
+    /** 非地面关型的那一套（同样映射到 VineBlock），见 asm:7283 的 {@code sbc #$05}。 */
+    public static final int VINE_BRICK_METATILE_OTHER = 0x5b;
 
     // ==================== 玩家碰撞盒（smbdis.asm:12767 BoundBoxCtrlData） ====================
     //

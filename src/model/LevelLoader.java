@@ -14,7 +14,46 @@ public final class LevelLoader {
     public static final int WORLDS = 8;
     public static final int STAGES = 4;
 
+    /**
+     * 半程点页号表，照 asm:2897-2905 {@code HalfwayPageNybbles}（16 字节＝8 世界 ×2）。
+     *
+     * <p>每个世界两个字节，前一字节管区 -1/-2，后一字节管区 -3/-4；
+     * 区内再看奇偶取高/低半字节（asm:2927-2936）。世界 8 全为 {@code $00}，
+     * 即原版世界 8 没有半程点，死亡一律从头开始。
+     */
+    private static final int[] HALFWAY_PAGE_NYBBLES = {
+        0x56, 0x40,   // 世界 1：1-1=5, 1-2=6 | 1-3=4, 1-4=0
+        0x65, 0x70,   // 世界 2：2-1=6, 2-2=5 | 2-3=7, 2-4=0
+        0x66, 0x40,   // 世界 3：6,6 | 4,0
+        0x66, 0x40,   // 世界 4
+        0x66, 0x40,   // 世界 5
+        0x66, 0x60,   // 世界 6：6,6 | 6,0
+        0x65, 0x70,   // 世界 7：6,5 | 7,0
+        0x00, 0x00,   // 世界 8：无半程点
+    };
+
     private LevelLoader() {}
+
+    /**
+     * 某关的半程点页号（原版 {@code HalfwayPageNybbles} 查表结果），0 表示无半程点。
+     *
+     * <p>移植自 asm:2920-2941 {@code PlayerLoseLife} 的查表段：
+     * <pre>
+     * 偏移 = WorldNumber*2 + (LevelNumber &amp; 2 ? 1 : 0)   // 两者都是 0 基
+     * 字节 = 表[偏移]
+     * 区号为偶（-2/-4）取低半字节，为奇（-1/-3）取高半字节
+     * </pre>
+     *
+     * <p>注意这里<b>只算表值</b>，不代表本次死亡真的从半程点重生——还要比当前相机页，
+     * 见 {@link World#respawn()}。
+     */
+    public static int halfwayPage(int world, int stage) {
+        int worldIdx = world - 1;                 // asm:630 World1 = 0
+        int levelIdx = stage - 1;                 // asm:638 Level1 = 0
+        int offset = worldIdx * 2 + ((levelIdx & 2) != 0 ? 1 : 0);
+        int b = HALFWAY_PAGE_NYBBLES[offset];
+        return ((levelIdx & 1) != 0) ? (b & 0x0f) : ((b >>> 4) & 0x0f);
+    }
 
     /**
      * 某世界有几个 area（含 bonus）。
@@ -53,14 +92,22 @@ public final class LevelLoader {
         };
     }
 
-    /** 加载指定关卡。 */
+    /** 加载指定关卡。默认按「隐藏 1-up 标志为真」解码（开局状态，asm:1042）。 */
     public static Level load(int world, int stage) {
+        return load(world, stage, true);
+    }
+
+    /**
+     * @param hidden1Up 原版 {@code Hidden1UpFlag} 是否非零。为假时关卡数据里的隐藏 1-up 块
+     *                  对象整块不落下（asm:4173-4177），玩家既看不见也撞不到。
+     */
+    public static Level load(int world, int stage, boolean hidden1Up) {
         int ptr = areaPointer(world, stage);
         int type = AreaAddress.areaType(ptr);
         byte[] area = LevelData.LEVELS[AreaAddress.levelIndex(ptr)].clone();
         byte[] enemy = LevelData.ENEMY[AreaAddress.enemyIndex(ptr)].clone();
 
-        AreaDecoder.Result r = AreaDecoder.decode(area, type);
+        AreaDecoder.Result r = AreaDecoder.decode(area, type, hidden1Up);
         return new Level(world, stage, backgroundOf(type),
                 Camera.ScrollLock.NONE,
                 type == 3 ? Level.Exit.AXE : Level.Exit.FLAGPOLE,
@@ -70,7 +117,13 @@ public final class LevelLoader {
                 List.of(area, enemy),
                 r.tileMap,
                 r.pipes,
-                r.scrollLockColumns);
+                r.scrollLockColumns,
+                r.hidden1UpBlocks > 0,
+                r.backgroundColorCtrl,
+                r.frenzySchedule,
+                r.warpZoneColumns,
+                r.loopColumns,
+                type);
     }
 
     /** 全部 32 关。 */

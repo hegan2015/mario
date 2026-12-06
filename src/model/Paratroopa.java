@@ -53,6 +53,14 @@ public final class Paratroopa implements Enemy {
     }
 
     /** 跳绿龟的重力增量：asm:9388 {@code ldy #$1c}，28/256 px/帧²。 */
+    /**
+     * 踩掉翅膀的降级分控制码，照 asm:11493 {@code lda #$03} → 400 分。
+     *
+     * <p>注意这是**降级**分，与踩 Goomba/Koopa 走的 {@code HandleStompedShellE} 连踩分不是一回事：
+     * 飞龟在 {@code ChkForDemoteKoopa}（asm:11482）里走的是另一条分支，不进连踩计数。
+     */
+    private static final int DEMOTED_KOOPA_POINTS_CTRL = 0x03;
+
     private static final int JUMP_GRAVITY = 0x1c;
     /** 跳绿龟/飞龟的垂直限速：asm:9389 {@code lda #$03}。 */
     private static final int JUMP_MAX_SPEED = 3;
@@ -128,6 +136,18 @@ public final class Paratroopa implements Enemy {
     @Override public int boxHeight() { return BOX_H; }
     @Override public boolean stompable() { return alive; }
 
+    /** 对象号按变体返回，照 asm:608-610 {@code GreenParatroopaJump/RedParatroopa/GreenParatroopaFly}。 */
+    @Override public int id() {
+        switch (kind) {
+            case GREEN_JUMP: return EnemySpawner.GREEN_PARATROOPA_JUMP;
+            case RED_FLY:    return EnemySpawner.RED_PARATROOPA;
+            default:         return EnemySpawner.GREEN_PARATROOPA_FLY;
+        }
+    }
+
+    /** 掉头。红飞龟 {@code vx} 恒 0（只上下摆），取反仍为 0。 */
+    @Override public void turnAround() { vx = -vx; }
+
     /** 变体。 */
     public Kind kind() { return kind; }
 
@@ -136,10 +156,27 @@ public final class Paratroopa implements Enemy {
         if (!alive) {
             return;
         }
-        // 踩飞龟 = 打掉翅膀，落成一只同色行走龟（asm:11521 EnemyStomped 的降级分支）。
+        // asm:11444-11445：踩任何敌人统一发 Sfx_EnemyStomp。此前只有 Goomba/Koopa 发了，
+        // 飞龟漏掉 → 踩上去没声音。
+        w.emit(World.Event.Type.SOUND, "stomp");
+
+        // 踩飞龟 = 打掉翅膀，落成一只同色行走龟，照 asm:11482-11500 ChkForDemoteKoopa：
+        //   and #%00000001 把 ID $09/$0e/$0f/$10 降级成 $00/$01（绿/红龟）；
+        //   sty Enemy_State,x 把状态归零 → 落成的是「正常行走龟」，不是缩壳；
+        //   400 分（asm:11493 lda #$03）；
+        //   jsr EnemyFacePlayer 让它转身面对玩家，速度取 DemotedKoopaXSpdData（asm:11291 $08/$f8）。
+        //
+        // ⚠ 原版**没有**「落地后重长翅膀」这回事：翅膀被打掉就是永久降级，
+        //   $0e/$0f/$10 三个 ID 之后不会再出现。这条注释专为堵住「它会不会长回来」的反复猜测。
         Koopa.Kind asKoopa = kind == Kind.RED_FLY ? Koopa.Kind.RED : Koopa.Kind.GREEN;
         Koopa landed = new Koopa(x, Fixed.px(y()), asKoopa);
+        // EnemyFacePlayer：玩家在左边 → 朝右走（$08），玩家在右边 → 朝左走（$f8）。
+        // Koopa 构造默认朝左，只有「玩家在左」那一种要翻过来。
+        if (Fixed.px(w.player.x) < Fixed.px(x)) {
+            landed.turnAround();
+        }
         alive = false;
+        w.makeFloateyNum(DEMOTED_KOOPA_POINTS_CTRL, Fixed.px(x), Fixed.px(y()));
         w.replaceEnemy(this, landed);
     }
 

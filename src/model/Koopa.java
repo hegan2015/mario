@@ -99,6 +99,18 @@ public final class Koopa implements Enemy {
     @Override public int timer() { return 0; }
     @Override public boolean alive() { return alive; }
 
+    /** 对象号按变体返回，照 asm:597-599 {@code GreenKoopa/RedKoopa/BuzzyBeetle}。 */
+    @Override public int id() {
+        switch (kind) {
+            case RED:   return EnemySpawner.RED_KOOPA;
+            case BUZZY: return EnemySpawner.BUZZY_BEETLE;
+            default:    return EnemySpawner.GREEN_KOOPA;
+        }
+    }
+
+    /** 掉头，照 asm:11702-11708：水平速度取反。缩壳时 {@code vx} 为 0，取反仍为 0。 */
+    @Override public void turnAround() { vx = -vx; }
+
     /** 当前状态。 */
     public State state() { return state; }
 
@@ -138,6 +150,12 @@ public final class Koopa implements Enemy {
      * 踩它走的是 {@code EnemyStomped} → 停下，不是踢壳。
      */
     @Override public boolean stompKicksShell() { return alive && state == State.SHELL; }
+
+    /**
+     * 滑行壳是敌人间碰撞的「主动方」，照 asm:11631 {@code Enemy_State >= $06}：
+     * 滑行态 state 为 {@code $03 | d7 = $83}，静止壳 {@code $02}、行走 {@code $00} 都跨不过这条线。
+     */
+    @Override public boolean slidingShell() { return alive && state == State.SLIDING; }
 
     @Override
     public void stomp(World w) {
@@ -184,6 +202,24 @@ public final class Koopa implements Enemy {
 
     /** 被打死时的点数控制码，asm:11185 {@code lda #$02}（= 200 分）。 */
     private static final int SHELL_DEFEAT_CTRL = 0x02;
+
+    /**
+     * 被壳或砖块打败 = 原版 {@code ShellOrBlockDefeat}(asm:11173)。
+     *
+     * <p>与 {@link #kill} 的区别：行走态的龟<b>也直接死</b>。原版在这里无条件置
+     * {@code Enemy_State} 的 d5（asm:11181-11184），所以滑行壳撞上一只正在走的龟是「撞死」
+     * 而不是「撞成壳」。{@link #kill} 保留行走态缩壳，是因为它承担的是玩家侧撞的语义。
+     */
+    @Override
+    public void shellDefeat(World w) {
+        if (!alive) {
+            return;
+        }
+        alive = false;
+        w.emit(World.Event.Type.SOUND, "kick");
+        // asm:11185-11187 {lda #$02 ;award 200 points by default} → jsr SetupFloateyNumber。
+        w.makeFloateyNum(SHELL_DEFEAT_CTRL, Fixed.px(x), y());
+    }
 
     @Override
     public void step(World w) {

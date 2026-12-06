@@ -139,7 +139,12 @@ public final class Player {
     /** 本帧 A 键快照（asm:14648-14650 游泳动画判定要读）。 */
     private boolean aHeld;
 
-    /** 原版 {@code Player_X_Scroll}：本帧水平位移量，供 ScrollHandler 用作滚动量。 */
+    /** 原版 {@code ClimbSideTimer}（$0789，帧计时器组内）：攀爬时左右换向的冷却帧数。 */
+    public int climbSideTimer;
+
+    /**
+     * 原版 {@code Player_X_Scroll}：本帧水平位移量，供 ScrollHandler 用作滚动量。
+     */
     public int xScroll;
 
     /**
@@ -147,9 +152,6 @@ public final class Player {
      * 初值 {@link Tuning#COLLISION_BITS_FREE}，由碰撞解算清位。
      */
     public int collisionBits = Tuning.COLLISION_BITS_FREE;
-
-    /** 当前关卡是否水关（原版 AreaType==0）。待关卡数据接入后由 Level 写入。 */
-    public boolean waterArea;
 
     /** 当前游戏引擎子程序号（原版 GameEngineSubroutine），仅用于入场时的速度上限特例。 */
     public int gameEngineSubroutine;
@@ -202,14 +204,20 @@ public final class Player {
     /** 原版 {@code SideCollisionTimer}：侧面碰撞后短暂锁定。 */
     public int sideCollisionTimer;
 
-    /** 右被挡（原版位 0）。 */
+    /**
+     * 原版 {@code Player_CollisionBits} 的方向位。
+     *
+     * <p><b>口径</b>：位为 <b>1 = 该方向畅通</b>，0 = 被挡住（同 asm:11924 初始化的 $ff）。
+     * 原版只有 {@code ImpedePlayerMove}（asm:12350）会清位，而且只清 bit0/bit1（左右）；
+     * 上下两位从不被清，所以 {@code & Up_Down_Buttons} 那几处掩码恒等于按键本身。
+     *
+     * <p>注意位号与「上/下」重名但不通用：bit0/bit1 同时是手柄左/右键的位，
+     * 这也是 asm:6229 能直接 {@code and Left_Right_Buttons} 的原因。
+     */
+    /** 右侧被挡（原版位 0）。 */
     public static final int COLLIDE_RIGHT = 0x01;
-    /** 左被挡（原版位 1）。 */
+    /** 左侧被挡（原版位 1）。 */
     public static final int COLLIDE_LEFT = 0x02;
-    /** 顶部被挡（撞头）。 */
-    public static final int COLLIDE_HEAD = 0x04;
-    /** 底部被挡（落地）。 */
-    public static final int COLLIDE_FEET = 0x08;
 
     /** 原版 {@code Player_MovingDir} 取值：1 = 向右。 */
     public static final int MOVING_RIGHT = 1;
@@ -243,8 +251,14 @@ public final class Player {
             updateHorizontal(in);
         }
 
-        // 2) 垂直：重力（上升/下落不同）、跳跃初速与按住加成、终端速度
-        updateVertical(in, prev);
+        // 2) 垂直：攀爬走上/下键选档的 ClimbingSub，其余走重力。
+        //    两条路径互斥——原版 asm:5887-5898 ProcMove 用 Player_State 做跳表，
+        //    PlayerPhysicsSub 里状态 3 也已经提前 rts（asm:6046-6067）。
+        if (playerState == STATE_CLIMB) {
+            climbSub(in);
+        } else {
+            updateVertical(in, prev);
+        }
 
         // 3) 碰撞：先水平后垂直（顺序不可改，否则墙跳 bug 复现不出来）
         resolveCollisions(w.tileMap);
@@ -389,8 +403,9 @@ public final class Player {
             jumpSwimTimer--;
         }
 
-        // 攀爬态由上/下键驱动，物理路径完全不同，P1 未实现。
+        // asm:6046-6067：攀爬态在这里选上/下档并直接 rts，A 键起跳整段跳过。
         if (playerState == STATE_CLIMB) {
+            selectClimbForces(in);
             return;
         }
 
@@ -439,6 +454,14 @@ public final class Player {
         verticalForceDown = Tuning.FALL_M_FORCE[tier];
         vyFraction = Tuning.INIT_M_FORCE[tier];
         vy = Tuning.PLAYER_Y_SPD[tier];
+
+        // asm:6124-6134：泳态已到水面附近（低位 < $14）时把垂直速度清零，
+        // 「keep player from swimming above water level」。这里只清速度、不动位置，
+        // 所以是按在 A 上时「这一下不再给上升速度」，重力随即把人压回水面。
+        // 缺这一条，水下关连按 A 可以无限上浮（实测 2-2 游到 y=-1426px）。
+        if (swimming && Fixed.px(y) < Tuning.WATER_SURFACE_Y) {
+            vy = 0;
+        }
     }
 
     /**
@@ -504,8 +527,10 @@ public final class Player {
 
         if (onGround()) {
             y = 1;                                            // asm:6135
-            if (waterArea) {
-                chkRFast = true;                              // asm:6137-6139
+            if (swimming) {
+                // asm:6137-6139 判的是 AreaType==0（水关），与 SwimmingFlag 同源。
+                // 这里不能再用一个「从不置 true」的旁路字段，否则水关一直走陆地档。
+                chkRFast = true;
             } else {
                 y = 0;                                        // asm:6141 dey
                 if (lr != movingDir) {
@@ -669,34 +694,135 @@ public final class Player {
         imposeGravity();
     }
 
+    // ==================== 攀爬（藤蔓 / 旗杆） ====================
+
+    /**
+     * 攀爬态选上/下档，照 smbdis.asm:6046-6067。
+     *
+     * <pre>
+     * ldy #$00
+     * lda Up_Down_Buttons   ; bit3 上、bit2 下
+     * and Player_CollisionBits
+     * beq ProcClimb         ; 都没按 → y=0（原地不动）
+     * iny                   ; y=1
+     * and #%00001000        ; 按上？
+     * bne ProcClimb         ; 是 → y=1
+     * iny                   ; 否则 y=2（按下）
+     * ProcClimb: ldx Climb_Y_MForceData,y ; → Player_Y_MoveForce
+     *            lda #$08 / ldx Climb_Y_SpeedData,y ; → Player_Y_Speed
+     *            bmi SetCAnim          ; 速度为负（上行）→ 动画计时 $08
+     *            lsr                   ; 否则折半 → $04
+     * </pre>
+     *
+     * <p><b>关于 `and Player_CollisionBits`</b>：原版这句掩码对上下键是无操作——
+     * {@code $0490} 的上/下两位（bit3/bit2）从不被清（只有 ImpedePlayerMove 清左/右两位），
+     * 永远是 1。所以这里只取按键即可，与 asm 等价。
+     */
+    private void selectClimbForces(Input in) {
+        int pad = joypadBits(in);
+        int ud = pad & (Tuning.PAD_UP | Tuning.PAD_DOWN);
+        int idx;
+        if (ud == 0) {
+            idx = 0;
+        } else if ((ud & Tuning.PAD_UP) != 0) {
+            idx = 1;
+        } else {
+            idx = 2;
+        }
+        vyFraction = Tuning.CLIMB_Y_FORCE[idx] & 0xff;   // Player_Y_MoveForce
+        // 表里上行档是 $ff，必须转成有符号 -1：vy 是带符号字段，
+        // 直接把 0xff 存成 +255 会让「按上」变成急速下坠。
+        vy = signedByte(Tuning.CLIMB_Y_SPEED[idx]);      // Player_Y_Speed
+        // asm:6058-6063：上行用 $08，其余（含按下）折半成 $04。
+        animTimerSet = vy < 0 ? 0x08 : 0x04;
+    }
+
+    /**
+     * 一帧攀爬位移，照 smbdis.asm:5967 {@code ClimbingSub}。
+     *
+     * <p><b>与重力的差别</b>：这里没有「力累加成速度」那一步，{@code Climb_Y_MForceData}
+     * 的 {@code $20}/{@code $ff} 只进 8 位假变量 {@link #yDummy}，其进位直接
+     * {@code adc} 到位置（asm:5968-5982）：
+     * <pre>
+     * Player_YMF_Dummy += Player_Y_MoveForce   ; 8 位，进位进 carry
+     * Player_Y_Position += Player_Y_Speed + carry
+     * </pre>
+     * 所以上行 1 像素/帧 + {@code $20} 的力，实际是每 8 帧多走 1 像素（1.125 像素/帧）；
+     * 下行 {@code $ff} = −1 的力则是每 256 帧少走 1 像素，几乎察觉不到。
+     *
+     * <p>随后是左右换向（asm:5984-6006）：按下左右键时，用
+     * {@code ClimbAdderLow/High} 把玩家横移 ±4/±14 像素并翻转朝向，冷却
+     * {@link Tuning#CLIMB_SIDE_TIMER} 帧；没按键则把冷却清零。
+     */
+    private void climbSub(Input in) {
+        // asm:790-800：ClimbSideTimer 属帧计时器组，每帧自减。
+        if (climbSideTimer > 0) {
+            climbSideTimer--;
+        }
+
+        // asm:5968-5982：力只进假变量，进位算进位移。
+        int fracSum = (yDummy & 0xff) + (vyFraction & 0xff);
+        yDummy = fracSum & 0xff;
+        int carry = (fracSum >> 8) & 1;
+        int delta = vy + carry;
+        y += delta * Fixed.PIXEL;
+
+        // asm:5983-5986：Left_Right_Buttons 先与 Player_CollisionBits 相与——
+        // 贴着墙那边按方向键等于没按（直接清冷却、本帧不换向）。
+        int lr = leftRightButtons(joypadBits(in)) & collisionBits;
+        if (lr == 0) {
+            climbSideTimer = 0;          // asm:6010 InitCSTimer：没按左右就清冷却
+            return;
+        }
+        if (climbSideTimer != 0) {
+            return;                      // asm:5988-5989：冷却未到，本帧不换向
+        }
+        climbSideTimer = Tuning.CLIMB_SIDE_TIMER;   // asm:5992：ldy #$18 / sty
+        // 下标 = (按左 ? 2 : 0) + (朝左 ? 1 : 0)，同 asm:5994-6000 的两次 inx。
+        int idx = (lr == Tuning.PAD_LEFT ? 2 : 0) + (facingDir == 2 ? 1 : 0);
+        x += Tuning.CLIMB_X_ADDER[idx] * Tuning.X_SUBPIXEL;
+        // asm:6004-6006：eor #%00000011 —— 朝向翻到按键的反方向。
+        facingDir = lr ^ 0x03;
+        facing = facingDir == 2 ? -1 : 1;
+    }
+
     /**
      * 选本帧生效的重力，照 smbdis.asm:5921 {@code JumpSwimSub}。
      *
      * <p>可变跳跃高度的全部机关在这里：上升时用小重力（JumpMForce），一旦松开 A
      * 就换成大重力（FallMForce），上升很快被抵消，于是跳得矮。
+     *
+     * <p><b>两段互不短路</b>：asm:5923-5934 选完上升/下落力后还<b>落到</b>
+     * asm:5937-5944 的 {@code ProcSwim}，泳态在那里再覆盖一次重力。
+     * 早先这里用 {@code return} 提前退出，等于把水面那一段整段跳过了。
      */
     private void selectVerticalForce(Input in, Input prev) {
-        // asm:5923-5925：已在下降，直接用下落重力，不必看 A 键。
+        boolean keepRise;
         if (vy >= 0) {
+            keepRise = false;                                // asm:5923-5925 DumpFall
+        } else {
+            // asm:5926-5932：本帧与上帧都按住 A 才保持上升力。
+            // 注意要求「两帧都按住」——中途补按 A 无法延长跳跃，这是原版行为。
+            boolean aNow = (joypadBits(in) & Tuning.PAD_A) != 0;
+            boolean aPrev = (joypadBits(prev) & Tuning.PAD_A) != 0;
+            // asm:5931-5934：已松开 A 时，上升不足 DiffToHaltJump 像素仍用上升力。
+            int risenPx = Fixed.px(jumpOriginY) - Fixed.px(y);
+            keepRise = (aNow && aPrev) || risenPx < diffToHaltJump;
+        }
+        if (!keepRise) {
             verticalForce = verticalForceDown;
-            return;
         }
 
-        // asm:5926-5932：本帧与上帧都按住 A 才保持上升力。
-        // 注意要求「两帧都按住」——中途补按 A 无法延长跳跃，这是原版行为。
-        boolean aNow = (joypadBits(in) & Tuning.PAD_A) != 0;
-        boolean aPrev = (joypadBits(prev) & Tuning.PAD_A) != 0;
-        if (aNow && aPrev) {
+        // asm:5937-5944 ProcSwim：泳态另有两件事，与上面选力无关，无条件执行。
+        if (!swimming) {
             return;
         }
-
-        // asm:5931-5934：已松开 A。上升不足 DiffToHaltJump 像素时仍用上升力，
-        // 超过则 dump 成下落力。
-        int risenPx = Fixed.px(jumpOriginY) - Fixed.px(y);
-        if (risenPx < diffToHaltJump) {
-            return;
+        getPlayerAnimSpeed(joypadBits(in));                  // asm:5938
+        // asm:5939-5943：已升到水面附近（低位 &lt; $14）时换成水面重力 $18。
+        // 少了这一条，上升力一直是 $0d（JUMP_M_FORCE[5]），一直按 A 就能一路游到地图之外。
+        if (Fixed.px(y) < Tuning.WATER_SURFACE_Y) {
+            verticalForce = Tuning.WATER_UP_FORCE;
         }
-        verticalForce = verticalForceDown;
     }
 
     /**
@@ -756,12 +882,19 @@ public final class Player {
         // asm:11911-11925：先「假设悬空」，再由脚部碰撞改回地面。
         // 这一步必须在探测之前——否则走出平台边缘后 playerState 停在 GROUND，
         // 永远不再改回 FALL，玩家就会悬空滑行。
-        if (playerState == STATE_GROUND || playerState == STATE_CLIMB) {
+        //
+        // 但爬态不降级：asm:11917-11921 是
+        // {@code lda Player_State / beq SetFallS / cmp #$03 / bne ChkOnScr}，
+        // 只有状态 $00（地面）落进 SetFallS；状态 $03（爬）直接 bne 跳过。
+        // 早先这里把 CLIMB 也算进来，结果攀爬态每帧被改成下落，
+        // playerPhysicsSub 的爬档再也进不去，藤上完全无法移动。
+        if (playerState == STATE_GROUND) {
             playerState = STATE_FALL;
         }
 
-        // asm:11927-11930：本帧碰撞位置位，供 ImposeFriction 判断「顶墙不加速」。
-        collisionBits = 0xff;
+        // asm:11924-11925：lda #$ff / sta Player_CollisionBits —— 每帧重置成「各方向都畅通」，
+        // 之后 ImpedePlayerMove 撞到哪侧就清哪一位（见 impedePlayerMove）。
+        collisionBits = Tuning.COLLISION_BITS_FREE;
 
         checkHead(map, adder);
         checkFeet(map, adder);
@@ -848,7 +981,8 @@ public final class Player {
         }
         vy = Tuning.HEAD_BUMP_SPEED;
         vyFraction = 0;
-        collisionBits |= COLLIDE_HEAD;
+        // 不碰 collisionBits：原版只有 ImpedePlayerMove 会清位，且只清 bit0/bit1（左右）。
+        // 上下方向的位永远是 1，所以 asm:6049 的 `and Player_CollisionBits` 对上下键是空操作。
         // 记录撞中的方块，供 World 做「击碎/出物」（asm:11953 DoHeadCheck）。
         int hx = Fixed.px(x) + Tuning.BLOCK_BUFFER_X_ADDER[adder];
         int hy = Fixed.px(y) + Tuning.BLOCK_BUFFER_Y_ADDER[adder];
@@ -913,7 +1047,7 @@ public final class Player {
         vyFraction = 0;
         yDummy = 0;
         playerState = STATE_GROUND;
-        collisionBits |= COLLIDE_FEET;
+        // 同 checkHead：原版不清上下方向位（永远为 1），落地不碰 collisionBits。
     }
 
     /**
@@ -929,6 +1063,11 @@ public final class Player {
         }
         for (int i = 3; i <= 6; i++) {
             checkCoinTile(map, adder + i);     // asm:12070 侧面
+            // asm:12049-12069 CheckSideMTiles：先看是不是可攀瓦片，是就抓上去，
+            // 不要再走「挡住」——藤本身不挡人，抓杆/抓藤全靠这一处侧面探点触发。
+            if (tryGrabClimbable(map, adder + i)) {
+                return;
+            }
             TileMap.Collision c = probe(map, adder + i);
             if (c == TileMap.Collision.PASSABLE || c == TileMap.Collision.ONEWAY) {
                 continue;      // 单向平台不挡侧面，否则会撞在平台边缘过不去
@@ -936,6 +1075,68 @@ public final class Player {
             impedePlayerMove();
             return;
         }
+    }
+
+    /**
+     * 侧面探点撞到可攀瓦片就抓住，照 asm:12150-12240
+     * {@code HandleClimbing}/{@code VineCollision}/{@code PutPlayerOnVine}。
+     *
+     * <p><b>为什么只认侧面探点</b>：原版 {@code jmp HandleClimbing} 的唯一入口在
+     * {@code CheckSideMTiles}（asm:12069）。头部与脚部遇到可攀瓦片只是「跳过后续处理」
+     * （asm:11999、11959 的 {@code bcs}），并不会抓住。写成「任意探点命中就抓」
+     * 会让玩家在藤上方跳一下就粘住。
+     *
+     * <p><b>低半字节窗口</b>：asm:12152-12157 先 {@code cpy #$06 / bcc}、
+     * {@code cpy #$0a / bcc}，只有探点横坐标落在 {@code $06-$09} 才继续——
+     * 藤只有中间 4 像素宽，擦到边缘不算抓住。
+     *
+     * @param index 块缓冲探点下标（3..6 为左上下/右上下）
+     */
+    private boolean tryGrabClimbable(TileMap map, int index) {
+        if (probeTile(map, index) != Tuning.VINE_TILE) {
+            return false;
+        }
+        int px = Fixed.px(x) + Tuning.BLOCK_BUFFER_X_ADDER[index];
+        int sub = px & 0x0f;
+        if (sub < Tuning.CLIMB_WINDOW_MIN || sub >= Tuning.CLIMB_WINDOW_MAX) {
+            return false;
+        }
+        grabVine(px >> 4);
+        return true;
+    }
+
+    /**
+     * 抓上藤，照 asm:12168 {@code VineCollision} 的 {@code PutPlayerOnVine} 段。
+     *
+     * <p>只做三件事：状态改爬、水平速度与亚像素力清零、
+     * 沿当前朝向把左边缘吸附到「藤列×16 ± 7」，让身体正好骑在藤上。
+     *
+     * <p><b>纵向状态一个都不许清零</b>（这条是踩过的坑）：爬藤时侧面探点每帧仍会
+     * 命中 {@code $26}，于是每帧都会再进一次本方法。原版 {@code PutPlayerOnVine}
+     * （asm:12218-12238）从头到尾只写 {@code Player_State}、{@code Player_X_Speed}、
+     * {@code Player_X_MoveForce} 与 X 坐标，<b>不碰</b> {@code Player_Y_Speed} /
+     * {@code Player_Y_MoveForce} / {@code Player_YMF_Dummy} / {@code ClimbSideTimer}。
+     * 早先这里顺手把 vy、yFraction、yDummy、climbSideTimer 一起清零，后果是两个：
+     * <ol>
+     *   <li>{@link #climbSub} 里「每 8 帧多进 1 像素」的假变量每帧被抹平，
+     *       爬升变成死板的 1 像素/帧（原版约 0.875），下行 2 像素/帧也退化成 1；</li>
+     *   <li>{@code climbSideTimer} 每帧被重置成 0，左右换向的 $18 帧冷却完全失效，
+     *       按住方向键就变成每帧横移 14 像素。</li>
+     * </ol>
+     *
+     * <p><b>已知偏离</b>：asm:12212-12217 还有一条
+     * 「{@code Player_X_Position - ScreenLeft < $10} 则强制朝向为左」，
+     * 需要相机左边界，而 {@code Player} 拿不到相机，此处不实现。
+     * 影响仅限于「在最左缘抓藤时朝向该朝左却朝右」这一帧的贴图与吸附方向。
+     */
+    private void grabVine(int tileCol) {
+        playerState = STATE_CLIMB;
+        vx = 0;
+        xMoveForce = 0;
+        xSpeedAbs = 0;
+        // asm:12227 ClimbXPosAdder-1,y：朝右 $f9(-7)、朝左 $07(+7)
+        int snap = Tuning.CLIMB_SNAP_X[facingDir == 2 ? 1 : 0];
+        x = (tileCol * Tuning.TILE + snap) * Fixed.PIXEL;
     }
 
     /**
@@ -965,7 +1166,11 @@ public final class Player {
         xMoveForce = 0;
         x += push * Fixed.PIXEL;
         xSpeedAbs = 0;
-        collisionBits |= (push < 0 ? COLLIDE_RIGHT : COLLIDE_LEFT);
+        // asm:12350-12351 ExIPM：txa / eor #$ff / and Player_CollisionBits —— 是<b>清</b>位。
+        // 原版 $0490 的口径是「位 = 1 表示该方向未被挡住」，所以撞到哪一侧就把哪一侧
+        // 的位清掉；早先这里写成 |= 置位，等于把「刚撞过的方向」标成「畅通」，
+        // 于是顶着墙按方向键时 ImposeFriction 仍走加速分支（asm:6229 应为 0 → 走摩擦）。
+        collisionBits &= ~(push < 0 ? COLLIDE_RIGHT : COLLIDE_LEFT);
     }
 
     /**

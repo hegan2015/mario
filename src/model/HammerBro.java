@@ -50,6 +50,7 @@ public final class HammerBro implements Enemy {
     @Override public int vy() { return vy8 >> 4; }
     @Override public int timer() { return throwTimer; }
     @Override public boolean alive() { return alive; }
+    @Override public int id() { return EnemySpawner.HAMMER_BRO; }
     @Override public int boxWidth() { return BOX_W; }
     @Override public int boxHeight() { return BOX_H; }
     @Override public boolean stompable() { return true; }

@@ -112,6 +112,8 @@ public final class PiranhaPlant implements Enemy {
 
     @Override public boolean alive() { return alive; }
 
+    @Override public int id() { return EnemySpawner.PIRANHA_PLANT; }
+
     @Override public int boxWidth() { return BOX_W; }
 
     @Override public int boxHeight() { return BOX_H; }

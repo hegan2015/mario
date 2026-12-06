@@ -103,6 +103,21 @@ public final class EnemyArt {
     /** 乌贼占位点阵（16×16，与碰撞盒同尺寸）。 */
     public static final int BLOOPER_PALETTE = 4;
 
+    /**
+     * 灰青鱼 {@code $0a} 的子调色板：asm:13605 {@code EnemyAttributeData} 该位是 {@code $01}，
+     * 精灵子调色板 = 4 + 1 = 5（与绿龟同组的灰/白/深灰）。
+     */
+    public static final int CHEEP_PALETTE = 5;
+
+    /** 红青鱼 {@code $0b} 与飞鱼 {@code $14}：属性都是 {@code $02}，子调色板 6（红系）。 */
+    public static final int CHEEP_RED_PALETTE = 6;
+
+    /**
+     * 子弹比尔 {@code $08} 的子调色板：asm:13603 {@code EnemyAttributeData} 第 {@code $08} 项
+     * 是 {@code $03}，子调色板 = 4 + 3 = 7（与铁头龟同组的黑/白/橙）。
+     */
+    public static final int BULLET_PALETTE = 7;
+
     /** 锤子兄弟占位点阵（16×24，与碰撞盒同尺寸）。 */
     public static final int HAMMER_BRO_H = 24;
 
@@ -291,8 +306,64 @@ public final class EnemyArt {
         ".22222222222222.",
     };
 
+    /**
+     * 青鱼占位点阵（16×16，两帧交替游动）。
+     *
+     * <p><b>为什么要单独画</b>：真 CHR 模式下青鱼走 {@code EnemyGfx.CHEEP_F1}（{@code $48}）
+     * 的两帧 {@code b2 b3 / b4 b5}；没有 ROM 时若不给它自己的占位图，{@code Renderer}
+     * 的 {@code instanceof} 分支会落到 Goomba 的默认路径——云龟/刺猬/锤子兄弟都栽过这个坑
+     * （{@code Renderer.java} 里那段注释），画面"有东西"所以不会报错。
+     *
+     * <p>朝向：<b>朝右</b>。{@code Renderer} 对 {@code vx<0} 的敌人置水平镜像位，
+     * 而游动青鱼恒向左漂，所以镜像后正好朝左；飞鱼向右飞则不镜像，朝右。两张图一样的道理。
+     *
+     * <p>纵向位置不是随手放的：{@code $09} 判定盒落在精灵顶 +14…+20
+     * （{@code asm:12777} 的 {@code $03,$0e,$0d,$14}），CHR 里鱼身只占 3 行中的后 2 行，
+     * 所以把鱼身压在 16 行的下半部，盒子才会落在鱼身里而不是空处。
+     */
+    private static final String[] CHEEP_A = {
+        "................",
+        "................",
+        "................",
+        "................",
+        "......111111....",
+        "1...1111111111..",
+        "11.111111111111.",
+        "1111111111122111",
+        "1111111111112111",
+        "1111111111111111",
+        ".11111111111111.",
+        "..111111111111..",
+        "...1111111111...",
+        "....11111111....",
+        ".....333333.....",
+        "................",
+    };
+
+    /** 第二帧：整体下移一行，两只胸鳍错开，读起来像摆尾。 */
+    private static final String[] CHEEP_B = {
+        "................",
+        "................",
+        "................",
+        "................",
+        "................",
+        "......111111....",
+        "1...1111111111..",
+        "11.111111111111.",
+        "1111111111122111",
+        "1111111111112111",
+        "1111111111111111",
+        ".11111111111111.",
+        "..111111111111..",
+        "...1111111111...",
+        "....11111111....",
+        ".....333333.....",
+    };
+
     private static final int[] P_GOOMBA_A = decode(GOOMBA_A, W, GOOMBA_H, "Goomba 帧 A");
     private static final int[] P_GOOMBA_B = decode(GOOMBA_B, W, GOOMBA_H, "Goomba 帧 B");
+    private static final int[] P_CHEEP_A = decode(CHEEP_A, W, 16, "青鱼 帧 A");
+    private static final int[] P_CHEEP_B = decode(CHEEP_B, W, 16, "青鱼 帧 B");
     private static final int[] P_GOOMBA_FLAT =
             decode(GOOMBA_FLAT, W, GOOMBA_FLAT_H, "Goomba 扁帧");
     private static final int[] P_KOOPA_A = decode(KOOPA_A, W, KOOPA_H, "Koopa 帧 A");
@@ -604,6 +675,9 @@ public final class EnemyArt {
     /** 刺猬占位点阵（16×16）。 */
     private static final int[] P_SPINY = buildSpiny();
 
+    /** 子弹比尔占位点阵（16×16）。 */
+    private static final int[] P_BULLET = buildBullet();
+
 
     /** 库巴占位点阵（32×24）。 */
     public static int[] bowser() {
@@ -635,9 +709,28 @@ public final class EnemyArt {
         return P_LAKITU;
     }
 
+    /** 青鱼占位点阵（16×16）：帧 A/B 整体上下错 1px，用来表现摆尾游动。 */
+    public static int[] cheepCheep(int phase) {
+        return (phase & 1) == 0 ? P_CHEEP_A : P_CHEEP_B;
+    }
+
     /** 刺猬占位点阵（16×16）。 */
     public static int[] spiny() {
         return P_SPINY;
+    }
+
+    /**
+     * 子弹比尔占位点阵（16×16，朝右）。
+     *
+     * <p>与青鱼同理必须单列：真 CHR 模式下它走 {@code EnemyGfx.BULLET_BILL}（{@code $ea}），
+     * 没有 ROM 时若不给自己的占位图，{@code Renderer} 的 {@code instanceof} 分支会落到
+     * Goomba 默认路径——"画面有东西"所以不报错，只是画错了对象。
+     *
+     * <p>纵向同样压在 16 行的下半部：{@code $09} 判定盒落在精灵顶 +14…+20，
+     * CHR 里弹体也只占 3 行中的后 2 行。
+     */
+    public static int[] bulletBill() {
+        return P_BULLET;
     }
 
     private static int[] buildHammerBro() {
@@ -705,6 +798,29 @@ public final class EnemyArt {
         // 脚
         rect(px, w, 3, 14, 3, 2, 3);
         rect(px, w, 10, 14, 3, 2, 3);
+        return px;
+    }
+
+    /**
+     * 子弹比尔占位点阵（16×16）。
+     *
+     * <p>与青鱼同理，子弹只占 16 行里的下半部（对应 CHR 帧 {@code fc fc e8 e7 ea e9}
+     * 第 1 行为空块），这样判定盒 {@code y+8..y+16} 会落在弹身上。弹尖朝右画，
+     * {@code Renderer} 遇 {@code vx<0} 会置镜像位，镜像后正好朝左——与青鱼一致的做法。
+     */
+    private static int[] buildBullet() {
+        int w = W;
+        int h = 16;
+        int[] px = new int[w * h];
+        // 弹尖（朝右）：右侧收成锥形
+        rect(px, w, 10, 8, 3, 8, 1);
+        rect(px, w, 12, 10, 2, 4, 1);
+        // 弹身
+        rect(px, w, 3, 8, 8, 8, 1);
+        rect(px, w, 3, 9, 8, 1, 2);        // 上高光
+        rect(px, w, 3, 14, 8, 1, 3);       // 下阴影
+        // 尾焰
+        rect(px, w, 1, 10, 2, 4, 2);
         return px;
     }
 

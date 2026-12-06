@@ -286,7 +286,9 @@ public final class MarioGame extends JPanel {
      * </ul>
      */
     void restartGame() {
-        world = new World(LevelLoader.load(1, 1));
+        // asm:1042-1043：开局把 Hidden1UpFlag 置位（连同屏幕外的那个），
+        // 所以 1-1 有那个「顶出 1-up」的隐藏块；它一旦落下就被清零，不会带到 1-2。
+        world = new World(LevelLoader.load(1, 1, true), true);
         eventCursor = 0;
         victoryMessageNo = -1;
         clock.reset();
@@ -307,17 +309,27 @@ public final class MarioGame extends JPanel {
      * <p>三样状态必须跨关继承，否则玩家会发现「过关反而变穷」：命数、分数、金币。
      * 第四样是<b>形态</b>：原版过关不会把火球/大马里奥打回小马里奥，
      * 新关卡的玩家对象默认是 {@link Player.Form#SMALL}，不显式继承就会「过关变小」。
-     * 其余（敌人队列、瓦片改动、事件历史）都属于上一关，换新对象自然清掉。
+     * 另外两样是隐藏 1-up 的输入：标志 {@link World#hidden1UpFlag} 与累计金币
+     * {@link World#coinTallyFor1Ups}（asm:5861 判据），漏了它们「金币达标才给 1-up」
+     * 就永远不成立。其余（敌人队列、瓦片改动、事件历史）都属于上一关，换新对象自然清掉。
      *
      * <p>不处理 {@code gameComplete}（打通 8 世界）：那条路径的 next 指回本关，
      * 切了会原地重开同一关。通关画面由 {@code tick} 停住，见那里的注释。
      */
     void loadNextArea() {
         World prev = world;
-        World next = new World(LevelLoader.load(prev.nextWorld, prev.nextStage));
+        // 隐藏 1-up 标志：asm:4173-4177 的块是「一次性」的，值必须从上一关带过来，
+        // 否则「通关进 -4 时金币达标」置的那个标志到不了下一世界的 -1。
+        boolean pendingHidden1Up = prev.hidden1UpFlag;
+        World next = new World(
+                LevelLoader.load(prev.nextWorld, prev.nextStage, pendingHidden1Up),
+                pendingHidden1Up);
         next.lives = prev.lives;
         next.score = prev.score;
         next.coins = prev.coins;
+        // 隐藏 1-up 的累计金币（原版 CoinTallyFor1Ups，$0748）跨关不清零，
+        // 它是 asm:5861 判据的输入。
+        next.coinTallyFor1Ups = prev.coinTallyFor1Ups;
         // 形态跨关继承：原版过关演出不降级，火球马里奥进下一关仍是火球马里奥。
         // 新 World 的玩家对象默认 SMALL（见 Player#reset 一族的初始化），必须显式带上。
         next.player.form = prev.player.form;

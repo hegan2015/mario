@@ -100,6 +100,7 @@ public final class Podoboo implements Enemy {
     @Override public int timer() { return timerTicks; }
 
     @Override public boolean alive() { return alive; }
+    @Override public int id() { return EnemySpawner.PODOBOO; }
     @Override public int boxWidth() { return BOX_W; }
     @Override public int boxHeight() { return BOX_H; }
 

@@ -42,6 +42,8 @@ public final class Spiny implements Enemy {
     @Override public int vy() { return vy8 >> 4; }
     @Override public int timer() { return 0; }
     @Override public boolean alive() { return alive; }
+    @Override public int id() { return EnemySpawner.SPINY; }
+    @Override public void turnAround() { vx = -vx; }
     @Override public int boxWidth() { return BOX_W; }
     @Override public int boxHeight() { return BOX_H; }
 

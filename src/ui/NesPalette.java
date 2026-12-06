@@ -1,5 +1,7 @@
 package ui;
 
+import model.Level;
+
 /**
  * NES 2C02 的 64 色主调色板，以及 SMB1 各关型使用的 4 色子调色板。
  *
@@ -105,6 +107,72 @@ public final class NesPalette {
         {0x0f, 0x16, 0x30, 0x27},
         {0x0f, 0x0f, 0x30, 0x10},
     };
+
+    /**
+     * 背景色控制表，asm:1427 {@code BackgroundColors}。
+     *
+     * <p>前 4 项按 AreaType 索引（0 水面 $22 / 1 地面 $22 / 2 地下 $0f / 3 城堡 $0f），
+     * 后 4 项按 {@code BackgroundColorCtrl} 4-7 索引（$0f / $22 / $0f / $0f）。
+     * 写的是 {@code $3F00} 通用背景色（原版经 {@code $3F10} 镜像写入，见 asm:1461-1470）。
+     */
+    private static final int[] BG_COLORS = {
+        0x22, 0x22, 0x0f, 0x0f,   // AreaType：水 / 地面 / 地下 / 城堡
+        0x0f, 0x22, 0x0f, 0x0f,   // BackgroundColorCtrl 4 / 5 / 6 / 7
+    };
+
+    /** asm:2287 {@code DaySnowPaletteData}：覆盖 $3F00-$3F03 的四个字节（白天地面组）。 */
+    public static final int[] DAY_SNOW_GROUP0 = {0x22, 0x30, 0x00, 0x10};
+
+    /** asm:2292 {@code NightSnowPaletteData}：覆盖 $3F00-$3F03 的四个字节（夜天地面组）。 */
+    public static final int[] NIGHT_SNOW_GROUP0 = {0x0f, 0x30, 0x00, 0x10};
+
+    /** 背景类型 → AreaType 下标（0 水面 / 1 地面 / 2 地下 / 3 城堡），即 asm:4461 的地址基址分段。 */
+    public static int areaTypeIndex(Level.Background bg) {
+        return switch (bg) {
+            case UNDERWATER -> 0;
+            case OVERWORLD -> 1;
+            case UNDERGROUND -> 2;
+            case CASTLE -> 3;
+        };
+    }
+
+    /**
+     * 通用背景色 {@code $3F00} 的 NES 索引，asm:1427 {@code BackgroundColors} + asm:1461-1470。
+     *
+     * <p>{@code BackgroundColorCtrl} 非零时用它当下标（4-7），否则退回 AreaType（0-3）。
+     * 这就是「3-3 黑天空、5-1 蓝天」的来源，不是可随手改的风格偏好。
+     */
+    public static int backgroundNesIndex(Level.Background bg, int backgroundColorCtrl) {
+        int idx = backgroundColorCtrl != 0 ? backgroundColorCtrl : areaTypeIndex(bg);
+        return BG_COLORS[idx & 0x07];
+    }
+
+    /**
+     * 按 {@code BackgroundColorCtrl} 叠加配色，asm:1436-1442 {@code GetBackgroundColor}。
+     *
+     * <p>整套配色先由 AreaType 选（{@code GetAreaPalette} 加载 32 字节），再按 ctrl 覆盖：
+     * <ul>
+     *   <li>0 / 4 —— 不动（ctrl=4 时 {@code BGColorCtrl_Addr} 取到 $00，等于不写额外 buffer）；</li>
+     *   <li>5 / 6 —— 只覆盖 {@code $3F00-$3F03}（子调色板 0 的四个颜色）；</li>
+     *   <li>7 —— 整表换成 {@code CastlePaletteData}（32 字节全覆）。</li>
+     * </ul>
+     * 前两组对应原版 {@code DaySnowPaletteData} / {@code NightSnowPaletteData}：
+     * 5-1、5-2 的白色砖墙（组 0 变白），3-1、3-2 的夜间白砖。
+     */
+    public static int[][] applyBackgroundColorCtrl(int[][] base, int backgroundColorCtrl) {
+        if (backgroundColorCtrl == 7) {
+            return CASTLE;
+        }
+        if (backgroundColorCtrl == 5 || backgroundColorCtrl == 6) {
+            int[][] t = new int[base.length][];
+            for (int i = 0; i < base.length; i++) {
+                t[i] = base[i].clone();
+            }
+            t[0] = (backgroundColorCtrl == 5 ? DAY_SNOW_GROUP0 : NIGHT_SNOW_GROUP0).clone();
+            return t;
+        }
+        return base;
+    }
 
     /**
      * 按「子调色板 + 颜色位」取 ARGB。

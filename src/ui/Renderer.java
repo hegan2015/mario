@@ -4,11 +4,14 @@ import java.awt.image.BufferedImage;
 
 import model.Camera;
 import model.BrickChunk;
+import model.CheepCheep;
 import model.Bowser;
 import model.BowserFlame;
 import model.Blooper;
+import model.BulletBill;
 import model.Enemy;
 import model.Fireball;
+import model.Firebar;
 import model.Firework;
 import model.Fixed;
 import model.FloateyNum;
@@ -77,7 +80,7 @@ public final class Renderer {
         // 关卡子调色板随背景变化：地面/地下/水面/城堡各自的 32 字节配色表不同，
         // 同一 tile 号在不同关里颜色不同（asm:2239-2287）。渲染前统一设一次。
         if (chr.isLoaded()) {
-            chr.withPalette(paletteFor(world.level.background()));
+            chr.withPalette(paletteFor(world.level));
         }
         BufferedImage img = new BufferedImage(SCREEN_W, SCREEN_H, BufferedImage.TYPE_INT_ARGB);
         drawBackground(img, world.level);
@@ -229,14 +232,10 @@ public final class Renderer {
 
     private void drawBackground(BufferedImage img, Level level) {
         // 背景色照 asm:1427 BackgroundColors：
-        //   水面 $22 / 地面 $22 / 地下 $0f / 城堡 $0f
+        //   ctrl 为 0 时按 AreaType 取（水面 $22 / 地面 $22 / 地下 $0f / 城堡 $0f）；
+        //   ctrl 为 4-7 时改按 ctrl 取（$0f / $22 / $0f / $0f）。
         // 这是 $3F00 通用背景色，硬件会把它用于所有子调色板的颜色 0。
-        int nesIndex = switch (level.background()) {
-            case OVERWORLD -> 0x22;      // 地面关天空蓝 $22
-            case UNDERWATER -> 0x22;     // 水下关同为 $22
-            case UNDERGROUND -> 0x0f;    // 地下关纯黑 $0f
-            case CASTLE -> 0x0f;         // 城堡关纯黑 $0f
-        };
+        int nesIndex = skyNesIndex(level);
         int sky = NesPalette.argb(nesIndex);
 
         // 状态栏区域必须是黑底，不能沿用天空蓝。
@@ -387,6 +386,12 @@ public final class Renderer {
             }
             int ex = Fixed.px(e.x()) - left;
             int ey = Fixed.px(e.y());
+            // 火焰棒：枢轴不是精灵位置，要逐颗画旋转中的火球（asm:9702 ProcFirebar）。
+            // 必须独立分支：它的 box 是 0×0，drawEnemyChr 会在枢轴上画出一颗孤立精灵。
+            if (e instanceof Firebar fb) {
+                drawFirebar(img, fb, world.frame(), left);
+                continue;
+            }
             // 真 CHR 优先：按原版 EnemyGraphicsTable 画 3 行 × 2 列精灵。
             // 占位表（无点阵）时返回 false，落回下面的 EnemyArt 手绘。
             if (drawEnemyChr(img, e, phase, ex, ey)) {
@@ -442,6 +447,10 @@ public final class Renderer {
                 // 刺猬：走真实 CHR（$24/$2a 两帧）。
                 blit(img, EnemyArt.spiny(), EnemyArt.W, 16, ex, ey,
                         EnemyArt.SPINY_PALETTE);
+            } else if (e instanceof CheepCheep c) {
+                // 青鱼：与真 CHR 同为 16x16 两帧，鱼身压在点阵下半部（对应 $48 首行空块）。
+                blit(img, EnemyArt.cheepCheep(phase), EnemyArt.W, 16, ex, ey,
+                        enemyPalette(c));
             } else {
                 blit(img, EnemyArt.goomba(phase), EnemyArt.W, EnemyArt.GOOMBA_H,
                         ex, ey, EnemyArt.GOOMBA_PALETTE);
@@ -473,7 +482,11 @@ public final class Renderer {
         boolean hflip = e.vx() < 0;
         boolean vflip = e instanceof Podoboo p && p.vy() >= 0;
         int pal = enemyPalette(e);
-        int top = ey + e.boxHeight() - 24;
+        // 青鱼与子弹比尔的判定盒 {@code $09 = (3,14)-(13,20)} 不贴盒顶，精灵顶就是盒顶：
+        // 点阵第 1 行是空块，本体落在 y+8..y+24，正好把 y+14..y+20 的盒子包在里面。
+        // 其余敌人按「精灵底边贴盒底」反推盒顶。
+        int top = (e instanceof CheepCheep || e instanceof BulletBill)
+                ? ey : ey + e.boxHeight() - 24;
         for (int row = 0; row < 3; row++) {
             int srcRow = vflip ? 2 - row : row;
             for (int col = 0; col < 2; col++) {
@@ -493,6 +506,14 @@ public final class Renderer {
      * 早先云龟/刺猬/锤子兄弟就是因为这里缺分支而被静默画成 Goomba。
      */
     static int enemyOffset(Enemy e, int phase) {
+        if (e instanceof CheepCheep) {
+            // 灰/红/飞鱼共用 $48 起的两帧（asm:13599-13600 的 $0a/$0b/$14 三项）
+            return EnemyGfx.CHEEP_F1 + phase * 6;
+        }
+        if (e instanceof BulletBill) {
+            // asm:13598 第 $08 项 = $ea，单帧无动画（phase 不参与）
+            return EnemyGfx.BULLET_BILL;
+        }
         if (e instanceof Goomba g) {
             return g.flattened() ? EnemyGfx.GOOMBA_FLAT : EnemyGfx.GOOMBA;
         }
@@ -556,6 +577,16 @@ public final class Renderer {
         }
         if (e instanceof HammerBro) {
             return EnemyArt.HAMMER_BRO_PALETTE;
+        }
+        // 青鱼按 asm:13605-13606 EnemyAttributeData 取：$0a=01（灰）、$0b=02（红）、
+        // $14=02（飞鱼，与红鱼同色）。子调色板 = 4 + 属性值。
+        if (e instanceof CheepCheep c) {
+            return c.kind() == CheepCheep.Kind.GREY
+                    ? EnemyArt.CHEEP_PALETTE : EnemyArt.CHEEP_RED_PALETTE;
+        }
+        // 子弹比尔：asm:13603 EnemyAttributeData[$08] = $03 → 子调色板 7。
+        if (e instanceof BulletBill) {
+            return EnemyArt.BULLET_PALETTE;
         }
         return EnemyArt.GOOMBA_PALETTE;
     }
@@ -713,6 +744,31 @@ public final class Renderer {
     private boolean drawFireballChr(BufferedImage img, int phase, boolean flip, int x, int y) {
         return drawSpriteOrNull(img, FireballGfx.fireballTile(phase), x, y,
                 FireballGfx.PALETTE, flip, flip);
+    }
+
+    /**
+     * 画火焰棒：每一段都是一颗 8×8 火球精灵，绕枢轴匀速旋转。
+     *
+     * <p>帧规则照 asm:14237-14252 {@code DrawFirebar}：图块号取 {@code (frame>>2)&1}
+     * 在 {@code $64/$65} 间每 4 帧切换；再右移两位（即 frame 的 bit4）置位时属性加
+     * {@code %11000000}，横竖同翻 = 180°。
+     *
+     * <p>注意它比玩家火球多移两位（见 {@link #drawFireballs} 的 {@code >>3}），
+     * 所以翻面周期是 16 帧而非 8 帧——照抄玩家火球会让火焰棒翻得快一倍。
+     */
+    private void drawFirebar(BufferedImage img, Firebar fb, int frame, int left) {
+        int phase = (frame >> 2) & 1;
+        boolean flip = ((frame >> 4) & 1) != 0;
+        for (int i = 0; i < fb.ballCount(); i++) {
+            int x = fb.ballPixelX(i) - left;
+            int y = fb.ballPixelY(i);
+            if (drawSpriteOrNull(img, FireballGfx.fireballTile(phase), x, y,
+                    FireballGfx.PALETTE, flip, flip)) {
+                continue;
+            }
+            blit(img, FireballArt.fireball(phase), FireballArt.W, FireballArt.W,
+                    x, y, FireballGfx.PALETTE);
+        }
     }
 
     /**
@@ -1000,15 +1056,22 @@ public final class Renderer {
         return chrFont;
     }
 
-    /** 关卡背景 → 对应的 NES 子调色板表（asm:2239 {@code WaterPaletteData}、
+    /** 关卡配色表：先按 AreaType 选（asm:2239 {@code WaterPaletteData}、
      *  asm:2251 {@code GroundPaletteData}、asm:2263 {@code UndergroundPaletteData}、
-     *  asm:2275 {@code CastlePaletteData}）。 */
-    private static int[][] paletteFor(Level.Background bg) {
-        return switch (bg) {
+     *  asm:2275 {@code CastlePaletteData}），再按 {@code BackgroundColorCtrl} 叠加
+     *  （asm:1436-1442，见 {@link NesPalette#applyBackgroundColorCtrl}）。 */
+    static int[][] paletteFor(Level level) {
+        int[][] base = switch (level.background()) {
             case OVERWORLD -> NesPalette.GROUND;
             case UNDERGROUND -> NesPalette.UNDERGROUND;
             case UNDERWATER -> NesPalette.WATER;
             case CASTLE -> NesPalette.CASTLE;
         };
+        return NesPalette.applyBackgroundColorCtrl(base, level.backgroundColorCtrl());
+    }
+
+    /** 天空（{@code $3F00} 通用背景色）的 NES 索引，asm:1427 {@code BackgroundColors}。 */
+    static int skyNesIndex(Level level) {
+        return NesPalette.backgroundNesIndex(level.background(), level.backgroundColorCtrl());
     }
 }

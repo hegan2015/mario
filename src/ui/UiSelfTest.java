@@ -19,6 +19,7 @@ import model.Input;
 import model.HammerBro;
 import model.Lakitu;
 import model.Level;
+import model.LevelLoader;
 import model.Levels;
 import model.Player;
 import model.PlayerSprite;
@@ -48,6 +49,7 @@ public final class UiSelfTest {
 
         renderProducesCorrectSize();
         backgroundByType();
+        backgroundByColorCtrl();
         playerDrawnAtPosition();
         renderDoesNotMutateWorld();
         placeholderChrVaries();
@@ -68,6 +70,7 @@ public final class UiSelfTest {
         nextAreaLoaded();
         statusBarIsBlack();
         enemiesAndItemsDrawn();
+        firebarDrawn();
         specialEnemyGfxRows();
         itemSpritesUseChrTable();
         sceneryDrawn();
@@ -1181,6 +1184,70 @@ public final class UiSelfTest {
     }
 
     /**
+     * 火焰棒必须逐颗画出旋转中的火球，而不是在枢轴画一颗。
+     *
+     * <p>为什么必须单测：{@link model.Firebar} 的判定盒是 0×0（真实危险区是每颗
+     * 8×8 火球，见 {@code overlapsPlayer}）。渲染若走通用的 {@code drawEnemyChr}，
+     * 枢轴上会冒出一颗孤零零的精灵、真正的火球一颗都不画——画面上等于
+     * 「城堡关没有障碍」，而且不报任何错。
+     *
+     * <p>断言口径：画出来的像素必须<b>恰好</b>落在 {@link model.Firebar#ballPixelX}
+     * 给出的 5 个 8×8 格子里，不多不少。多出来 = 枢轴多画了一颗；某一格为空 = 那段没画。
+     * 位置一律从 model 取，不在测试里重算旋转，避免把渲染 bug 和算式 bug 混在一起。
+     */
+    private static void firebarDrawn() {
+        System.out.println("[Renderer] 火焰棒逐颗画火球");
+        ChrSheet chr = ChrSheet.fromBytes(syntheticChr(512), "synth");
+        World w = new World(model.LevelLoader.load(1, 1));
+        Renderer r = new Renderer(chr);
+        BufferedImage base = r.render(w);
+
+        int left = w.camera.leftBound();
+        model.Firebar bar = new model.Firebar((left + 96) * Fixed.PIXEL, 96, model.Firebar.SHORT_MIN);
+        w.enemies.add(bar);
+        BufferedImage drawn = r.render(w);
+
+        int balls = bar.ballCount();
+        int[] perBall = new int[balls];
+        int outside = 0;
+        for (int y = 0; y < drawn.getHeight(); y++) {
+            for (int x = 0; x < drawn.getWidth(); x++) {
+                if (drawn.getRGB(x, y) == base.getRGB(x, y)) {
+                    continue;
+                }
+                int hit = -1;
+                for (int i = 0; i < balls; i++) {
+                    int bx = bar.ballPixelX(i) - left;
+                    int by = bar.ballPixelY(i);
+                    if (x >= bx && x < bx + 8 && y >= by && y < by + 8) {
+                        hit = i;
+                        break;
+                    }
+                }
+                if (hit >= 0) {
+                    perBall[hit]++;
+                } else {
+                    outside++;
+                }
+            }
+        }
+
+        check("短棒 5 颗", balls == 5, "ballCount=" + balls);
+        check("每颗火球都画到了像素", allPositive(perBall), java.util.Arrays.toString(perBall));
+        check("球外没有多余像素（枢轴不该有精灵）", outside == 0, "球外像素=" + outside);
+    }
+
+    /** 数组每个元素都 > 0。 */
+    private static boolean allPositive(int[] values) {
+        for (int v : values) {
+            if (v <= 0) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
      * 云龟 / 刺猬 / 锤子兄弟必须各自走 {@code EnemyGfxTableOffsets} 里的真实偏移。
      *
      * <p>这三只的模型早就实现了（{@code Lakitu}/{@code Spiny}/{@code HammerBro}），
@@ -1236,6 +1303,19 @@ public final class UiSelfTest {
         // 对照：Goomba 仍必须走 $54，别为了修这三个把默认路径改坏。
         check("Goomba 仍走 $54（对照）", Renderer.enemyOffset(goo, 0) == EnemyGfx.GOOMBA,
                 "Goomba 偏移变了");
+
+        // 4. 青鱼（$0a/$0b/$14）：三种形态共用 $48 起的两帧
+        //    （asm:13599-13600 EnemyGfxTableOffsets），调色板走 EnemyAttributeData → 5/6。
+        model.CheepCheep greyFish = new model.CheepCheep(0, 100, model.CheepCheep.Kind.GREY);
+        model.CheepCheep redFish = new model.CheepCheep(0, 100, model.CheepCheep.Kind.RED);
+        check("青鱼偏移 = $48，第 2 帧 +6",
+                Renderer.enemyOffset(greyFish, 0) == EnemyGfx.CHEEP_F1
+                        && Renderer.enemyOffset(redFish, 1) == EnemyGfx.CHEEP_F1 + 6, "偏移不符");
+        check("青鱼不落在 Goomba 的 $54",
+                Renderer.enemyOffset(greyFish, 0) != EnemyGfx.GOOMBA, "与 Goomba 同帧");
+        check("灰青鱼调色板 = 5，红青鱼 = 6",
+                Renderer.enemyPalette(greyFish) == 5 && Renderer.enemyPalette(redFish) == 6,
+                "组号不符");
 
         // 3. 调色板映射：asm EnemyAttributeData 的 $01/$02 → 组 5/6。
         check("云龟调色板 = 5（属性 $01）",
@@ -1764,6 +1844,82 @@ public final class UiSelfTest {
                         + " under=" + Integer.toHexString(underPx));
         check("地下背景为黑", underPx == 0xFF000000,
                 "actual=" + Integer.toHexString(underPx));
+    }
+
+    /**
+     * 背景配色控制 {@code BackgroundColorCtrl} 落到画面上的效果。
+     *
+     * <p>出处：asm:1427 {@code BackgroundColors}（天空色）、asm:1436-1442
+     * {@code GetBackgroundColor}（按 {@code BGColorCtrl_Addr} 叠调色板）。
+     * 32 关里真正用到的是 World 3 的夜色、5 与 7-1 的雪地、6-3 的白砖——
+     * 改造前这些关全被画成「地面关蓝天」，是肉眼可见的偏差。
+     */
+    private static void backgroundByColorCtrl() {
+        System.out.println("[Renderer] 背景配色控制（BackgroundColorCtrl）");
+
+        // ---- 天空色：ctrl=0 按 AreaType，4-7 按 ctrl 取 ----
+        check("1-1 天空 $22", NesPalette.backgroundNesIndex(Level.Background.OVERWORLD, 0) == 0x22,
+                "got=" + Integer.toHexString(NesPalette.backgroundNesIndex(Level.Background.OVERWORLD, 0)));
+        check("地下关 ctrl=0 天空 $0f",
+                NesPalette.backgroundNesIndex(Level.Background.UNDERGROUND, 0) == 0x0f, "不对");
+        check("ctrl=4 天空 $0f", NesPalette.backgroundNesIndex(Level.Background.OVERWORLD, 4) == 0x0f, "不对");
+        check("ctrl=5 天空 $22", NesPalette.backgroundNesIndex(Level.Background.OVERWORLD, 5) == 0x22, "不对");
+        check("ctrl=6 天空 $0f", NesPalette.backgroundNesIndex(Level.Background.OVERWORLD, 6) == 0x0f, "不对");
+        check("ctrl=7 天空 $0f", NesPalette.backgroundNesIndex(Level.Background.OVERWORLD, 7) == 0x0f, "不对");
+
+        // ---- 调色板叠加：4 不换、5/6 只覆盖组 0、7 整表换城堡 ----
+        check("ctrl=0 不改表", NesPalette.applyBackgroundColorCtrl(NesPalette.GROUND, 0) == NesPalette.GROUND,
+                "返回了新表");
+        check("ctrl=4 不改表（BGColorCtrl_Addr[0]=$00）",
+                NesPalette.applyBackgroundColorCtrl(NesPalette.GROUND, 4) == NesPalette.GROUND, "不该换表");
+
+        int[][] p5 = NesPalette.applyBackgroundColorCtrl(NesPalette.GROUND, 5);
+        check("ctrl=5 组 0 换成 DaySnow", p5[0][0] == 0x22 && p5[0][1] == 0x30
+                        && p5[0][2] == 0x00 && p5[0][3] == 0x10,
+                "组0=" + java.util.Arrays.toString(p5[0]));
+        check("ctrl=5 组 1 不动", java.util.Arrays.equals(p5[1], NesPalette.GROUND[1]), "组 1 被改了");
+        int[][] p6 = NesPalette.applyBackgroundColorCtrl(NesPalette.GROUND, 6);
+        check("ctrl=6 组 0 换成 NightSnow", p6[0][0] == 0x0f && p6[0][1] == 0x30
+                        && p6[0][2] == 0x00 && p6[0][3] == 0x10,
+                "组0=" + java.util.Arrays.toString(p6[0]));
+        check("ctrl=7 整表换城堡",
+                NesPalette.applyBackgroundColorCtrl(NesPalette.GROUND, 7) == NesPalette.CASTLE, "没换成城堡表");
+        // 叠加不能改坏公共表（GROUND 是 static final，被 32 关共用）
+        check("叠加不污染 GROUND 表", NesPalette.GROUND[0][0] == 0x0f,
+                "GROUND[0][0]=" + Integer.toHexString(NesPalette.GROUND[0][0]));
+
+        // ---- 真实关卡：解码出的 ctrl 决定渲染取哪套 ----
+        Level lv11 = LevelLoader.load(1, 1);
+        Level lv51 = LevelLoader.load(5, 1);
+        Level lv33 = LevelLoader.load(3, 3);
+        Level lv62 = LevelLoader.load(6, 2);
+        Level lv63 = LevelLoader.load(6, 3);
+        check("1-1 渲染天空 $22", Renderer.skyNesIndex(lv11) == 0x22, "不对");
+        check("5-1（雪地）渲染天空 $22", Renderer.skyNesIndex(lv51) == 0x22, "不对");
+        check("3-3（黑天）渲染天空 $0f", Renderer.skyNesIndex(lv33) == 0x0f, "不对");
+        check("6-2（夜色）渲染天空 $0f", Renderer.skyNesIndex(lv62) == 0x0f, "不对");
+        check("5-1 地形组 0 用 DaySnow",
+                java.util.Arrays.equals(Renderer.paletteFor(lv51)[0], NesPalette.DAY_SNOW_GROUP0),
+                "组0=" + java.util.Arrays.toString(Renderer.paletteFor(lv51)[0]));
+        check("6-3 整表用城堡", Renderer.paletteFor(lv63) == NesPalette.CASTLE, "不是城堡表");
+
+        // ---- 像素冒烟：雪地关画面里必须有天空蓝，黑天关一个像素都不许有 ----
+        Renderer r = new Renderer(ChrSheet.placeholder(256));
+        check("5-1 画面出现天空蓝", hasColor(r.render(new World(lv51)), NesPalette.argb(0x22)),
+                "画面里没有 $22");
+        check("3-3 画面没有天空蓝", !hasColor(r.render(new World(lv33)), NesPalette.argb(0x22)),
+                "画面里出现了 $22");
+    }
+
+    private static boolean hasColor(BufferedImage img, int argb) {
+        for (int y = 0; y < img.getHeight(); y++) {
+            for (int x = 0; x < img.getWidth(); x++) {
+                if (img.getRGB(x, y) == argb) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     private static void playerDrawnAtPosition() {

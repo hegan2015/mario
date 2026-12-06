@@ -53,6 +53,7 @@ public final class Lakitu implements Enemy {
     @Override public int vy() { return 0; }
     @Override public int timer() { return dropTimer; }
     @Override public boolean alive() { return alive; }
+    @Override public int id() { return EnemySpawner.LAKITU; }
     @Override public int boxWidth() { return BOX_W; }
     @Override public int boxHeight() { return BOX_H; }
 

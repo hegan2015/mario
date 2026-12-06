@@ -66,6 +66,7 @@ public final class Blooper implements Enemy {
     @Override public int timer() { return phase; }
 
     @Override public boolean alive() { return alive; }
+    @Override public int id() { return EnemySpawner.BLOOPER; }
     @Override public int boxWidth() { return BOX_W; }
     @Override public int boxHeight() { return BOX_H; }
 
@@ -97,9 +98,15 @@ public final class Blooper implements Enemy {
         w.emit(World.Event.Type.SOUND, "kick");
     }
 
-    /** 被踩：与 {@link #kill} 同效（本作踩死即消失，不留壳）。 */
+    /** 被踩：与 {@link #kill} 同效（本作踩死即消失，不留壳），但音效是踩踏音而非击碎音。 */
     @Override
     public void stomp(World w) {
-        kill(w);
+        if (!alive) {
+            return;
+        }
+        // asm:11444-11445：踩踏统一 Sfx_EnemyStomp。原先这里直接调 kill()，会发成
+        // 火球那种 Sfx_EnemySmack("kick")——踩乌贼的听感与原版不符。
+        alive = false;
+        w.emit(World.Event.Type.SOUND, "stomp");
     }
 }

@@ -181,8 +181,54 @@ asm:3343-3347，而 `CurrentPageLoc` 就是渲染器当前页）。
 没有它，相机会锁住、玩家却能一路走出画面（2-2 曾因此游到第 281 列，
 而关卡只有 208 列宽）。
 
-数据实测（`ProbeScrollObj`）：39 号 2 处、41 号 12 处、45 号（循环命令）11 处；
-45 号只出现在 4-4 / 7-4 / 8-4 三个城堡关，属独立的回环机制，尚未实现。
+数据实测（`ProbeScrollObj`，另用项目自身解码器按 (w,s) 逐关复核）：39 号 2 处、
+41 号 12 处、45 号（循环命令）11 处——4-4 两处（页 4、8）、7-4 六处（页 3、4、5、7、8、9）、
+8-4 三处（页 3、7、14，最后一处 `b1=$cb` 兼置 d7 翻页）。**只出现在这三个城堡关**，
+属独立的回环机制，已实现（见下）。
+
+口径提醒：复核这类「某对象在第几页」时，探针必须把表头打印**在 `load()` 之前**。
+对象是在 `LevelLoader.load` 里解码的，若先 load 再打表头，`System.out` 的行序会把
+这些对象算到上一关头上（本次就因此把 4-4 的三处误报成 4-3）。
+
+机制细节（易误读的三点，均已按 asm 核实）：
+
+- **`LoopCmdE` 不是指令，是空桩**：跳转表里 45 号指向 `LoopCmdE: rts`（asm:3455），
+  它什么都不做。置位发生在解析器里：asm:3400-3404 判 `b1 & $7f == $4b`（行 13 + d6 置位）
+  后 `inc LoopCommand`，所以「解到这个对象」只等于「挂起一个标志」。
+- **结算要等页号命中**：`ProcLoopCommand`（asm:7827）只在 `CurrentColumnPos == 0`
+  （渲染器刚跨进新一页的第 0 列，`IncrementColumnPos` asm:3063 维护）时，才用
+  `WorldNumber` + `CurrentPageLoc` + `Player_Y_Position`（**精确相等**，非区间）+
+  `Player_State == 0`（站在地面上）去比三张表 `LoopCmdWorldNumber/PageNumber/YPosition`
+  （asm:7788/7791/7794，各 11 条，按世界 4 / 7 / 8 分段）。页号全都对不上就跳到
+  `ChkEnemyFrenzy`，**不清 `LoopCommand`**——标志会一直挂到下一个命中的页号才结算。
+  这正是表里的页号不等于对象自身页号的原因（4-4、7-4 是「对象页 +1」，
+  8-4 是 +3/+4/+2）。因此不能把「对象所在页」当成门控页来比。
+- **失败才回卷**：`ExecGameLoopback`（asm:7797-7825）把玩家 / 渲染器 / 屏幕左缘 / 屏幕右缘 /
+  对象页**各减 4 页**，再把 `EnemyDataOffset`、`EnemyObjectPageSel`、`AreaObjectPageSel`
+  清零（等于让敌人从头重新加载），随后 `KillAllEnemies`。世界 7（`World7 = 6`，asm:636）另有
+  双计数器 `MultiLoopPassCntr` / `MultiLoopCorrectCntr`（asm:7849-7866）：连过三处门控
+  且三处都站对才放行，站错位置也算一次「经过」，三次里只要有一次不对就回卷。
+
+实现方式（`LoopCommand.java` + `World.stepLoopCommand()`）：
+
+- **「渲染器当前页」由相机页推算**：`World.parserPage() = (camera.leftBound() >>> 8) + 1`。
+  这是本工程**唯一一处推算而非照抄**的口径——原版 `CurrentPageLoc` 是流式解析器的
+  列计数器（`IncrementColumnPos` 每列 +1，满 16 列翻页），本项目整关预解码、没有这个指针。
+  取「相机页 +1」的依据是原版缓冲只有 2 屏（`BlockBufferColumnPos` 掩 5 位，asm:3071），
+  渲染领先可见屏一屏。**这一条没有 ROM 逐帧实测支撑**，若日后差分发现门控页差 1，
+  优先怀疑这里。
+- **「解到对象」= 解析器页到达对象页**：`World` 用游标 `loopsParsed` 按
+  `loopColumns` 的列号（`列 >>> 4` 即页）推进，到达即 `noteParsed()` 挂标志。
+- **「页首事件」= 解析器页号变化**：等价于原版 `CurrentColumnPos == 0` 只在跨页那一瞬成立。
+- **回卷动作**：相机与玩家各退 4 页（1024px，夹到 0），清空敌人 / 库巴火 / 锤子，
+  `EnemySpawner.rewind()`（`offset/pageLoc/pageSel` 三件状态归零，照 asm:7806-7820），
+  再按管位补种食人花（原版回卷后重解管位会重新生成花）。滚动锁状态是**无状态重算**的
+  （`Camera.lockedByData()` 按已过翻转点个数取奇偶），相机退页后会自动回到正确值，
+  不需要额外回滚。
+
+实测（`SelfTest.loopCommand()` + `scratch/LoopGateProbe`）：这三关用「只按右+遇阻就跳」
+的机器人最多只到第 14-32 列（4-4 迷宫第一道墙就挡死），门控一次都到不了，
+所以本项只能在状态机单测层面验证，端到端不可观测。
 
 ### 3.3 瓦片缓冲
 

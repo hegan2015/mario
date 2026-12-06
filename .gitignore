@@ -28,3 +28,13 @@ probe/out/
 # 生成器已长期保留在 tools/ 并入库：gen_area_data.py、gen_songs.py、
 # extract_levels.py（1-1 版面校验用）。数据类生成物禁止手改，改脚本重生成。
 scratch/
+
+# 一次性诊断探针（与 scratch/ 同性质），避免误入库。probe/ 下入库的只有
+# DiffCli / DiffRunner / ProbeSelfTest 三个差分测试入口。
+probe/VineHeightProbe.java
+probe/VineProbe2.java
+
+# 本地临时工作区与编辑器备份：不属于交付物，也不该出现在 git status 里。
+.tmp/
+.*.bak
+.*.orig

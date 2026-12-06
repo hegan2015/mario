@@ -1,7 +1,11 @@
 package model;
 
 import java.util.ArrayList;
+import java.util.IdentityHashMap;
+import java.util.Iterator;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
 /**
  * 一局游戏的世界状态与<b>帧循环</b>（02-architecture.md §3）。
@@ -40,6 +44,14 @@ public class World {
     public Camera camera;
     public final TileMap tileMap;
     public final Level level;
+
+    /**
+     * 当前玩家号，照 asm:1195 {@code CurrentPlayer}：0 = Mario，非 0 = Luigi。
+     *
+     * <p>本作没有选人界面，正常游玩恒为 0；保留该字段是为了让 asm:1193-1197 的
+     * Luigi 分支能被如实验证。
+     */
+    public int currentPlayer = 0;
 
     /** 敌人列表，顺序即导出顺序（差分测试按固定顺序比对，见 04 §9.2）。 */
     public final List<Enemy> enemies = new ArrayList<>();
@@ -80,6 +92,28 @@ public class World {
     /** 金币计数（HUD，需求 S-02）。 */
     public int coins;
 
+    /**
+     * 隐藏 1-up 块的累计金币数，原版 {@code CoinTallyFor1Ups}（${@code $0748}）。
+     *
+     * <p>与 HUD 的 {@link #coins} <b>不是同一个东西</b>：这个只增不减，满 100 也不清零、
+     * 不折算成 1-up。原版在拿每一枚金币时 {@code inc}（金块转金币 asm:6998、
+     * 地面静态金币 asm:12125 两条路），通关进 -4 时拿它跟
+     * {@code Hidden1UpCoinAmts} 比（asm:5861），够数才给下一世界的隐藏 1-up。
+     */
+    public int coinTallyFor1Ups;
+
+    /**
+     * 隐藏 1-up 块标志，原版 {@code Hidden1UpFlag}（${@code $075d}）。
+     *
+     * <p>为真时，下一关解码才落下隐藏 1-up 块；块一出现就被清零（asm:4173-4177），
+     * 所以这是「一次性」标志。置位的三个来源：开局 asm:1042、通关进 -4 且金币达标
+     * asm:5863、走传输区（warp）asm:12315（传输区入口已实现，见 {@link #stepWarpZones}；
+     * 但「从传输管道真的跳关」仍需 {@code AltEntranceControl}，尚未接通）。
+     *
+     * <p>初值由构造器算：只有在解码时确实落了块，才算「已消耗」。
+     */
+    public boolean hidden1UpFlag;
+
     /** 分数（HUD，需求 S-02）。 */
     public int score;
 
@@ -117,6 +151,34 @@ public class World {
      * 每踩一个 +1（asm:11503），玩家落地即清零（asm:12021）。
      */
     public int stompChainCounter;
+
+    /**
+     * 壳连撞计数 = 原版 {@code ShellChainCounter}（{@code $0492}）。
+     *
+     * <p>滑行壳每撞死一个敌人 +1（asm:11653 {@code inc ShellChainCounter}），
+     * 分值控制码 = {@code $04 + 计数}（asm:11650 {@code adc #$04}），
+     * 于是同一只壳连撞依次是 400/500/800/1000/2000/4000/5000/8000。
+     *
+     * <p><b>偏离</b>：原版把计数存在壳对象自己的槽里（{@code ShellChainCounter,x}），
+     * 同屏两颗滑行壳各记各的。本移植用全局一个计数——实战里同时有两颗滑行壳的
+     * 情形要求玩家先踢出两颗壳，两者共存期内的分数会比原版串在一起；
+     * 要完全对齐需把计数挪进 {@link Koopa}，届时 {@link #awardShellChainKill} 的两个
+     * 调用点改为按主动方取值。
+     */
+    public int shellChainCounter;
+
+    /**
+     * 上一帧处于「已接触」状态的敌人对，照 asm:11580-11598 的 {@code Enemy_CollisionBits}。
+     *
+     * <p>原版用意：两只敌人叠在一起时，每帧都判交会每帧都掉头一次 → 原地抖动。
+     * 所以接触<b>首次</b>成立时置位并处理，之后直到分离都不再处理。
+     * 唯一例外是滑行壳（{@code Enemy_State} 的 d7 置位）——它要每帧吃掉重叠的敌人，
+     * 见 asm:11576-11578 的 {@code ora Enemy_State,y / and #%10000000 / bne YesEC}。
+     *
+     * <p>键用对象身份而非敌人的列表下标：{@code enemies} 会随击杀增删，
+     * 下标不稳定。每帧重建，自然清掉已移除的敌人。
+     */
+    private final Map<Enemy, Set<Enemy>> enemyContacts = new IdentityHashMap<>();
 
     /** 是否已通关（旗杆演出走完，或触到斧头）。 */
     public boolean levelComplete;
@@ -461,6 +523,16 @@ public class World {
     public final List<Item> items = new ArrayList<>();
 
     /**
+     * 场上正在长的藤蔓，照 asm:6681 {@code Setup_Vine} 建的藤对象。
+     *
+     * <p>原版是敌人对象缓冲里的 {@code $2f} 号对象，靠 {@code VineFlagOffset} 计数：
+     * {@code VineHeightData} 两档 {@code $30}/{@code $60} 由该计数选（第一根用 $30）。
+     * 本工程用列表承载，不设槽位上限——32 关里出藤的砖只有 5 处（2-1/3-1/5-2/6-2 的
+     * {@code $56}，4-2 的 {@code $5b}），不存在槽位竞争。
+     */
+    public final List<Vine> vines = new ArrayList<>();
+
+    /**
      * 火球的两个专用槽，照 asm:6290-6293 {@code FireballCounter & 1} 选槽。
      *
      * <p><b>为什么是固定两个而不是列表</b>：原版同屏上限就是 2（回合交替复用同一个槽），
@@ -480,6 +552,79 @@ public class World {
 
     /** 敌人对象流解析器，逐帧按「进入屏幕右边界」投放敌人（照 asm:7887 ProcessEnemyData）。 */
     private EnemySpawner enemySpawner;
+
+    /**
+     * 疯狂子系统：行 13 的 {@code $14/$17/$18} 生成器，另开一条投放通道。
+     * 见 {@link Frenzy}——它不占对象流字节，所以必须与 {@link #enemySpawner} 并行存在。
+     */
+    private Frenzy frenzy;
+
+    /**
+     * 包内可见而非 {@code private}：{@code SelfTest} 要直接断言队列/计时器状态
+     * （「入队被取消写 0」「计时器未归零时白取一次」这类行为在 enemies 列表上看不出来）。
+     */
+    Frenzy frenzy() { return frenzy; }
+
+    /**
+     * 原版 {@code WarpZoneControl}（$06d6）：0 = 未进入传输区，4/5/6 = 传输区编号。
+     * 由对象索引 39 的 {@code ScrollLockObject_Warp} 设定（asm:3567-3577），
+     * 之后 {@code VerticalPipeEntry}（asm:5689）靠它把竖管走成「传输管」而非普通进管。
+     */
+    private int warpZoneControl;
+
+    /** 已触发过的传输区入口前缀计数（{@link Level#warpZoneColumns()} 按对象流原序），每处只触发一次。 */
+    private int warpZonesTriggered;
+
+    /** 原版 {@code WarpZoneControl}；0 表示本关没有（或还没到）传输区。 */
+    public int warpZoneControl() { return warpZoneControl; }
+
+    /**
+     * 循环命令状态机（对象 45）：4-4 / 7-4 / 8-4 的「走错就退回四页」。
+     * 见 {@link LoopCommand}——它只管判定，世界这边负责挂标志、算渲染器页号、执行回卷。
+     */
+    private LoopCommand loopCommand = new LoopCommand();
+
+    /** 已挂过标志的循环命令对象个数（{@link Level#loopColumns()} 按对象流原序）。 */
+    private int loopsParsed;
+
+    /** 上一帧的渲染器页号；页号变化即原版 {@code CurrentColumnPos == 0} 的时机。 */
+    private int lastParserPage = -1;
+
+    /** 最近一次回卷落到的 {@code AreaDataOfsLoopback} 值（差分核对用，不参与逻辑）。 */
+    private int loopBackOffset = -1;
+
+    /** 包内可见：{@code SelfTest} 要直接驱动状态机做确定性断言。 */
+    LoopCommand loopCommand() { return loopCommand; }
+
+    /** 已回卷次数。 */
+    private int loopBacks;
+
+    /** 循环命令回卷次数（差分 / 自测用）。 */
+    public int loopBacks() { return loopBacks; }
+
+    /** 最近一次回卷的目标字节偏移（{@link LoopCommand#BACK_OFFSET}），未回卷为 -1。 */
+    public int loopBackOffset() { return loopBackOffset; }
+
+    /**
+     * 原版 {@code CurrentPageLoc}：渲染器当前正在解算的页。
+     *
+     * <p>本工程整关预解码，没有流式页面指针，所以按原版的缓冲布局反推：块缓冲
+     * {@code BlockBufferColumnPos} 掩 5 位（32 列 = 两屏），屏幕显示靠左半屏，
+     * 于是渲染器领先相机一屏（asm:3063 {@code IncrementColumnPos} 每渲染一列翻一次页，
+     * 由 asm:1832-1843 的「{@code ScrollThirtyTwo} 满 {@code $20} 跑一次
+     * {@code AreaParserTaskHandler}、每次两列」维持这个领先量）。
+     *
+     * <p><b>这是本工程唯一一处推算而非照抄的口径</b>：三张 {@code LoopCmd} 表的页号与
+     * 对象自身页号的偏移（4-4、7-4 为 +1，8-4 为 +3/+4/+2）正好印证「门控页 ≠ 对象页」，
+     * 但偏差量是否恒为 +1 无法离线证明——要等 ROM 差分测试（docs/06 §1 第二列）。
+     */
+    public int parserPage() { return (camera.leftBound() >>> 8) + 1; }
+
+    /**
+     * 包内可见：{@code SelfTest} 要断言回卷把敌人流清零重解（{@link EnemySpawner#offset()}）。
+     * 原版对应 {@code EnemyDataOffset} 清零，见 asm:7806-7808。
+     */
+    EnemySpawner enemySpawner() { return enemySpawner; }
 
     /** 帧计数器。从 0 开始，每帧 +1。 */
     private int frame;
@@ -505,12 +650,23 @@ public class World {
     private static final int[] PLAYER_START_Y = {0x00, 0x20, 0xb0, 0x50, 0x00, 0x00, 0xb0, 0xb0, 0xf0};
 
     public World(Level level) {
+        this(level, true);
+    }
+
+    /**
+     * @param pendingHidden1Up 解码这一关时传入的 {@code Hidden1UpFlag}（见
+     *                         {@link LevelLoader#load(int, int, boolean)}）。本关若真的
+     *                         落了块，标志即视为已被吃掉，{@link #hidden1UpFlag} 归零。
+     */
+    public World(Level level, boolean pendingHidden1Up) {
         this.level = level;
         this.tileMap = level.tileMap();
         this.camera = new Camera(level.scrollLockType(), level.scrollLockColumns());
         this.player = new Player();
+        this.hidden1UpFlag = pendingHidden1Up && !level.hasHidden1UpBlock();
         placePlayerAtStart(level.playerEntrance());
         this.enemySpawner = new EnemySpawner(enemyData(level), level.world());
+        this.frenzy = new Frenzy(level.frenzySchedule());
         this.timeLeft = level.timeLimit();
         spawnPiranhaPlants(level);
         applyAreaFlags();
@@ -634,10 +790,20 @@ public class World {
         checkHoleDeath();
         // 3. 摄像机跟随与锁屏
         stepCamera();
+        // 3.5 传输区入口触发（asm:3567-3580 ScrollLockObject_Warp）：设 WarpZoneControl + 杀食人花
+        stepWarpZones();
+        // 3.6 循环命令门控（asm:7827 ProcLoopCommand）：4-4/7-4/8-4 走错就退回四页。
+        //     必须排在 stepScroll 之前——回卷会改相机的左边界。
+        stepLoopCommand();
         // 4. 瓦片地图滚动（按摄像机边界裁切）
         stepScroll();
+        // 4.5 藤蔓生长并写可攀瓦片（asm:6706 VineObjectHandler）
+        stepVines();
         // 5. 敌人逐只推进（各自计时器）
         stepEnemies();
+        // 5.5 敌人×敌人碰撞（asm:11547 EnemiesCollision）：滑行壳撞死别的敌人 / 普通敌人互撞掉头。
+        //     自己判隔帧，与原版一致（两处都看 FrameCounter 的 d0）。
+        stepEnemyVsEnemyCollision();
         // 6. 敌人碰撞判定 —— 隔帧生效（需求 R3.2）
         if (shouldResolveEnemyCollision()) {
             stepEnemyCollision();
@@ -967,12 +1133,32 @@ public class World {
      * 且 {@code offset()} 未前进表示「对象还在屏幕外」，本帧不消费。
      */
     private void spawnDueEnemies() {
-        if (enemySpawner.exhausted()) {
-            return;
-        }
         // asm:10087 SetM2 → KillAllEnemies：塌桥结束后不再投放敌人。
         // 原版是把敌人槽全清空且对象流已读完，这里用演出标志拦住投放。
         if (victoryTask != VictoryTask.NONE) {
+            return;
+        }
+        // asm:5463-5471 GetScreenPosition：右边界 = 左边界 + $ff（255），并把低字节进位
+        // 加到页号上。这里用完整的像素值相加再由 >>>8 拆页，与「低字节 adc #$ff 后
+        // lda PageLoc / adc #$00」等价。**不是 +256**：屏幕跨 $100 时用 +256 会把
+        // 「恰好落在 255 列」的对象错判成已越过，扩展窗口也会多出 16px。
+        // 同一口径见 Camera.lockedByData()（Camera.java:72 的 (leftBound + 255) >>> 8）。
+        int rightEdgePx = camera.leftBound() + 255;
+
+        frenzy.update(this, rightEdgePx);
+        // asm:7873-7892 ChkEnemyFrenzy：队列非空时本帧只走疯狂通道，**不再解对象流**。
+        // 注意即使这次被计时器或槽位上限拦下（原版的「白取一次」）也要 return——
+        // 原版同样是喂完 InitEnemyFrenzy 就跳出 ProcessEnemyData。
+        // 另：本方法不再因 enemySpawner 耗尽提前返回，因为疯狂生成器可以在对象流
+        // 读完（EOD）之后继续工作（asm:7890-7892 的 jmp CheckFrenzyBuffer 就在 EOD 分支里）。
+        if (frenzy.occupied()) {
+            Enemy spawned = frenzy.poll(this);
+            if (spawned != null) {
+                enemies.add(spawned);
+            }
+            return;
+        }
+        if (enemySpawner.exhausted()) {
             return;
         }
         // 食人花不占「敌人槽」：见 spawnPiranhaPlants 的说明（本工程无出屏释放，
@@ -983,7 +1169,6 @@ public class World {
                 slotsUsed++;
             }
         }
-        int rightEdgePx = camera.leftBound() + 256;   // 屏幕宽 256px
         int rightPage = rightEdgePx >>> 8;
         int rightX = rightEdgePx & 0xff;
         for (EnemySpawner.Spawn s : enemySpawner.next(slotsUsed, rightPage, rightX, false, false)) {
@@ -1009,6 +1194,10 @@ public class World {
      */
     static Enemy createEnemy(EnemySpawner.Spawn s) {
         int px = s.worldX * Fixed.PIXEL;
+        // 火焰棒：$1b-$1f 共用一套旋转逻辑，靠对象号查转速/转向/球数。
+        if (s.id >= Firebar.SHORT_MIN && s.id <= Firebar.LONG_ID) {
+            return new Firebar(px, s.y, s.id);
+        }
         return switch (s.id) {
             case EnemySpawner.GOOMBA -> new Goomba(px, s.y);
             case EnemySpawner.GREEN_KOOPA -> new Koopa(px, s.y, Koopa.Kind.GREEN);
@@ -1027,6 +1216,10 @@ public class World {
             case EnemySpawner.PODOBOO -> new Podoboo(px, s.y);
             // 乌贼：水下关主力，不受重力、上下脉冲游动、可踩。
             case EnemySpawner.BLOOPER -> new Blooper(px, s.y);
+            // 青鱼（游泳形态）：asm:8244 InitCheepCheep。LSFR 恒传 0 —— 它只决定
+            // CheepCheepMoveMFlag 的初值（先上还是先下），不影响坐标与速度。
+            case EnemySpawner.GREY_CHEEP -> new CheepCheep(px, s.y, CheepCheep.Kind.GREY, 0);
+            case EnemySpawner.RED_CHEEP -> new CheepCheep(px, s.y, CheepCheep.Kind.RED, 0);
             // 库巴：城堡关 BOSS。$15 库巴火不走这里（不是 Enemy），见 spawnDueEnemies。
             case EnemySpawner.BOWSER -> new Bowser(px, s.y);
             // 云龟：空中飞行 BOSS，投放不可踩的 Spiny。
@@ -1067,6 +1260,185 @@ public class World {
     /** 隔帧规则本体，抽成静态函数作为唯一判定入口，便于自测与后续按关调整。 */
     public static boolean enemyCollisionOnFrame(int frame) {
         return (frame % 2) == 0;
+    }
+
+    /** asm:11650 {@code adc #$04}：壳连撞分值的基数。 */
+    static final int SHELL_CHAIN_POINT_BASE = 4;
+
+    /** asm:11639 {@code lda #$06}：两只滑行壳对撞时先手那只的分数控制码（1000 分）。 */
+    static final int SHELL_MUTUAL_KILL_CTRL = 6;
+
+    /**
+     * 敌人×敌人碰撞，照 asm:11547-11605 {@code EnemiesCollision} 与
+     * asm:11624-11685 {@code ProcEnemyCollisions}。
+     *
+     * <p><b>核心语义：谁是「主动方」。</b>原版比较 {@code Enemy_State >= $06}：
+     * 滑行壳的 state 是 {@code $03 | d7 = $83}（asm:11352 踢壳时置 d7），静止壳 {@code $02}、
+     * 行走 {@code $00} 都跨不过这条线——于是「滑出去的壳」自动成为主动方，见
+     * {@link Enemy#slidingShell()}。可见结果：
+     * <ul>
+     *   <li>滑行壳 × 普通敌人 → 敌人被消灭，并按壳的连撞计数加分，壳继续滑；</li>
+     *   <li>滑行壳 × 滑行壳 → 先手那只记 1000 分后双双消灭（asm:11636-11642）；</li>
+     *   <li>普通 × 普通 → 两只都掉头（asm:11685 {@code MoveEOfs}），走的是
+     *       {@code EnemyTurnAround} 的例外表，与玩家侧撞同一条规则。</li>
+     * </ul>
+     *
+     * <p><b>未实现的过滤</b>：asm:11583-11587 还要求两只都不在屏幕外
+     * （{@code EnemyOffscrBitsMasked} 为 0）。本工程整条「enemies 屏幕外冻结」都没做
+     * （见 {@code Goomba} 类注释），此处同样省略——同屏敌人本就都在相机附近。
+     */
+    protected void stepEnemyVsEnemyCollision() {
+        if (!shouldResolveEnemyCollision()) {
+            return;   // asm:11550-11552：FrameCounter 的 d0 未置位就整段跳过
+        }
+        if (level.background() == Level.Background.UNDERWATER) {
+            return;   // asm:11554-11555：水下关（AreaType == 0）不做敌人之间碰撞
+        }
+
+        Map<Enemy, Set<Enemy>> nowContacts = new IdentityHashMap<>();
+        for (int i = 0; i < enemies.size(); i++) {
+            Enemy first = enemies.get(i);
+            if (!eligibleForEnemyCollision(first)) {
+                continue;
+            }
+            for (int j = i + 1; j < enemies.size(); j++) {
+                Enemy second = enemies.get(j);
+                if (!eligibleForEnemyCollision(second)) {
+                    continue;
+                }
+                if (!enemyBoxesOverlap(first, second)) {
+                    continue;
+                }
+                boolean wasContact = isContacted(first, second);
+                markContact(nowContacts, first, second);
+                // asm:11576-11598：滑行壳每帧都要处理（它得每帧吃掉重叠的敌人），
+                // 其余靠 Enemy_CollisionBits 去抖——否则两只叠住的敌人会每帧掉头一次。
+                if (wasContact && !first.slidingShell() && !second.slidingShell()) {
+                    continue;
+                }
+                procEnemyCollisions(first, second);
+            }
+        }
+        enemyContacts.clear();
+        enemyContacts.putAll(nowContacts);
+    }
+
+    /**
+     * 该对象是否参与敌人之间碰撞，照 asm:11556-11558 与 asm:11574-11576 的两道过滤。
+     *
+     * <p>入口处挡掉：已被打败的对象（d5 置位，asm:11625-11629）、
+     * ID ≥ {@code $15} 的对象（asm:11558 {@code cmp #$15 / bcs}，即库巴火及其后）、
+     * Lakitu 与食人花（asm:11560-11564 —— 它们是悬空/管内的，不该被壳撞飞）。
+     */
+    private static boolean eligibleForEnemyCollision(Enemy e) {
+        if (!e.alive() || e.defeated()) {
+            return false;
+        }
+        int id = e.id();
+        if (id >= EnemySpawner.BOWSER_FLAME) {
+            return false;
+        }
+        return id != EnemySpawner.LAKITU && id != EnemySpawner.PIRANHA_PLANT;
+    }
+
+    /** 两只敌人的碰撞盒是否相交（原版 {@code SprObjectCollisionCore} 的等价判定）。 */
+    private static boolean enemyBoxesOverlap(Enemy a, Enemy b) {
+        int aL = Fixed.px(a.x());
+        int aT = Fixed.px(a.y());
+        int bL = Fixed.px(b.x());
+        int bT = Fixed.px(b.y());
+        return aL < bL + b.boxWidth() && bL < aL + a.boxWidth()
+                && aT < bT + b.boxHeight() && bT < aT + a.boxHeight();
+    }
+
+    /** 上一帧这两只是否已经接触（照 {@code Enemy_CollisionBits}）。 */
+    private boolean isContacted(Enemy a, Enemy b) {
+        Set<Enemy> s = enemyContacts.get(a);
+        return s != null && s.contains(b);
+    }
+
+    /** 记录本帧这一对处于接触状态。 */
+    private static void markContact(Map<Enemy, Set<Enemy>> into, Enemy a, Enemy b) {
+        into.computeIfAbsent(a, k -> newContactsSet()).add(b);
+    }
+
+    /** 按对象身份比较的集合（{@link Enemy} 各实现没有覆写 {@code equals}/{@code hashCode}）。 */
+    private static Set<Enemy> newContactsSet() {
+        return java.util.Collections.newSetFromMap(new IdentityHashMap<>());
+    }
+
+    /**
+     * 一对接触的敌人该如何反应，照 asm:11624-11685 {@code ProcEnemyCollisions}。
+     *
+     * @param first  外层先取到的那个（原版 {@code ObjectOffset} 槽，即 asm 里的 {@code x}）
+     * @param second 与之比较的那个（原版 {@code $01} 槽，即 asm 里的 {@code y}）
+     */
+    private void procEnemyCollisions(Enemy first, Enemy second) {
+        // asm:11625-11629：任一已进入「已被打败」状态 → 什么都不做。
+        if (first.defeated() || second.defeated()) {
+            return;
+        }
+
+        if (!first.slidingShell()) {
+            if (!second.slidingShell()) {
+                // asm:11685-11688 MoveEOfs：两只普通敌人互撞，各转一次身。
+                turnEnemyAroundOnContact(first);
+                turnEnemyAroundOnContact(second);
+                return;
+            }
+            // asm:11659-11668 ProcSecondEnemyColl：second 才是滑行壳 → 撞死 first。
+            awardShellChainKill(first);
+            return;
+        }
+
+        // 到这里 first 是滑行壳（主动方）。
+        // asm:11633-11635：second 是锤子兄弟就放它一马 —— 原版怕壳把「藏起来/进 alt 态」的
+        // 锤子兄弟打没了，直接返回。
+        if (second.id() == EnemySpawner.HAMMER_BRO) {
+            return;
+        }
+        // asm:11636-11642：second 的 d7 也置位（两只滑行壳对撞）→ first 先记 1000 分、
+        // 随即自己也走 ShellOrBlockDefeat：同归于尽。
+        if (second.slidingShell()) {
+            makeFloateyNum(SHELL_MUTUAL_KILL_CTRL, Fixed.px(first.x()), first.y());
+            shellDefeatEnemy(first);
+        }
+        // asm:11643-11653 ShellCollisions：杀 second，按 first 的连撞计数加分，计数 +1。
+        awardShellChainKill(second);
+    }
+
+    /**
+     * 壳撞死一只敌人，照 asm:11643-11653。
+     *
+     * <p>两步计分是原版行为、不是笔误：先 {@code ShellOrBlockDefeat}（内含敌人自身分值
+     * 100/200 分与 {@code Sfx_EnemySmack}），再按壳的连撞计数另记一个浮空数字
+     * （{@code $04 + ShellChainCounter}）。所以踢壳连杀时屏幕上会同时出现两个分数。
+     */
+    private void awardShellChainKill(Enemy victim) {
+        shellDefeatEnemy(victim);
+        makeFloateyNum(SHELL_CHAIN_POINT_BASE + shellChainCounter,
+                Fixed.px(victim.x()), victim.y());
+        shellChainCounter++;
+    }
+
+    /** 走 {@code ShellOrBlockDefeat} 并记账（击杀统计用前后对比，避免把缩壳算成击杀）。 */
+    private void shellDefeatEnemy(Enemy e) {
+        boolean wasDefeated = e.defeated();
+        e.shellDefeat(this);
+        countKillIfNewlyDefeated(e, wasDefeated);
+    }
+
+    /**
+     * 普通敌人互撞时的掉头，照 asm:11685-11708 {@code MoveEOfs → EnemyTurnAround}。
+     *
+     * <p>与玩家侧撞共用同一张例外表（食人花/Lakitu/锤子兄弟不转、Spiny 与绿跳龟必转、
+     * 其余 ID ≥ {@code $07} 不转），见 {@link Enemy#turnsAroundOnSideHit()}。
+     * 静止的壳 {@code vx} 为 0，掉头后仍是 0，不会凭空动起来。
+     */
+    private static void turnEnemyAroundOnContact(Enemy e) {
+        if (e.turnsAroundOnSideHit()) {
+            e.turnAround();
+        }
     }
 
     /**
@@ -1135,9 +1507,8 @@ public class World {
             }
             int eL = Fixed.px(e.x());
             int eT = Fixed.px(e.y());
-            int eR = eL + e.boxWidth();
-            int eB = eT + e.boxHeight();
-            if (pR <= eL || pL >= eR || pB <= eT || pT >= eB) {
+            // 几何判定交给敌人自己：默认单盒 AABB，多段物体（火焰棒）逐球判交。
+            if (!e.overlapsPlayer(pL, pT, pR, pB)) {
                 continue;
             }
 
@@ -1151,7 +1522,7 @@ public class World {
                 continue;
             }
 
-            if (isStomp() && e.stompable()) {
+            if (isStomp(e) && e.stompable()) {
                 boolean wasDefeated = e.defeated();
                 e.stomp(this);
                 countKillIfNewlyDefeated(e, wasDefeated);
@@ -1159,10 +1530,40 @@ public class World {
                 player.vy = STOMP_BOUNCE_SPEED;
                 player.vyFraction = 0;
             } else {
+                // asm:11393-11522：侧向撞击。玩家从侧面碰到敌人时，若敌人正「背离」玩家，
+                // 先让它掉头（EnemyTurnAround），然后照原版一样受伤。
+                // 无论朝向如何最终都受伤——原版两条分支都以 InjurePlayer 收尾，
+                // 唯一可见差异就是这一下转身。
+                if (enemyFacesAwayFromPlayer(e)) {
+                    if (e.turnsAroundOnSideHit()) {
+                        e.turnAround();
+                    }
+                }
                 hurtPlayer();
                 return;      // 一帧只处理一次受伤，避免重复扣血
             }
         }
+    }
+
+    /**
+     * 敌人是否正「背离」玩家，照 asm:11393-11399。
+     *
+     * <pre>
+     * 玩家在敌人左边（Player_Rel_XPos &lt; Enemy_Rel_XPos，asm:11394-11395）
+     *     敌人朝左($02) → 背离，走 LInj（转身）
+     *     敌人朝右($01) → 朝向，直接 InjurePlayer
+     * 玩家在敌人右边或同列（asm:11396 ChkEnemyFaceRight）
+     *     敌人朝左($02) → 朝向，直接 InjurePlayer
+     *     敌人朝右($01) → 背离，走 LInj（转身）
+     * </pre>
+     *
+     * <p>无方向（{@link Enemy#movingDir()} 为 0，食人花/火焰棒）一律按「背离」返回；
+     * 这些物体在 {@link Enemy#turnsAroundOnSideHit()} 里是 false，所以不会真转身。
+     */
+    private boolean enemyFacesAwayFromPlayer(Enemy e) {
+        boolean playerLeft = Fixed.px(player.x) < Fixed.px(e.x());
+        int dir = e.movingDir();
+        return playerLeft ? dir != Enemy.MOVING_LEFT : dir != Enemy.MOVING_RIGHT;
     }
 
     /**
@@ -1209,28 +1610,44 @@ public class World {
     static final int BLOOBER_ID = 0x07;
 
     /**
-     * 踩踏判定，照 asm:11377-11388。
+     * 踩踏判定，照 asm:11377-11390。
      *
      * <pre>
-     * 垂直速度 &gt; 0（下落）        → 踩踏（asm:11380，无条件）
-     * 垂直速度 &lt; 0（上升）或 = 0    → 看 ID：
+     * 垂直速度 &gt; 0（下落）        → 踩踏（asm:11380，无条件，连 ID 都不看）
+     * 垂直速度 &lt; 0（上升）或 = 0    → 看 ID（asm:11381-11388）：
      *      ID &lt; $07（Goomba/Koopa 等） → 不踩
-     *      ID ≥ $07（Bloober 及以后）   → 玩家 y+12 &lt; 敌人 y 才踩（asm:11384-11388）
+     *      ID ≥ $07（Bloober 及以后）   → 玩家 y+12 &lt; 敌人 y 才踩
+     *    再兜一层：连踩计时未归零也算踩（asm:11389-11390）
      * </pre>
      *
-     * <p>当前实现的敌人只有 GreenKoopa({@code $00}) 与 Goomba({@code $06})，都 &lt; {@code $07}，
-     * 所以第二条分支暂时走不到，{@link Enemy} 也还没有 ID 字段——等补上水生/飞行敌人时
-     * 再给接口加 ID，这里同步补分支。
-     * asm:11393 起的侧向判定（背向踢回 vs 受伤）尚未实现，当前一律按受伤处理。
+     * <p>那条 {@code ID ≥ $07} 的分支是「大敌人从侧面偏上碰到也算踩」的宽容判定。
+     * 早先 {@link Enemy} 没有 ID，这里只能写「当前敌人 ID 都小于 $07，走不到」；
+     * 补上 Blooper({@code $07})、Lakitu({@code $11})、Bowser({@code $2d}) 之后
+     * 它早已真实可达，缺了会出现「从侧上方碰乌贼/锤子兄弟反被撞伤」。
+     *
+     * <p>ID 未声明（{@link Enemy#id()} 返回 -1）按 &gt;= $07 处理：原版分支是
+     * {@code cmp #$07 / bcs}，未知号落进「大敌人」一侧更接近原版意图。
      */
-    private boolean isStomp() {
+    private boolean isStomp(Enemy e) {
         // asm:11380：下落中，无条件算踩踏。
         if (player.vy > 0) {
             return true;
         }
-        // asm:11389-11390：非下落时，连踩计时未归零也允许算踩踏（这是连踩能接上的原因）。
+        int id = e.id();
+        boolean bigEnemy = id < 0 || id >= BLOOBER_ID;
+        // asm:11384-11388：玩家 y + 12 < 敌人 y → 玩家位置在敌人上方，算踩。
+        if (bigEnemy && Fixed.px(player.y) + STOMP_ABOVE_SLACK < Fixed.px(e.y())) {
+            return true;
+        }
+        // asm:11389-11390：连踩计时未归零也允许算踩踏（这是连踩能接上的原因）。
         return stompTimer != 0;
     }
+
+    /**
+     * asm:11386 {@code adc #$0c}：玩家位置加 12 像素后再与敌人比较，
+     * 即「玩家顶部比敌人顶部高出不到 12px 仍算踩」的容差。
+     */
+    static final int STOMP_ABOVE_SLACK = 12;
 
     /**
      * 踩死一只敌人的结算，照 asm:11500-11511 {@code HandleStompedShellE}。
@@ -1523,6 +1940,10 @@ public class World {
                 items.add(Item.spawnedFromBlock(Item.Type.ONE_UP, tx * 16, blockTopPx(ty)));
                 emit(Event.Type.SOUND, "growpowerup");
             }
+            // ---- 出藤蔓 ----
+            // asm:7352 VineBlock 只 jsr Setup_Vine 就 rts：metatile 不替换、
+            // 不 BrickShatter、也不 BumpBlock，所以这块砖顶完仍是 $56/$5b。
+            case 0x56, 0x5b -> spawnVine(tx, ty);
             // ---- 出星星 ----
             case 0x57, 0x5c -> {
                 tileMap.setTile(tx, ty, 0xc4, TileMap.Collision.SOLID);
@@ -1549,6 +1970,153 @@ public class World {
                     blockBumps.add(new BlockBump(tx, ty));
                     emit(Event.Type.SOUND, "bump");
                 }
+            }
+        }
+    }
+
+    /**
+     * 顶出藤蔓，照 asm:6681 {@code Setup_Vine}（由 asm:7352 {@code VineBlock} 调用）。
+     *
+     * <p>原版把藤塞进敌人对象缓冲的第 5 号槽（{@code ldx #$05}），坐标直接从
+     * 被顶那块砖的 {@code Block_PageLoc}/{@code X_Position}/{@code Y_Position} 复制；这里用
+     * {@link Vine} 列表承载，语义等价（同屏最多 2 根藤，不存在槽位竞争）。
+     *
+     * <p>注意 {@code VineBlock} <b>不</b>替换 metatile、<b>不</b>播放顶块音、
+     * 也<b>不</b>弹块，只放 Sfx_GrowVine。所以同一块砖可以反复顶出藤
+     * （重复的藤会叠在列表里，但都长在同一点，视觉与碰撞无差别）。
+     */
+    private void spawnVine(int tx, int ty) {
+        // asm:6709-6711 的下标是 VineFlagOffset-1，即「本关第几根」（spawn 前 size() 正好是 n-1）。
+        // 原版表只有 2 项且越界读，本作夹到表尾（见 Tuning.VINE_MAX_HEIGHTS）。
+        int idx = Math.min(vines.size(), Tuning.VINE_MAX_HEIGHTS.length - 1);
+        vines.add(new Vine(tx, blockTopPx(ty), Tuning.VINE_MAX_HEIGHTS[idx]));
+        emit(Event.Type.SOUND, "growvine");
+    }
+
+    /**
+     * 传输区入口逐帧触发，照 asm:3567-3581 {@code ScrollLockObject_Warp}。
+     *
+     * <p>对象索引 39 与 40/41 共用 {@code ScrollLockObject} 的翻转逻辑（已由
+     * {@link Camera#lockedByData()} 按页处理），但额外做两件事：定
+     * {@code WarpZoneControl}、把食人花全部置为不活动。原版在「该对象的页号到达当前页」
+     * 那一帧执行（asm:3567），本工程解码是整关一次跑完，故这里按
+     * {@code 列 >>> 4 <= 相机右缘页} 逐帧比对，且每处只触发一次。
+     *
+     * <p>包内可见：{@code SelfTest.warpZone()} 要直接驱动它做确定性断言
+     * （{@code step()} 里 {@code stepCamera()} 会按玩家位置重算相机，测不到「刚好越过」这一帧）。
+     */
+    void stepWarpZones() {
+        List<Integer> cols = level.warpZoneColumns();
+        int rightPage = (camera.leftBound() + 255) >>> 8;
+        while (warpZonesTriggered < cols.size()
+                && (cols.get(warpZonesTriggered) >>> 4) <= rightPage) {
+            triggerWarpZone();
+            warpZonesTriggered++;
+        }
+    }
+
+    /**
+     * 照 asm:3569-3580 定 {@code WarpZoneControl} 并杀食人花。
+     *
+     * <p>编号规则（{@code ldx #$04} 起按两个条件各 {@code inx} 一次）：
+     * 世界 1 → 4；世界 &gt; 1 → 5；世界 &gt; 1 且地面关（{@code AreaType == 1}，
+     * asm:3571-3575 的 {@code dey / bne}）→ 6。这三档对应 asm:12293-12296
+     * 用低 2 位取 {@code WarpZoneNumbers} 的起始偏移。
+     */
+    private void triggerWarpZone() {
+        if (level.world() == 1) {
+            warpZoneControl = 4;
+        } else {
+            warpZoneControl = level.areaType() == 1 ? 6 : 5;
+        }
+        // asm:3579-3580：lda #PiranhaPlant / jsr KillEnemies —— 槽 0-4 里的食人花全部失效。
+        for (Iterator<Enemy> it = enemies.iterator(); it.hasNext(); ) {
+            if (it.next() instanceof PiranhaPlant) {
+                it.remove();
+            }
+        }
+    }
+
+    /**
+     * 循环命令门控与回卷，照 asm:7827-7866 {@code ProcLoopCommand} + asm:7797
+     * {@code ExecGameLoopback}。
+     *
+     * <p>三件事按原版顺序：
+     * <ol>
+     *   <li><b>挂标志</b>：渲染器页号到达某个 45 号对象所在页时 {@code inc LoopCommand}。
+     *       原版是在解析该列时做，本工程整关预解码，所以改成比对页号（与滚动锁、
+     *       传输区同一套时机口径）。</li>
+     *   <li><b>结算</b>：只在渲染器跨进新一页那一帧判（原版 {@code CurrentColumnPos == 0}）——
+     *       页号没变就根本不去看表，所以一个页号最多判一次。</li>
+     *   <li><b>回卷</b>：判定要求回卷时把玩家与相机各退四页、敌人对象流从头再解。</li>
+     * </ol>
+     */
+    protected void stepLoopCommand() {
+        int page = parserPage();
+        // 1. 解到循环命令对象 → 挂标志（asm:3404 inc LoopCommand）
+        java.util.List<Integer> cols = level.loopColumns();
+        while (loopsParsed < cols.size() && (cols.get(loopsParsed) >>> 4) <= page) {
+            loopCommand.noteParsed();
+            loopsParsed++;
+        }
+        // 2. 只在「渲染器刚进入新一页」时结算，等价于原版的 CurrentColumnPos == 0
+        boolean columnZero = page != lastParserPage;
+        if (columnZero) {
+            lastParserPage = page;
+        }
+        LoopCommand.Result r = loopCommand.evaluate(level.world(), page, columnZero,
+                Fixed.px(player.y), player.onGround());
+        if (r.verdict == LoopCommand.Verdict.LOOPBACK) {
+            applyLoopback(r);
+        }
+    }
+
+    /**
+     * 执行回卷，照 asm:7797-7825 {@code ExecGameLoopback} + 紧随其后的 {@code KillAllEnemies}。
+     *
+     * <p>原版逐项把玩家 / 当前页 / 屏幕左右缘页 / 对象页各减 4 页，本工程对应的是
+     * 玩家 {@code x} 与相机 {@code leftBound} 各退 {@code 4*256} 像素，再用
+     * {@link EnemySpawner#rewind()} 复刻「敌人流清零重解」。关卡地形不回退：
+     * 本工程整关预解码，几何是静态的，原版重画关卡也只是把同样的地形再画一遍。
+     */
+    private void applyLoopback(LoopCommand.Result r) {
+        int shiftPx = 4 * 256;
+        camera.setLeftBound(Math.max(0, camera.leftBound() - shiftPx));
+        player.x = Math.max(0, player.x - shiftPx * Fixed.PIXEL);
+        // asm:7863 jsr KillAllEnemies：敌人槽全清。库巴火与锤子是本工程另开的列表，
+        // 同属「关卡里已有的敌方投掷物」，一并清掉，否则退回四页后会被残留火焰烧到。
+        enemies.clear();
+        bowserFlames.clear();
+        hammers.clear();
+        // 食人花在原始版本里是「画竖管时顺带生成」的，KillAllEnemies 把它们清掉之后，
+        // 回卷重新解析到那些管时又会再种一遍。本工程不在对象流里建花，所以这里补种。
+        spawnPiranhaPlants(level);
+        enemySpawner.rewind();
+        loopBackOffset = r.backOffset;
+        loopBacks++;
+        lastParserPage = parserPage();
+    }
+
+    /**
+     * 藤蔓逐帧生长并写可攀瓦片，照 smbdis.asm:6706 {@code VineObjectHandler}。
+     *
+     * <p>两件事在同一帧做完（原版 {@code VineHeight++} 之后紧接着
+     * {@code RunVSubs → WrCMTile}）：长 1 像素，然后在「藤尖 +16 像素」那一格
+     * 写 {@code $26}。藤是<b>每 2 帧</b>长 1 像素（{@code FrameCounter} 的 bit1，
+     * asm:6716-6719），16 像素要 32 帧才走完，所以同一格会被反复写——
+     * 原版也是每帧都试写、非空格就跳过。写下去的 {@code $26} 不回收，
+     * 于是从砖顶到藤尖下方 16 像素整条藤都留着可攀瓦片（详见 {@link Vine}）。
+     */
+    private void stepVines() {
+        for (Vine v : vines) {
+            v.step(frame);
+            int row = v.climbableRow();
+            if (row < 0) {
+                continue;
+            }
+            // asm:6733-6734：da ($06),y / bne ExitVH —— 该格非空就不写，不覆盖既有地形。
+            if (tileMap.tileAt(v.column, row) == 0) {
+                tileMap.setTile(v.column, row, Tuning.VINE_TILE, TileMap.Collision.PASSABLE);
             }
         }
     }
@@ -1584,6 +2152,9 @@ public class World {
     /** 拾取一枚金币：计数 +1，满 100 清零并加一命（asm:12230 附近语义）。 */
     private void addCoin() {
         coins++;
+        // asm:6998（金块转出的金币）与 asm:12125（地面静态金币）都会 inc 这份从不归零的累计，
+        // 它只喂 asm:5861 的隐藏 1-up 判定，跟 HUD 的 coins 是两笔账。
+        coinTallyFor1Ups++;
         score += 200;
         if (coins >= 100) {
             coins -= 100;
@@ -2149,20 +2720,28 @@ public class World {
     private int endMusicWait = END_MUSIC_FRAMES;
 
     /**
+     * 隐藏 1-up 块的累计金币门槛，逐字节照抄 asm:5829 {@code Hidden1UpCoinAmts}。
+     *
+     * <p>下标是 {@code WorldNumber}（0 基），即「本世界通关进 -4 时，
+     * {@code CoinTallyFor1Ups} 至少要到多少，下一世界的 -1 才长隐藏 1-up 块」。
+     * 原文 {@code dc.b $15,$23,$16,$1b,$17,$18,$23,$63}。
+     */
+    static final int[] HIDDEN_1UP_COIN_AMTS = {0x15, 0x23, 0x16, 0x1b, 0x17, 0x18, 0x23, 0x63};
+
+    /**
      * asm:5852 {@code RdyNextA}：任务号到 5 之后推进关卡号，算出下一关。
      *
      * <pre>
      * LevelNumber++（即 stage）
-     * 若 LevelNumber == $03 且本世界金币达标 → 置隐藏 1-up 标志（未实现，见下）
+     * 若 LevelNumber == $03 且本世界累计金币达标 → 置 Hidden1UpFlag（asm:5856-5863）
      * AreaNumber++ → LoadAreaPointer → ChgAreaMode（重开一关）
      * </pre>
      *
      * <p>本移植把「重建关卡」交给上层 {@code MarioGame}：这里只把目标 world/stage
      * 与 {@link #areaComplete} 置好。这样 World 不必在自己身上做破坏性重置。
      *
-     * <p><b>未实现</b>：{@code Hidden1UpFlag} 的「金币数达标给隐藏 1-up」判定
-     * （asm:5861-5866）需要按世界查 {@code Hidden1UpCoinAmts} 表，且要和隐藏块的
-     * 具体位置联动，属于后续工作，此处不做假实现。
+     * <p>隐藏 1-up 的标志置位见上面那段：判据是 {@link #coinTallyFor1Ups}（从不归零的累计）
+     * 而非 HUD 的 {@link #coins}，查表 {@link #HIDDEN_1UP_COIN_AMTS}。
      */
     private void stepNextArea() {
         if (areaComplete) {
@@ -2174,6 +2753,14 @@ public class World {
             // 打完 -4 进下一世界
             stage = 1;
             w++;
+        }
+        if (stage == LevelLoader.STAGES && w >= 1 && w <= LevelLoader.WORLDS) {
+            // asm:5856-5863：LevelNumber 自增后等于 3，说明正要进 -4，此时结算本世界
+            // 累计金币（CoinTallyFor1Ups）；够 Hidden1UpCoinAmts 的门槛就置标志，
+            // 让下一世界的 -1 出现隐藏 1-up 块。
+            if (coinTallyFor1Ups >= HIDDEN_1UP_COIN_AMTS[w - 1]) {
+                hidden1UpFlag = true;
+            }
         }
         if (w > LevelLoader.WORLDS) {
             // 全 8 世界通关：不再有下一关，停在原地
@@ -2468,8 +3055,11 @@ public class World {
             }
 
             if (toThankPlayer) {
-                // asm:1193-1198 ThankPlayer：Mario 时 Y 不加，直接 EvalForMusic。
-                if (y != 0) {
+                // asm:1193-1198 ThankPlayer：Mario 时 Y 不加，直接 EvalForMusic；
+                // Luigi 时 iny 之后 bne 恒真、直奔 EvalForMusic，不走 SecondPartMsg。
+                if (y == 0 && currentPlayer != 0) {
+                    y = 1;                                    // asm:1196-1197 iny
+                } else if (y != 0) {
                     y++;                                      // asm:1201 SecondPartMsg iny
                     if (world != 8) {
                         y--;                                  // asm:1204 dey
@@ -2772,16 +3362,29 @@ public class World {
     /**
      * 重生：照 asm:2991 {@code ContinueGame} 的实际效果重载关卡状态。
      *
-     * <p>摄像机、敌人投放队列、计时器、玩家状态全部回到开局——
-     * 原版死亡后关卡是从头开始的（半程点机制本移植尚未实现，见 docs 遗留项）。
+     * <p>摄像机、敌人投放队列、计时器、玩家状态全部回到起始状态，<b>但「起始」不一定是关卡开头</b>：
+     * 死亡时若相机已经越过本关半程点页号，则从半程点重来（见 {@link #halfwayStartPage()}）。
+     *
+     * <p>敌人对象流不做「跳过」特判：{@link EnemySpawner} 本身就有「对象已在右边界左侧 → 丢弃」
+     * 的分支（{@code EnemySpawner.next} 的 asm:7949-7952 段），相机从半程页起算后，
+     * 之前的对象会逐帧被丢弃而不生成，等价于原版的 {@code BackloadingFlag} 回填。
      */
     public void respawn() {
         player.resetForRespawn();
-        placePlayerAtStart(level.playerEntrance());
+        int startPage = halfwayStartPage();
+        if (startPage == 0) {
+            placePlayerAtStart(level.playerEntrance());
+        } else {
+            placePlayerAtHalfway(startPage);
+        }
         applyAreaFlags();
 
         camera = new Camera(level.scrollLockType(), level.scrollLockColumns());
+        camera.setLeftBound(startPage << 8);
         enemySpawner = new EnemySpawner(enemyData(level), level.world());
+        // 疯狂子系统带状态（队列/计时器/纵向去重位），复活必须整体重建，
+        // 否则上一轮残留的队列会在出生点立刻吐一条敌人。
+        frenzy = new Frenzy(level.frenzySchedule());
         enemies.clear();
         // 已吐出的库巴火同样属于「上一轮关卡状态」，复活时必须清掉，
         // 否则玩家会在出生点被残留火焰直接烧死（且这些火没有归属关卡数据可依赖）。
@@ -2808,5 +3411,44 @@ public class World {
         player.injuryTimer = 0;
         starTimerActive = false;
         deathFallLimitPx = DEATH_FALL_LIMIT_PX;
+    }
+
+    /**
+     * 本次重生应使用的起始页号，0 表示从关卡开头。
+     *
+     * <p>照 asm:2920-2941 {@code PlayerLoseLife} 的比较段：
+     * <pre>
+     * cmp ScreenLeft_PageLoc
+     * beq SetHalfway        ; 相等 → 用半程点
+     * bcc SetHalfway        ; 半程点 &lt; 当前页 → 也用（相机已越过）
+     * lda #$00              ; 否则从头开始
+     * </pre>
+     *
+     * <p>这条比较是<b>必需</b>的：没越过半程点就死，必须从头来，否则玩家可以靠自杀跳过前半段。
+     */
+    private int halfwayStartPage() {
+        int half = LevelLoader.halfwayPage(level.world(), level.stage());
+        if (half == 0) {
+            return 0;                                  // 世界 8、城堡关：无半程点
+        }
+        int currentPage = camera.leftBound() >>> 8;    // asm ScreenLeft_PageLoc
+        return half <= currentPage ? half : 0;
+    }
+
+    /**
+     * 把玩家摆到半程点页开头，照 asm:2669-2675 + asm:2705-2708 的效果。
+     *
+     * <p>两个坐标都有出处：
+     * <ul>
+     *   <li>X = 页起点 + {@code PlayerStarting_X_Pos[0]}（{@code $28}＝40px）——
+     *       asm:2857 用的是 {@code AltEntranceControl} 作下标，走管才算别的值，半程点不改变它。</li>
+     *   <li>Y = {@code PlayerStarting_Y_Pos[2]}（{@code $b0}＝176px）——
+     *       asm:2705-2708 {@code CheckHalfway} 把 {@code PlayerEntranceCtrl} 强制成 2，
+     *       于是 asm:2859 查到的就是下标 2。这正是「地面高度」。</li>
+     * </ul>
+     */
+    private void placePlayerAtHalfway(int page) {
+        player.x = Fixed.of((page << 8) + PLAYER_START_X[0], 0);
+        player.y = Fixed.of(PLAYER_START_Y[2], 0);
     }
 }

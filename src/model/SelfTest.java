@@ -29,17 +29,27 @@ public final class SelfTest {
         cameraFollow();
         areaDecode11();
         areaScenery();
+        backgroundColorCtrlTest();
         enemyStream11();
         levelAddressing();
         levelLoading();
         flagpole();
         castleVictoryMode();
+        victoryLuigiMessage();
+        hiddenOneUp();
         timerFreeze();
         injuryInvincibility();
         stompIgnoresVerticalOffset();
         stompChainScoring();
         underwaterFlag();
+        waterSurfaceClamp();
         blooper();
+        cheepCheep();
+        frenzy();
+        vine();
+        warpZone();
+        loopCommand();
+        firebar();
         hammerBro();
         kickedShellScoring();
         flagpoleGrabFreezesTimer();
@@ -47,6 +57,7 @@ public final class SelfTest {
         gameOverAndLives();
         sideCollisionTimerExpires();
         respawnRestoresAreaMusic();
+        halfwayRespawn();
         powerUpItems();
         flagRaiseAndNextArea();
         brickShatterAndBump();
@@ -55,9 +66,12 @@ public final class SelfTest {
         fireballThrowing();
         koopaVariants();
         paratroopaVariants();
+        stompSoundsAndParatroopaDemote();
         podoboo();
         piranhaPlants();
         bowser();
+        enemyIdsAndSideCollision();
+        enemyVsEnemyCollision();
         enemyCoverage();
 
         System.exit(Asserts.summary());
@@ -222,7 +236,9 @@ public final class SelfTest {
         Asserts.eq("松手即转下落 = $01（DiffToHaltJump）",
                 Tuning.DIFF_TO_HALT_JUMP, 1);
         Asserts.eq("水面顶起力 = $18", Tuning.WATER_UP_FORCE, 0x18);
-        Asserts.eq("攀爬垂直力 = $28", Tuning.CLIMB_VERTICAL_FORCE, 0x28);
+        // $28 的出处是 asm:5956-5959，条件是 GameEngineSubroutine == $0b = PlayerDeath，
+        // 不是攀爬；攀爬的数值见 tuningVine()。
+        Asserts.eq("死亡下坠力 = $28", Tuning.DEATH_FALL_FORCE, 0x28);
     }
 
     /** 碰撞盒与块缓冲（smbdis.asm:12767 BoundBoxCtrlData）。 */
@@ -697,8 +713,8 @@ public final class SelfTest {
         Asserts.eq("落地：vy 清零", p1.vy, 0);
         Asserts.eq("落地：vy 小数清零", p1.vyFraction, 0);
         Asserts.eq("落地：Y 吸附到瓦片边界(=96px)", Fixed.px(p1.y), 96);
-        Asserts.that("落地：记录脚部碰撞位",
-                (p1.collisionBits & Player.COLLIDE_FEET) != 0, "位未置起");
+        Asserts.eq("落地：不改碰撞位（原版 $0490 只清左右位）",
+                p1.collisionBits, Tuning.COLLISION_BITS_FREE);
 
         // ---- 走出平台边缘必须转为下落 ----
         // 此用例专门盯一个已修过的 bug：若「假设悬空」不放在探测之前，
@@ -723,8 +739,8 @@ public final class SelfTest {
         p3.playerState = Player.STATE_JUMP;
         p3.resolveCollisions(ceiling);
         Asserts.eq("撞头：vy 置为 HEAD_BUMP_SPEED", p3.vy, Tuning.HEAD_BUMP_SPEED);
-        Asserts.that("撞头：记录头部碰撞位",
-                (p3.collisionBits & Player.COLLIDE_HEAD) != 0, "位未置起");
+        Asserts.eq("撞头：不改碰撞位（原版不清上下位，永远为 1）",
+                p3.collisionBits, Tuning.COLLISION_BITS_FREE);
         Asserts.that("撞头：状态未被误降级", p3.playerState == Player.STATE_JUMP,
                 "state=" + p3.playerState);
 
@@ -739,8 +755,12 @@ public final class SelfTest {
         p4.resolveCollisions(wall);
         Asserts.eq("撞墙：水平速度清零", p4.vx, 0);
         Asserts.eq("撞墙：向左推回 1 像素", Fixed.px(p4.x), 99);
-        Asserts.that("撞墙：记录右侧碰撞位",
-                (p4.collisionBits & Player.COLLIDE_RIGHT) != 0, "位未置起");
+        Asserts.that("撞墙：右侧碰撞位被清（asm:12350 是清位不是置位）",
+                (p4.collisionBits & Player.COLLIDE_RIGHT) == 0,
+                "collisionBits=$" + Integer.toHexString(p4.collisionBits));
+        Asserts.that("撞墙：左侧位保持「畅通」",
+                (p4.collisionBits & Player.COLLIDE_LEFT) != 0,
+                "collisionBits=$" + Integer.toHexString(p4.collisionBits));
 
         // ---- 单向平台：只有下落时挡，上升时穿过 ----
         TileMap oneway = new TileMap(16, 13);
@@ -1052,6 +1072,100 @@ public final class SelfTest {
         AreaDecoder.Result cc = AreaDecoder.decode(colorCtrl, Levels.AREA_TYPE_GROUND);
         Asserts.eq("d2-d0=7 不算前景装饰", cc.foregroundScenery, 0);
         Asserts.eq("d2-d0=7 不往缓冲写东西", cc.tileMap.tileAt(0, 0), 0);
+    }
+
+    /**
+     * 背景配色控制 {@code BackgroundColorCtrl}（$0744）的两个来源：
+     * 区域头低 3 位（asm:4404-4412）与行 14 对象（asm:3553-3565 {@code Alter2}）。
+     *
+     * <p>它决定天空色（{@code BackgroundColors}，asm:1427）与整体地面配色
+     * （{@code GetBackgroundColor}，asm:1436-1442）：4 黑天、5 白天雪、6 夜天雪、7 城堡。
+     * 32 关里实际用到的正是 SMB 那几关的特殊配色——World 3 夜色、5 与 7-1 雪地、6-3 白砖。
+     */
+    private static void backgroundColorCtrlTest() {
+        System.out.println("[AreaDecoder] 背景配色控制（BackgroundColorCtrl）");
+
+        // ---- 来源一：区域头低 3 位，>= 4 才是配色控制，否则当前景装饰 ----
+        // 3-3 = GroundArea1，头 $94 → 低 3 位 4
+        AreaDecoder.Result r33 = AreaDecoder.decode(LevelData.LEVELS[3].clone(), Levels.AREA_TYPE_GROUND);
+        Asserts.eq("3-3 头部 $94 → ctrl=4（黑天）", r33.backgroundColorCtrl, 4);
+        Asserts.eq("3-3 前景装饰被归零", r33.foregroundScenery, 0);
+
+        // 5-1 = GroundArea11，头 $95 → 5（白天地面组）
+        Asserts.eq("5-1 头部 $95 → ctrl=5（雪地）",
+                AreaDecoder.decode(LevelData.LEVELS[13].clone(), Levels.AREA_TYPE_GROUND).backgroundColorCtrl, 5);
+
+        // 6-3 = GroundArea14，头 $97 → 7（整表换城堡配色）
+        Asserts.eq("6-3 头部 $97 → ctrl=7（城堡配色）",
+                AreaDecoder.decode(LevelData.LEVELS[16].clone(), Levels.AREA_TYPE_GROUND).backgroundColorCtrl, 7);
+
+        // 1-1 头 $50：低 3 位 0，不设控制
+        Asserts.eq("1-1 不设配色控制", AreaDecoder.decode(Levels.L_GROUND_AREA6.clone(),
+                Levels.AREA_TYPE_GROUND).backgroundColorCtrl, 0);
+        Asserts.eq("1-1 前景装饰仍是 0", AreaDecoder.decode(Levels.L_GROUND_AREA6.clone(),
+                Levels.AREA_TYPE_GROUND).foregroundScenery, 0);
+
+        // ---- 来源二：行 14 对象里 d6 置位的那支（Alter2） ----
+        // 3-1 = GroundArea5：头部不设，首屏对象 b1=$66（d6 置位、低 3 位 6）→ 夜色
+        AreaDecoder.Result r31 = AreaDecoder.decode(LevelData.LEVELS[7].clone(), Levels.AREA_TYPE_GROUND);
+        Asserts.eq("3-1 行 14 对象设 ctrl=6（夜色）", r31.backgroundColorCtrl, 6);
+
+        // d6 置位但低 3 位 < 4：只改前景装饰，不动 ctrl（asm:3561-3564）。
+        // 注：本工程的行 14 scenery 改写尚未按列生效（见台账），这里只断言 ctrl 不受影响。
+        byte[] low3 = {0x00, 0x10, 0x0e, 0x02, (byte) 0xfd};
+        AreaDecoder.Result low = AreaDecoder.decode(low3, Levels.AREA_TYPE_GROUND);
+        Asserts.eq("低 3 位=2 不改 ctrl", low.backgroundColorCtrl, 0);
+        Asserts.eq("低 3 位=2 前景装饰仍取头部值", low.foregroundScenery, 0);
+
+        // d6 清零的行 14 对象走另一支（改地形控制/背景装饰，asm:3539-3551），低 3 位再多也不是 ctrl
+        byte[] alter1 = {0x00, 0x10, 0x0e, 0x07, (byte) 0xfd};
+        AreaDecoder.Result a1 = AreaDecoder.decode(alter1, Levels.AREA_TYPE_GROUND);
+        Asserts.eq("d6=0 时低 3 位 7 不改 ctrl", a1.backgroundColorCtrl, 0);
+
+        // 头部已有的 ctrl 不会被 d6=0 的对象清掉
+        byte[] keep = {0x05, 0x10, 0x0e, 0x07, (byte) 0xfd};
+        Asserts.eq("头部 5 不被 d6=0 对象覆盖",
+                AreaDecoder.decode(keep, Levels.AREA_TYPE_GROUND).backgroundColorCtrl, 5);
+
+        // d6 置位且低 3 位 >= 4 时，按对象流顺序「后者覆盖前者」
+        byte[] twice = {0x00, 0x10, 0x0e, 0x66, 0x0e, 0x45, (byte) 0xfd};
+        Asserts.eq("后出现的 ctrl 覆盖前面", AreaDecoder.decode(twice,
+                Levels.AREA_TYPE_GROUND).backgroundColorCtrl, 5);
+
+        // ---- Level 层：解码结果必须一路带到 LevelLoader ----
+        Asserts.eq("LevelLoader 5-1 ctrl", LevelLoader.load(5, 1).backgroundColorCtrl(), 5);
+        Asserts.eq("LevelLoader 3-3 ctrl", LevelLoader.load(3, 3).backgroundColorCtrl(), 4);
+        Asserts.eq("LevelLoader 7-1 ctrl", LevelLoader.load(7, 1).backgroundColorCtrl(), 5);
+        Asserts.eq("LevelLoader 6-3 ctrl", LevelLoader.load(6, 3).backgroundColorCtrl(), 7);
+        Asserts.eq("LevelLoader 3-1 ctrl", LevelLoader.load(3, 1).backgroundColorCtrl(), 6);
+        Asserts.eq("LevelLoader 1-1 ctrl", LevelLoader.load(1, 1).backgroundColorCtrl(), 0);
+        // 手工构造的关卡默认 0
+        Asserts.eq("手工关卡 ctrl=0", SelfTest.emptyLevel().backgroundColorCtrl(), 0);
+
+        // 32 关全表：只有这 8 关有特殊配色，其余为 0（关号 → ctrl）
+        int[][] special = {
+                {3, 1, 6}, {3, 2, 6}, {3, 3, 4},
+                {5, 1, 5}, {5, 2, 5},
+                {6, 1, 4}, {6, 2, 4}, {6, 3, 7},
+                {7, 1, 5},
+        };
+        int specialCount = 0;
+        for (int w = 1; w <= 8; w++) {
+            for (int s = 1; s <= 4; s++) {
+                int want = 0;
+                for (int[] sp : special) {
+                    if (sp[0] == w && sp[1] == s) {
+                        want = sp[2];
+                    }
+                }
+                if (want != 0) {
+                    specialCount++;
+                }
+                int got = LevelLoader.load(w, s).backgroundColorCtrl();
+                Asserts.eq(w + "-" + s + " 配色控制", got, want);
+            }
+        }
+        Asserts.eq("特殊配色关数", specialCount, 9);
     }
 
     /**
@@ -1485,6 +1599,109 @@ public final class SelfTest {
         Asserts.that("按 B 后全游戏通关", w8.gameComplete, "");
         Asserts.eq("通关后命数清零为 -1", w8.lives, -1);
         Asserts.that("通关后开放世界选择", w8.worldSelectEnabled, "");
+    }
+
+    /**
+     * asm:5829 / asm:5856-5863：累计金币（{@code CoinTallyFor1Ups}）达标，才让下一世界的
+     * -1 长出隐藏 1-up 块；不达标连块都不该存在（asm:4173-4177）。
+     */
+    private static void hiddenOneUp() {
+        System.out.println("[World] 隐藏 1-up 判定");
+
+        // 表值逐字节对 asm:5829 dc.b $15,$23,$16,$1b,$17,$18,$23,$63
+        int[] expect = {0x15, 0x23, 0x16, 0x1b, 0x17, 0x18, 0x23, 0x63};
+        Asserts.eq("Hidden1UpCoinAmts 项数", World.HIDDEN_1UP_COIN_AMTS.length, expect.length);
+        for (int i = 0; i < expect.length; i++) {
+            Asserts.eq("Hidden1UpCoinAmts[" + i + "]", World.HIDDEN_1UP_COIN_AMTS[i], expect[i]);
+        }
+
+        // 标志为 0 时整块不落：1-1 数据里有该对象，解码后不该出现 metatile $60
+        Asserts.eq("标志真→1-1 落下 1 块", countHidden1UpBlocks(LevelLoader.load(1, 1, true)), 1);
+        Asserts.eq("标志假→1-1 一块都不落", countHidden1UpBlocks(LevelLoader.load(1, 1, false)), 0);
+        Asserts.that("标志真→关卡记录含块", LevelLoader.load(1, 1, true).hasHidden1UpBlock(), "");
+        Asserts.that("标志假→关卡记录不含块", !LevelLoader.load(1, 1, false).hasHidden1UpBlock(), "");
+
+        // 块落下即吃掉标志（asm:4176-4177）；没有块可吃就保留
+        Asserts.that("块落下后标志清零",
+                !new World(LevelLoader.load(1, 1, true), true).hidden1UpFlag, "");
+        Asserts.that("没有块可吃时标志保留",
+                new World(LevelLoader.load(1, 1, false), true).hidden1UpFlag, "");
+
+        // 进 -4 时结算：world 3 的门槛是 $16 = 22 枚，差一枚就不给
+        Asserts.that("世界 3 累计 22 枚→进 3-4 置标志", entersStage4WithFlagSet(3, 0x16), "");
+        Asserts.that("世界 3 累计 21 枚→进 3-4 不置标志", !entersStage4WithFlagSet(3, 0x15), "");
+        // world 8 门槛 $63 = 99 枚，是全游戏最苛刻的一项
+        Asserts.that("世界 8 累计 98 枚→不置标志", !entersStage4WithFlagSet(8, 0x62), "");
+        Asserts.that("世界 8 累计 99 枚→置标志", entersStage4WithFlagSet(8, 0x63), "");
+
+        // 两笔金币账不能混：HUD 的 coins 满 100 归零，这份累计不归零（否则门槛永远过不了）
+        World w = new World(LevelLoader.load(1, 2));
+        TileMap m = w.tileMap;
+        int cx = 40;
+        int cy = 10;
+        w.tileMap.setTile(cx, cy, Player.COIN_TILE, TileMap.Collision.PASSABLE);
+        w.coins = 99;
+        w.coinTallyFor1Ups = 99;
+        w.player.x = (cx * 16 - 2) * Fixed.PIXEL;
+        w.player.y = (cy * 16 + 8) * Fixed.PIXEL;
+        w.player.coinTx = -1;
+        w.player.coinTy = -1;
+        w.step(Input.NONE);
+        Asserts.eq("HUD 金币满 100 归零", w.coins, 0);
+        Asserts.eq("隐藏 1-up 累计不归零", w.coinTallyFor1Ups, 100);
+    }
+
+    /** 数关卡瓦片图里 metatile $60（Palette1 第 32 项 "hidden block (1-up)"）的格数。 */
+    private static int countHidden1UpBlocks(Level level) {
+        TileMap m = level.tileMap();
+        int n = 0;
+        for (int ty = 0; ty < m.height(); ty++) {
+            for (int tx = 0; tx < m.width(); tx++) {
+                if (m.tileAt(tx, ty) == 0x60) {
+                    n++;
+                }
+            }
+        }
+        return n;
+    }
+
+    /** 摆到某世界 -3，累计金币设成 {@code tally}，推到切关，返回「是否因此置起了隐藏 1-up 标志」。 */
+    private static boolean entersStage4WithFlagSet(int world, int tally) {
+        World w = new World(LevelLoader.load(world, 3));
+        w.hidden1UpFlag = false;
+        w.coinTallyFor1Ups = tally;
+        w.exitPhase = World.ExitPhase.DONE;
+        w.flagTask = World.FlagTask.NEXT_AREA;
+        int guard = 0;
+        while (!w.areaComplete && guard++ < 100) {
+            w.flagTaskTick();
+        }
+        Asserts.eq("world " + world + " 的 -3 之后进 -4", w.nextStage, 4);
+        return w.hidden1UpFlag;
+    }
+
+    /** asm:1193-1197：CurrentPlayer 非 0 时打 $0d，Renderer.java:119 已有该文案。 */
+    private static void victoryLuigiMessage() {
+        System.out.println("[World] 通关文案 Luigi 分支");
+        Asserts.eq("Mario 打 $0c", firstMsgNo(triggerAxe(1, 4)), 0x0c);
+        World lg = triggerAxe(1, 4);
+        lg.currentPlayer = 1;
+        Asserts.eq("Luigi 打 $0d", firstMsgNo(lg), 0x0d);
+    }
+
+    private static int firstMsgNo(World w) {
+        int g = 0;
+        while (g++ < 60000) {
+            for (World.Event e : w.events) {
+                if (e.type == World.Event.Type.HUD
+                        && e.detail.startsWith("victoryMessage=")) {
+                    return Integer.parseInt(e.detail.substring(15));
+                }
+            }
+            if (w.victoryTask == World.VictoryTask.END_WORLD) break;
+            w.step(Input.NONE);
+        }
+        return -1;
     }
 
     /** 把玩家摆到斧头处触发塌桥，相机按真实跟随位置摆好。 */
@@ -2123,6 +2340,69 @@ public final class SelfTest {
         Asserts.that("死亡时发了 die 事件", sawDie, "没有 die 事件");
         Asserts.that("复活时发了 respawn 事件", sawRespawn,
                 "没有 respawn 事件 → 死亡曲播完就永久静音");
+    }
+
+    /**
+     * 让玩家摔死，并等到重生真的执行完（生命值先扣、再跑完死亡演出）。
+     *
+     * <p>两个循环必须分开：扣命与重生之间隔着整段死亡动画，只等扣命会读到
+     * 还没重载的旧状态，测出来的是死亡瞬间的坐标而不是重生后的坐标。
+     */
+    private static void killAndWaitRespawn(World w) {
+        w.player.y = Fixed.of(600, 0);
+        w.player.life = Player.Life.ALIVE;
+        int lives0 = w.lives;
+        for (int i = 0; i < 900 && w.lives == lives0; i++) {
+            w.step(Input.NONE);
+        }
+        for (int i = 0; i < 900 && w.player.life != Player.Life.ALIVE; i++) {
+            w.step(Input.NONE);
+        }
+    }
+
+    /**
+     * 半程点：死亡后从本关半程页重来，照 asm:2897-2905 {@code HalfwayPageNybbles}
+     * + asm:2920-2941 {@code PlayerLoseLife} + asm:2669-2675 {@code InitializeArea}
+     * + asm:2705-2708 {@code CheckHalfway}。
+     *
+     * <p><b>回归的是「死一次就回关卡开头」</b>：修复前 {@code respawn()} 无条件调
+     * {@code placePlayerAtStart}，8-1 这种长关死一次前半段全部作废。这不只是手感问题——
+     * 实测 32 关探针因此只能走到每关宽度的 3%~26%，关卡后半段从未被执行过。
+     *
+     * <p>第二条断言（未到半程点仍从头开始）同样要害：少了它，玩家自杀一次就能跳过前半关。
+     */
+    private static void halfwayRespawn() {
+        System.out.println("[World] 半程点重生");
+
+        // ---- 查表值逐关核对（全部来自 asm:2897-2905 的 16 字节表） ----
+        int[][] expect = {
+            {1, 1, 5}, {1, 2, 6}, {1, 3, 4}, {1, 4, 0},
+            {2, 1, 6}, {2, 2, 5}, {2, 3, 7}, {2, 4, 0},
+            {3, 1, 6}, {3, 2, 6}, {3, 3, 4}, {3, 4, 0},
+            {4, 1, 6}, {4, 2, 6}, {4, 3, 4}, {4, 4, 0},
+            {5, 1, 6}, {5, 2, 6}, {5, 3, 4}, {5, 4, 0},
+            {6, 1, 6}, {6, 2, 6}, {6, 3, 6}, {6, 4, 0},
+            {7, 1, 6}, {7, 2, 5}, {7, 3, 7}, {7, 4, 0},
+            {8, 1, 0}, {8, 2, 0}, {8, 3, 0}, {8, 4, 0},
+        };
+        for (int[] e : expect) {
+            Asserts.eq(e[0] + "-" + e[1] + " 半程页", LevelLoader.halfwayPage(e[0], e[1]), e[2]);
+        }
+
+        // ---- 已越过半程点：从半程页重生 ----
+        World w = new World(LevelLoader.load(1, 1));
+        w.camera.setLeftBound(5 << 8);                 // 1-1 半程页 = 5，相机已在第 5 页
+        killAndWaitRespawn(w);
+        Asserts.eq("越过半程点：相机回到第 5 页", w.camera.leftBound(), 5 << 8);
+        Asserts.eq("越过半程点：玩家 X = 页首 + $28", Fixed.px(w.player.x), (5 << 8) + 0x28);
+        Asserts.eq("越过半程点：玩家 Y = $b0", Fixed.px(w.player.y), 0xb0);
+
+        // ---- 未到半程点：仍从头开始 ----
+        World w2 = new World(LevelLoader.load(1, 1));
+        w2.camera.setLeftBound(2 << 8);                // 第 2 页 < 半程页 5
+        killAndWaitRespawn(w2);
+        Asserts.eq("未到半程点：相机回 0", w2.camera.leftBound(), 0);
+        Asserts.eq("未到半程点：玩家回起点 X", Fixed.px(w2.player.x), 0x28);
     }
 
     /**
@@ -3389,8 +3669,15 @@ public final class SelfTest {
     }
 
     /**
-     * asm:597-622 的 {@code Enemy_ID} 全表：第二字节低 6 位落在这些值上才算敌人，
-     * 落在 {@code $2e-$36} 是特殊对象（道具、旗、炮台…），不算敌人。
+     * asm:597-622 的 {@code Enemy_ID} 全表 + 只以裸值出现在关卡数据里的号。
+     *
+     * <p>第二字节低 6 位落在 {@code $2e-$36} 是特殊对象（道具、旗、炮台…），不算敌人；
+     * {@code $20-$2c} 是平台/升降台，也不算敌人（清单见 {@link #NON_ENEMY_OBJECT_IDS}）。
+     *
+     * <p><b>{@code $1b-$1f} 是敌人</b>：原版常量表里没有它们（数据流直接写裸值），
+     * 但 asm:8101-8105 的初始化跳转表把它们指向 {@code InitShortFirebar}/{@code InitLongFirebar}。
+     * 早年这份表漏了它们，加上 {@link #censusEnemyIds} 只统计「本表已知的号」，
+     * 于是 $1b/$1d（合计 55 处，全在城堡关）被静默漏掉——见 {@link Firebar}。
      */
     private static final java.util.Map<Integer, String> ENEMY_ID_NAMES = new java.util.LinkedHashMap<>();
 
@@ -3417,11 +3704,41 @@ public final class SelfTest {
         ENEMY_ID_NAMES.put(0x16, "Fireworks");
         ENEMY_ID_NAMES.put(0x17, "BBill_CCheep_Frenzy");
         ENEMY_ID_NAMES.put(0x18, "Stop_Frenzy");
+        ENEMY_ID_NAMES.put(0x1b, "ShortFirebar1");
+        ENEMY_ID_NAMES.put(0x1c, "ShortFirebar2");
+        ENEMY_ID_NAMES.put(0x1d, "ShortFirebar3");
+        ENEMY_ID_NAMES.put(0x1e, "ShortFirebar4");
+        ENEMY_ID_NAMES.put(0x1f, "LongFirebar");
         ENEMY_ID_NAMES.put(0x2d, "Bowser");
     }
 
     /**
-     * 纯词法遍历一条敌人对象流，统计「每个敌人号出现几次」。
+     * 敌人流里出现、但<b>不是敌人</b>的对象号：{@code $20-$2c} 是平衡台/升降台/移动台，
+     * {@code $2e-$36} 是道具、藤、旗、弹簧、子弹炮、残兵。
+     *
+     * <p>依据 asm:8106-8123 的 {@code InitEnemyRoutines} 第三、四段跳转表
+     * （{@code InitBalPlatform}/{@code InitVertPlatform}/{@code LargeLiftUp}… /
+     * {@code PwrUpJmp}/{@code Setup_Vine}/{@code InitRetainerObj}）。
+     * 例外是 {@code $2d}——它是库巴，算敌人。
+     */
+    private static final java.util.Set<Integer> NON_ENEMY_OBJECT_IDS = new java.util.TreeSet<>();
+
+    static {
+        for (int id = 0x20; id <= 0x36; id++) {
+            if (id != 0x2d) {          // 库巴 $2d 夹在「特殊对象」区间里，但它是敌人
+                NON_ENEMY_OBJECT_IDS.add(id);
+            }
+        }
+    }
+
+    /**
+     * 纯词法遍历一条敌人对象流，统计「每个对象号出现几次」。
+     *
+     * <p><b>不做「已知号」过滤</b>：早先这里写的是
+     * {@code else if (ENEMY_ID_NAMES.containsKey(id))}，于是任何没登记进名称表的号
+     * （城堡关的 {@code $1b}/{@code $1d} 火焰棒）既不计数、也不进缺口清单，
+     * 「32 关只缺 {@code $17}」这个结论就成了自证循环。<b>未知号一律计入</b>，
+     * 让下游的 {@code missing} 差额把它们暴露出来。
      *
      * <p>与 {@link EnemySpawner#next} 的区别：这里不模拟屏幕窗口和槽数上限，
      * 只是把整条流从头读到 {@code $ff}，用于「实现覆盖率」这类**全关卡静态度量**。
@@ -3459,12 +3776,323 @@ public final class SelfTest {
                 int real = (diff < 4) ? 0x06 : 0x00;
                 int n = ((diff & 0x01) != 0) ? 3 : 2;
                 out.merge(real, n, Integer::sum);
-            } else if (ENEMY_ID_NAMES.containsKey(id)) {
-                out.merge(id, 1, Integer::sum);
+            } else {
+                out.merge(id, 1, Integer::sum);   // 未知号也计入，见方法注释
             }
             i += 2;
         }
         return out;
+    }
+
+    /**
+     * 敌人对象号（asm:596-625）与侧向撞击（asm:11377-11522）。
+     *
+     * <p>此前 {@link Enemy} 接口没有 ID，{@code World.isStomp()} 只能写「当前敌人 ID 都小于
+     * {@code $07}，第二条分支走不到」；而 Blooper({@code $07})、Lakitu({@code $11})、
+     * Bowser({@code $2d}) 等补上之后，那些分支其实早已真实可达，只是判不出来。这里锁三件事：
+     * <ol>
+     *   <li>每个实现回报的对象号与 asm 表逐项一致；</li>
+     *   <li>{@code EnemyTurnAround} 的例外表<b>顺序</b>：Spiny({@code $12}) 与绿跳龟
+     *       ({@code $0e}) 虽然 {@code >= $07}，仍必须排在 {@code >= $07} 之前判定，
+     *       否则会被错当成「大敌人」而不转身；</li>
+     *   <li>「大敌人」宽容判定：玩家站着（{@code vy == 0}）时，只要
+     *       {@code Player_Y + 12 < Enemy_Y} 就算踩——Goomba 在同样位置则仍是受伤。</li>
+     * </ol>
+     */
+    private static void enemyIdsAndSideCollision() {
+        System.out.println("[Enemy] 对象号与侧向撞击（asm:596-625、11377-11522）");
+
+        // ---- ① 对象号逐项对表（asm:596-625） ----
+        Asserts.eq("绿龟=$00", new Koopa(0, 100, Koopa.Kind.GREEN).id(), 0x00);
+        Asserts.eq("铁头=$02", new Koopa(0, 100, Koopa.Kind.BUZZY).id(), 0x02);
+        Asserts.eq("红龟=$03", new Koopa(0, 100, Koopa.Kind.RED).id(), 0x03);
+        Asserts.eq("锤子兄弟=$05", new HammerBro(0, 100).id(), 0x05);
+        Asserts.eq("Goomba=$06", new Goomba(0, 100).id(), 0x06);
+        Asserts.eq("Blooper=$07", new Blooper(0, 100).id(), 0x07);
+        Asserts.eq("Podoboo=$0c", new Podoboo(0, 100).id(), 0x0c);
+        Asserts.eq("食人花=$0d", new PiranhaPlant(0, 100).id(), 0x0d);
+        Asserts.eq("绿跳龟=$0e",
+                new Paratroopa(0, 100, Paratroopa.Kind.GREEN_JUMP).id(), 0x0e);
+        Asserts.eq("红飞龟=$0f",
+                new Paratroopa(0, 100, Paratroopa.Kind.RED_FLY).id(), 0x0f);
+        Asserts.eq("飞绿龟=$10",
+                new Paratroopa(0, 100, Paratroopa.Kind.GREEN_FLY).id(), 0x10);
+        Asserts.eq("Lakitu=$11", new Lakitu(0, 100).id(), 0x11);
+        Asserts.eq("Spiny=$12", new Spiny(0, 100).id(), 0x12);
+        Asserts.eq("短火棒=$1b", new Firebar(0, 100, 0x1b).id(), 0x1b);
+        Asserts.eq("长火棒=$1f", new Firebar(0, 100, 0x1f).id(), 0x1f);
+        Asserts.eq("Bowser=$2d", new Bowser(0, 100).id(), 0x2d);
+
+        // ---- ② EnemyTurnAround 例外表（asm:11684-11708，顺序有意义） ----
+        Asserts.that("食人花不转身", !new PiranhaPlant(0, 100).turnsAroundOnSideHit(), "");
+        Asserts.that("Lakitu 不转身", !new Lakitu(0, 100).turnsAroundOnSideHit(), "");
+        Asserts.that("锤子兄弟不转身", !new HammerBro(0, 100).turnsAroundOnSideHit(), "");
+        Asserts.that("Spiny($12) 虽 >= $07 仍转身",
+                new Spiny(0, 100).turnsAroundOnSideHit(), "");
+        Asserts.that("绿跳龟($0e) 虽 >= $07 仍转身",
+                new Paratroopa(0, 100, Paratroopa.Kind.GREEN_JUMP).turnsAroundOnSideHit(), "");
+        Asserts.that("Blooper($07) 不转身", !new Blooper(0, 100).turnsAroundOnSideHit(), "");
+        Asserts.that("Goomba($06) 转身", new Goomba(0, 100).turnsAroundOnSideHit(), "");
+
+        // ---- ③ movingDir 由 vx 推导（正=右=$01、负=左=$02、零=无方向） ----
+        // 注意 ENEMY_WALK_SPEED = -8（asm:8164 NormalXSpdData 的 $f8），敌人出生即朝左。
+        Goomba dirProbe = new Goomba(0, 100);
+        Asserts.eq("出生 vx=-8 → 朝左($02)", dirProbe.movingDir(), Enemy.MOVING_LEFT);
+        dirProbe.turnAround();
+        Asserts.eq("掉头后 vx>0 → 朝右($01)", dirProbe.movingDir(), Enemy.MOVING_RIGHT);
+        Asserts.eq("原地不动的火棒无方向", new Firebar(0, 100, 0x1b).movingDir(), 0);
+
+        // ---- ④ 大敌人宽容判定：站着（vy==0）也能踩 $07+ ----
+        // 敌人放 +20（> 玩家 y+12）→ 算踩；Goomba 同样位置仍受伤。
+        World wA = podobooWorld();
+        int pyA = placeStandingPlayer(wA);
+        Blooper stomped = new Blooper(Fixed.of(56, 0), pyA + 20);
+        wA.enemies.add(stomped);
+        wA.stepEnemyCollision();
+        Asserts.that("玩家偏上 12px 内可踩 $07+", stomped.defeated(),
+                "defeated=" + stomped.defeated() + " py=" + pyA + " ey=" + Fixed.px(stomped.y()));
+
+        World wB = podobooWorld();
+        int pyB = placeStandingPlayer(wB);
+        Blooper notStomped = new Blooper(Fixed.of(56, 0), pyB + 10);
+        wB.enemies.add(notStomped);
+        wB.stepEnemyCollision();
+        Asserts.that("玩家不在上方 12px 内则踩不到", !notStomped.defeated(),
+                "defeated=" + notStomped.defeated());
+        Asserts.that("踩不到就要受伤", wB.player.life != Player.Life.ALIVE,
+                "life=" + wB.player.life);
+
+        World wC = podobooWorld();
+        int pyC = placeStandingPlayer(wC);
+        Goomba goombaHigh = new Goomba(Fixed.of(56, 0), pyC + 20);
+        wC.enemies.add(goombaHigh);
+        wC.stepEnemyCollision();
+        Asserts.that("Goomba($06) 落在同一位置仍不算踩", !goombaHigh.defeated(),
+                "defeated=" + goombaHigh.defeated());
+        Asserts.that("Goomba 侧撞让玩家受伤", wC.player.life != Player.Life.ALIVE,
+                "life=" + wC.player.life);
+
+        // ---- ⑤ 侧向撞击的转身判定（asm:11393-11400） ----
+        // 敌人在玩家左侧、正朝左走（背对玩家）→ 掉头。
+        World wD = podobooWorld();
+        int pyD = placeStandingPlayer(wD);
+        Goomba backToPlayer = new Goomba(Fixed.of(40, 0), pyD + 10);
+        // 出生即朝左（vx=-8），玩家在右边 → 背离，无需再掉头
+        wD.player.x = Fixed.of(48, 0);                   // 玩家在敌人右侧（盒子须重叠：51..63 vs 40..56）
+        wD.enemies.add(backToPlayer);
+        wD.stepEnemyCollision();
+        Asserts.that("背对玩家的敌人会掉头", backToPlayer.vx() > 0,
+                "vx=" + backToPlayer.vx());
+
+        // 敌人在玩家右侧、正朝右走（仍然背对玩家）→ 也掉头。
+        World wE = podobooWorld();
+        int pyE = placeStandingPlayer(wE);
+        Goomba backToPlayer2 = new Goomba(Fixed.of(60, 0), pyE + 10);
+        backToPlayer2.turnAround();                      // 出生朝左=朝向玩家，先掉头成朝右（背离）
+        wE.player.x = Fixed.of(48, 0);                   // 玩家在敌人左侧（盒子须重叠：51..63 vs 60..76）
+        wE.enemies.add(backToPlayer2);
+        wE.stepEnemyCollision();
+        Asserts.that("朝远侧走的敌人会掉头", backToPlayer2.vx() < 0,
+                "vx=" + backToPlayer2.vx());
+    }
+
+    /**
+     * A5：踩踏音效 + 飞龟降级（asm:11440-11500）。
+     *
+     * <p>回答台账里挂着的两个疑问：
+     * <ol>
+     *   <li><b>飞龟落地会不会重长翅膀</b>——<b>不会</b>。原版只有 {@code ChkForDemoteKoopa}
+     *       (asm:11482-11486) 这一条<b>单向</b>降级：{@code and #%00000001} 把 $0e/$0f/$10
+     *       变成 $00/$01，之后没有任何代码路径把它改回去。</li>
+     *   <li><b>踩踏音效</b>——asm:11444 {@code Sfx_EnemyStomp} 对<b>所有</b>可踩敌人都发。
+     *       飞龟此前完全不发声，乌贼踩上去发的是火球的 {@code kick}，两者都错。</li>
+     * </ol>
+     */
+    private static void stompSoundsAndParatroopaDemote() {
+        System.out.println("[Enemy] 踩踏音效与飞龟降级（asm:11440-11500）");
+
+        // ---- ① 踩飞龟：发踩踏音、就地降级成同色行走龟、400 分、朝玩家 ----
+        World w1 = podobooWorld();
+        Paratroopa fly = new Paratroopa(Fixed.of(80, 0), 100, Paratroopa.Kind.GREEN_FLY);
+        w1.player.x = Fixed.of(60, 0);          // 玩家在龟左边
+        w1.enemies.add(fly);
+        fly.stomp(w1);
+        Asserts.that("踩飞龟发 Sfx_EnemyStomp", hasSound(w1, "stomp"), "没有 stomp 音效");
+        Asserts.that("飞龟本体消失", !fly.alive(), "alive=" + fly.alive());
+        Asserts.eq("enemies 数量不变（是替换不是新增）", w1.enemies.size(), 1);
+        Enemy landed = w1.enemies.get(0);
+        Asserts.eq("降级成绿龟 $00（asm:11485 and #%00000001）",
+                landed.id(), EnemySpawner.GREEN_KOOPA);
+        Asserts.that("玩家在左 → 降级龟朝右（EnemyFacePlayer）",
+                landed.vx() > 0, "vx=" + landed.vx());
+        Asserts.eq("400 分控制码 $03（asm:11493）",
+                w1.floateyNums.get(w1.floateyNums.size() - 1).control, 0x03);
+
+        // ---- ② 红飞龟降级成红龟，且玩家在右时朝左 ----
+        World w2 = podobooWorld();
+        Paratroopa redFly = new Paratroopa(Fixed.of(80, 0), 100, Paratroopa.Kind.RED_FLY);
+        w2.player.x = Fixed.of(200, 0);         // 玩家在龟右边
+        w2.enemies.add(redFly);
+        redFly.stomp(w2);
+        Enemy landed2 = w2.enemies.get(0);
+        Asserts.eq("红飞龟降级成红龟 $03", landed2.id(), EnemySpawner.RED_KOOPA);
+        Asserts.that("玩家在右 → 降级龟朝左", landed2.vx() < 0, "vx=" + landed2.vx());
+
+        // ---- ③ 翅膀不会长回来：跑满 120 帧再查 ID ----
+        for (int i = 0; i < 120; i++) {
+            w1.stepEnemies();
+        }
+        Asserts.that("降级 120 帧后仍是普通龟（原版无重长翅膀的路径）",
+                landed.id() == EnemySpawner.GREEN_KOOPA, "id=" + landed.id());
+
+        // ---- ④ 乌贼：踩踏发 stomp，火球打死仍发 kick ----
+        World w3 = podobooWorld();
+        Blooper squid = new Blooper(Fixed.of(80, 0), 100);
+        w3.enemies.add(squid);
+        squid.stomp(w3);
+        Asserts.that("踩乌贼发 stomp", hasSound(w3, "stomp"), "没有 stomp 音效");
+        Asserts.that("踩乌贼不再发 kick", !hasSound(w3, "kick"), "误发 kick");
+
+        World w4 = podobooWorld();
+        Blooper squid2 = new Blooper(Fixed.of(80, 0), 100);
+        w4.enemies.add(squid2);
+        squid2.kill(w4);
+        Asserts.that("火球打死乌贼仍是 kick（两种音效不能合并）",
+                hasSound(w4, "kick") && !hasSound(w4, "stomp"), "音效混了");
+    }
+
+    /** 事件流里是否有指定的音效名。 */
+    private static boolean hasSound(World w, String detail) {
+        for (World.Event e : w.events) {
+            if (e.type == World.Event.Type.SOUND && detail.equals(e.detail)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * 敌人×敌人碰撞，照 asm:11547-11685 {@code EnemiesCollision} / {@code ProcEnemyCollisions}。
+     *
+     * <p>这段最容易读反：判「谁是主动方」用的是 {@code Enemy_State >= $06}，而滑行壳的 state
+     * 是 {@code $03 | d7 = $83}——正是那条 d7 把它推进了「主动方」一侧。若把 {@code $06}
+     * 当成「缩壳」，就会得出「壳自己被撞死」的反向结论（静止壳是 {@code $02}，其实跨不过这条线），
+     * 本条测试专门锁死这个方向。
+     */
+    private static void enemyVsEnemyCollision() {
+        System.out.println("[Enemy] 敌人之间碰撞（asm:11547-11685）");
+
+        // ---- ① 滑行壳撞死普通敌人，自己继续滑 ----
+        World wA = podobooWorld();
+        Koopa shell = new Koopa(Fixed.of(80, 0), 100);
+        shell.stomp(wA);      // 行走 → 缩壳
+        shell.stomp(wA);      // 缩壳 → 踢出（asm:11352 置 d7）
+        Asserts.that("踢出的壳处于滑行态", shell.slidingShell(), "state=" + shell.state());
+        Goomba hit = new Goomba(Fixed.of(88, 0), 100);    // 盒 88..104 与壳 80..96 重叠
+        wA.enemies.add(shell);
+        wA.enemies.add(hit);
+        wA.stepEnemyVsEnemyCollision();
+        Asserts.that("滑行壳撞死 Goomba", hit.defeated(), "defeated=" + hit.defeated());
+        Asserts.eq("壳的连撞计数 +1（asm:11653）", wA.shellChainCounter, 1);
+        Asserts.that("壳自己没死、仍在滑", shell.alive() && shell.slidingShell(),
+                "alive=" + shell.alive() + " state=" + shell.state());
+
+        // ---- ② 两只普通敌人互撞 → 各掉头一次 ----
+        World wB = podobooWorld();
+        Goomba g1 = new Goomba(Fixed.of(80, 0), 100);
+        Goomba g2 = new Goomba(Fixed.of(88, 0), 100);
+        wB.enemies.add(g1);
+        wB.enemies.add(g2);
+        int v1 = g1.vx();
+        int v2 = g2.vx();
+        wB.stepEnemyVsEnemyCollision();
+        Asserts.eq("互撞后第一只掉头", g1.vx(), -v1);
+        Asserts.eq("互撞后第二只掉头", g2.vx(), -v2);
+
+        // ---- ③ 仍叠着时不重复掉头（Enemy_CollisionBits 去抖，asm:11580-11598） ----
+        int v1After = g1.vx();
+        wB.stepEnemyVsEnemyCollision();
+        Asserts.eq("同一对仍接触时不再掉头", g1.vx(), v1After);
+
+        // ---- ④ 两只滑行壳对撞 → 同归于尽（asm:11636-11642） ----
+        World wC = podobooWorld();
+        Koopa s1 = new Koopa(Fixed.of(80, 0), 100);
+        Koopa s2 = new Koopa(Fixed.of(88, 0), 100);
+        s1.stomp(wC);
+        s1.stomp(wC);
+        s2.stomp(wC);
+        s2.stomp(wC);
+        wC.enemies.add(s1);
+        wC.enemies.add(s2);
+        wC.stepEnemyVsEnemyCollision();
+        Asserts.that("两只滑行壳对撞都死", !s1.alive() && !s2.alive(),
+                "s1=" + s1.alive() + " s2=" + s2.alive());
+
+        // ---- ⑤ 食人花不参与敌人之间碰撞（asm:11562 入口过滤） ----
+        World wD = podobooWorld();
+        Koopa s3 = new Koopa(Fixed.of(80, 0), 100);
+        s3.stomp(wD);
+        s3.stomp(wD);
+        PiranhaPlant plant = new PiranhaPlant(80, 100);   // x = (80+8)px，与 s3 的盒重叠
+        wD.enemies.add(s3);
+        wD.enemies.add(plant);
+        wD.stepEnemyVsEnemyCollision();
+        Asserts.that("食人花不被壳撞死", plant.alive(), "alive=" + plant.alive());
+        Asserts.eq("也就没吃到连撞分", wD.shellChainCounter, 0);
+
+        // ---- ⑥ 滑行壳撞「行走态」的龟 = 当场死，不是缩壳 ----
+        // 这条锁 ShellOrBlockDefeat（asm:11173）与 kill() 的分野：原版这里无条件置 d5。
+        World wE = podobooWorld();
+        Koopa sliding = new Koopa(Fixed.of(80, 0), 100);
+        sliding.stomp(wE);
+        sliding.stomp(wE);
+        Koopa walker = new Koopa(Fixed.of(88, 0), 100);
+        Asserts.that("对照：被撞的龟此刻确实在行走态", walker.state() == Koopa.State.WALKING,
+                "state=" + walker.state());
+        wE.enemies.add(sliding);
+        wE.enemies.add(walker);
+        wE.stepEnemyVsEnemyCollision();
+        Asserts.that("行走态的龟被壳撞也直接死（不缩壳）", !walker.alive(),
+                "alive=" + walker.alive() + " state=" + walker.state());
+
+        // ---- ⑦ 水下关整段不判（asm:11554 AreaType == 0） ----
+        World wF = new World(LevelLoader.load(2, 2));
+        Goomba wg1 = new Goomba(Fixed.of(80, 0), 100);
+        Goomba wg2 = new Goomba(Fixed.of(88, 0), 100);
+        wF.enemies.add(wg1);
+        wF.enemies.add(wg2);
+        int wv = wg1.vx();
+        wF.stepEnemyVsEnemyCollision();
+        Asserts.eq("水下关不判敌人间碰撞，谁都不掉头", wg1.vx(), wv);
+
+        // ---- ⑧ 已被踩扁（flatTimer 中）的敌人不参与 ----
+        World wG = podobooWorld();
+        Goomba flat = new Goomba(Fixed.of(80, 0), 100);
+        flat.stomp(wG);                                   // 进入「扁」倒计时，defeated 为真
+        Goomba bystander = new Goomba(Fixed.of(88, 0), 100);
+        wG.enemies.add(flat);
+        wG.enemies.add(bystander);
+        int bv = bystander.vx();
+        wG.stepEnemyVsEnemyCollision();
+        Asserts.eq("扁掉的 Goomba 不参与互撞", bystander.vx(), bv);
+    }
+
+    /**
+     * 摆出「玩家站在地面、垂直速度为 0」的初始态，返回 {@code Player_Y_Position}（像素）。
+     *
+     * <p><b>不能靠 {@code step()} 跑物理落地</b>：{@code stepPlayer()} 每帧先加重力，
+     * 到 {@code stepEnemyCollision()} 时 {@code vy} 往往已是正数，于是无条件走
+     * 「下落 = 踩」（asm:11380），把「{@code vy} 为 0 时的 ID 分支」整段测没了。
+     * 这里直接摆位、把 {@code vy} 归零，只调碰撞判定，才能锁住 asm:11381-11388。
+     *
+     * <p>y=160 是因为小 Mario 盒底 = {@code y+32} = 192，正好是 {@link #podobooWorld()}
+     * 第 12 行地面的顶面。
+     */
+    private static int placeStandingPlayer(World w) {
+        w.player.x = Fixed.of(56, 0);
+        w.player.y = Fixed.of(160, 0);
+        w.player.vy = 0;
+        return Fixed.px(w.player.y);
     }
 
     /**
@@ -3490,7 +4118,11 @@ public final class SelfTest {
             }
         }
         java.util.Set<Integer> expectedImplemented =
-                new java.util.TreeSet<>(java.util.List.of(0x00, 0x02, 0x03, 0x05, 0x06, 0x07, 0x0c, 0x0e, 0x0f, 0x10, 0x11, 0x2d));
+                new java.util.TreeSet<>(java.util.List.of(
+                        0x00, 0x02, 0x03, 0x05, 0x06, 0x07, 0x0a, 0x0b, 0x0c, 0x0e, 0x0f,
+                        0x10, 0x11,
+                        0x1b, 0x1c, 0x1d, 0x1e, 0x1f,        // 火焰棒：短 4 档 + 长
+                        0x2d));
         Asserts.that("createEnemy 已实现的敌人号 = 对照表（新增敌人要记得同步）",
                 implemented.equals(expectedImplemented),
                 "expected=" + hex(expectedImplemented) + " actual=" + hex(implemented));
@@ -3530,16 +4162,25 @@ public final class SelfTest {
 
         // 3. 出现但未实现 = 已知缺口清单，必须一字不差
         //    「已实现」= createEnemy 能造出来的 + 由 spawnDueEnemies/spawnPiranhaPlants
-        //    单独处理的两类（$0d 食人花、$15 库巴火）。
+        //    单独处理的两类（$0d 食人花、$15 库巴火）＋「本来就不是敌人」的对象号
+        //    （$20-$2c 平台、$2e-$36 道具/旗/炮台，见 NON_ENEMY_OBJECT_IDS）。
         java.util.Set<Integer> implementedAnywhere = new java.util.TreeSet<>(implemented);
         implementedAnywhere.addAll(handledOutsideCreateEnemy);
         java.util.Set<Integer> missing = new java.util.TreeSet<>(census.keySet());
         missing.removeAll(implementedAnywhere);
+        missing.removeAll(NON_ENEMY_OBJECT_IDS);
         java.util.Set<Integer> knownMissing = new java.util.TreeSet<>(
                 java.util.List.of(0x17));
         Asserts.that("32 关里出现的未实现敌人号 = 已知缺口清单（多一个少一个都要改这里）",
                 missing.equals(knownMissing),
                 "expected=" + hex(knownMissing) + " actual=" + hex(missing));
+
+        // 3b. 「非敌人对象」清单不许与已实现敌人重叠：$2d 库巴就夹在 $20-$36 中间，
+        //     一旦谁把库巴漏进来，第 3 步会把它当成「非敌人」而永远不报缺口。
+        java.util.Set<Integer> overlap = new java.util.TreeSet<>(NON_ENEMY_OBJECT_IDS);
+        overlap.retainAll(implementedAnywhere);
+        Asserts.that("非敌人对象清单里没有已实现的敌人（$2d 库巴是唯一的例外）",
+                overlap.isEmpty(), "重叠项=" + hex(overlap));
 
         // 4. 已实现的不许再挂在缺口清单里（$0c 那次就是栽在这一条）
         java.util.Set<Integer> stale = new java.util.TreeSet<>(knownMissing);
@@ -3554,6 +4195,9 @@ public final class SelfTest {
         int total = 0;
         int lost = 0;
         for (java.util.Map.Entry<Integer, Integer> e : census.entrySet()) {
+            if (NON_ENEMY_OBJECT_IDS.contains(e.getKey())) {
+                continue;               // 平台/道具/旗…不算敌人，不进覆盖率分母
+            }
             total += e.getValue();
             if (!implementedAnywhere.contains(e.getKey())) {
                 lost += e.getValue();
@@ -3917,12 +4561,237 @@ public final class SelfTest {
     }
 
     /**
+     * 水下关水面夹紧：玩家不许游出屏幕顶部（asm:5939-5944 与 asm:6124-6134）。
+     *
+     * <p>两处在移植里都缺过，症状是「2-2 连按 A 一路升到 y=-1426px」——地图上方
+     * 没有瓦片，人在空白区里漂，看上去像碰撞失效。这里锁三件事：
+     * <ol>
+     *   <li>端到端：连按 A 也不会升到屏幕之上；</li>
+     *   <li>门限之上按 A 拿不到上升速度，门限之下（深水）照常 −2；</li>
+     *   <li>门限之上每帧吃的是水面重力 {@code $18}，不是下落力 {@code $0a}。</li>
+     * </ol>
+     */
+    private static void waterSurfaceClamp() {
+        System.out.println("[Level] 水下关水面夹紧（asm:5939-5944 / 6124-6134）");
+
+        Asserts.eq("水面门限 = $14", Tuning.WATER_SURFACE_Y, 0x14);
+        Asserts.eq("水面重力 = $18", Tuning.WATER_UP_FORCE, 0x18);
+
+        // ① 端到端：2-2 连按 A（每 8 帧一个按下沿）1500 帧。
+        World w = new World(LevelLoader.load(2, 2));
+        int minY = Integer.MAX_VALUE;
+        for (int i = 1; i <= 1500; i++) {
+            w.step(new Input(false, true, false, false, true, (i / 8) % 2 == 0));
+            minY = Math.min(minY, Fixed.px(w.player.y));
+        }
+        Asserts.that("水下关连按 A 不会升出屏幕顶部（缺夹紧时会到 -1426px）",
+                minY >= -16, "minY=" + minY);
+
+        // ② 按下沿起跳：门限之下的深水里正常拿到 PlayerYSpd[5] = -2。
+        Player deep = new Player();
+        deep.swimming = true;
+        deep.playerState = Player.STATE_FALL;
+        deep.y = 100 * Fixed.PIXEL;
+        deep.playerPhysicsSub(new Input(false, false, false, false, false, true), Input.NONE);
+        Asserts.eq("深水里按 A 正常上浮（vy = -2）", deep.vy, -2);
+
+        // ③ 同一动作在门限之上（y=8 < $14）不给上升速度，只把速度清零。
+        Player shallow = new Player();
+        shallow.swimming = true;
+        shallow.playerState = Player.STATE_FALL;
+        shallow.y = 8 * Fixed.PIXEL;
+        shallow.playerPhysicsSub(new Input(false, false, false, false, false, true), Input.NONE);
+        Asserts.eq("水面附近按 A 不再获得上升速度（vy 清零）", shallow.vy, 0);
+
+        // ④ 水面重力：同样 vy=0 起算，门限之上每帧涨 $18，门限之下涨下落力 $0a。
+        Player atSurface = bareSwimmer();
+        atSurface.y = 4 * Fixed.PIXEL;
+        atSurface.updateVertical(Input.NONE, Input.NONE);
+        Asserts.eq("水面附近每帧按 $18 加力", atSurface.vyFraction, Tuning.WATER_UP_FORCE);
+
+        Player inDeep = bareSwimmer();
+        inDeep.y = 100 * Fixed.PIXEL;
+        inDeep.updateVertical(Input.NONE, Input.NONE);
+        Asserts.eq("深水里用下落力 $0a", inDeep.vyFraction, Tuning.FALL_M_FORCE[5]);
+
+        // ⑤ asm:6135-6139：站在水里（水关有瓦片可站）时 y=1 后直落 ChkRFast，
+        //    再 iny 成 2 去查上限表；陆地同状态只到 1。此前这里读的字段从没被置 true，
+        //    水关一直走陆地档，两档拉不开。
+        Player onFloor = bareSwimmer();
+        onFloor.playerState = Player.STATE_GROUND;
+        onFloor.y = 180 * Fixed.PIXEL;
+        onFloor.updateHorizontal(new Input(false, true, false, false, false, false));
+        Asserts.eq("水里站在地面时上限取 MAX_RIGHT_SPEED[2]", onFloor.maxRightSpeed,
+                Tuning.MAX_RIGHT_SPEED[2]);
+
+        onFloor.swimming = false;
+        onFloor.updateHorizontal(new Input(false, true, false, false, false, false));
+        Asserts.eq("同一状态下陆地取 MAX_RIGHT_SPEED[1]", onFloor.maxRightSpeed,
+                Tuning.MAX_RIGHT_SPEED[1]);
+    }
+
+    /** 一个不碰任何瓦片、悬在深水里的泳态玩家，供重力断言当夹具。 */
+    private static Player bareSwimmer() {
+        Player q = new Player();
+        q.swimming = true;
+        q.vy = 0;
+        q.vyFraction = 0;
+        q.yDummy = 0;
+        q.verticalForce = Tuning.JUMP_M_FORCE[5];
+        q.verticalForceDown = Tuning.FALL_M_FORCE[5];
+        return q;
+    }
+
+    /**
      * 乌贼 Blooper（{@code $07}）的行为特征。
      *
      * <p>锁住三件事：<b>不受重力</b>（长时间上下往复而不是一路掉下去）、
      * <b>可被踩死</b>、<b>横向朝玩家漂</b>。数值常量本身不作为断言目标——
      * 真正要守的是「行为形状」，这样日后换了精确常量测试也不会误红。
      */
+    /**
+     * 火焰棒（{@code $1b-$1f}）：城堡关的主力敌人。
+     *
+     * <p>断言里的期望值全部按 asm 表手写，<b>不调用被测类的常量</b>，
+     * 这样表抄错时测试会失败而不是自己证明自己。
+     */
+    private static void firebar() {
+        System.out.println("[Enemy] 火焰棒（Firebar $1b-$1f）");
+
+        World w = podobooWorld();
+
+        // 1) 球数：asm:8381 起 short 的长度上限 $05、long 的 $0b，loop 走 part 0..上限-1。
+        Asserts.eq("$1b 短棒 5 球", new Firebar(0, 0, 0x1b).ballCount(), 5);
+        Asserts.eq("$1c 短棒 5 球", new Firebar(0, 0, 0x1c).ballCount(), 5);
+        Asserts.eq("$1d 短棒 5 球", new Firebar(0, 0, 0x1d).ballCount(), 5);
+        Asserts.eq("$1e 短棒 5 球", new Firebar(0, 0, 0x1e).ballCount(), 5);
+        Asserts.eq("$1f 长棒 11 球", new Firebar(0, 0, 0x1f).ballCount(), 11);
+
+        // 2) 出生点 X、Y 各 +4 像素（asm:8390-8404）。
+        Firebar at = new Firebar(96 * Fixed.PIXEL, 100, 0x1b);
+        Asserts.eq("出生点 x = 96+4", Fixed.px(at.x()), 100);
+        Asserts.eq("出生点 y = 100+4", Fixed.px(at.y()), 104);
+
+        // 3) 转速：asm:8370 FirebarSpinSpdData = $28,$38,$28,$38,$28。
+        //    相位低字节每帧加转速（$1d/$1e 反向，见下一条），进位进高字节，
+        //    故 n 帧后高字节 = (n*speed)/256，反向时是负数再按 32 取模。
+        int[] speeds = {0x28, 0x38, 0x28, 0x38, 0x28};
+        boolean[] reverse = {false, false, true, true, false};   // asm:8373 非 0 即反向
+        for (int i = 0; i < speeds.length; i++) {
+            int id = 0x1b + i;
+            Firebar fb = new Firebar(0, 0, id);
+            for (int f = 0; f < 40; f++) {
+                fb.step(w);
+            }
+            int delta = reverse[i] ? -(40 * speeds[i]) : (40 * speeds[i]);
+            int expected = (delta >> 8) & 0x1f;
+            Asserts.eq("$" + Integer.toHexString(id) + " 转 40 帧后相位 = " + expected,
+                    fb.timer(), expected);
+        }
+
+        // 4) 转向：asm:8373 FirebarSpinDirData 非 0 表示反向（$1d/$1e 是 $10）。
+        //    反向时相位应当「先降到底再回卷」，用 1 帧就能看出加减方向。
+        Firebar cw = new Firebar(0, 0, 0x1b);
+        cw.step(w);
+        Firebar ccw = new Firebar(0, 0, 0x1d);
+        ccw.step(w);
+        Asserts.eq("顺时针棒的相位低字节 = $28", cw.spinLow(), 0x28);
+        Asserts.eq("逆时针棒的相位低字节 = -$28 回卷成 $d8",
+                ccw.spinLow(), 0xd8);
+
+        // 5) 相位 0 时第 0 颗球的位置：asm:9679 表首行首格 = 0，
+        //    asm:9692 镜像 $01（横向加、纵向减），纵向低 4 位 +8 得 8 → 表首行末格 = 8。
+        Firebar still = new Firebar(96 * Fixed.PIXEL, 100, 0x1b);
+        Asserts.eq("相位 0 第 0 球 x = 枢轴 +0", still.ballPixelX(0), 100);
+        Asserts.eq("相位 0 第 0 球 y = 枢轴 -8", still.ballPixelY(0), 96);
+
+        // 6) 转一圈：四象限必须都被扫到（否则镜像/折返写反，火棒会塌成一条线）。
+        int[][] quads = new int[2][2];
+        Firebar spin = new Firebar(96 * Fixed.PIXEL, 100, 0x1b);
+        int px0 = Fixed.px(spin.x());
+        int py0 = Fixed.px(spin.y());
+        for (int f = 0; f < 512; f++) {
+            for (int part = 0; part < spin.ballCount(); part++) {
+                quads[spin.ballPixelX(part) >= px0 ? 1 : 0][spin.ballPixelY(part) >= py0 ? 1 : 0]++;
+            }
+            spin.step(w);
+        }
+        Asserts.that("左上象限有球", quads[0][0] > 0, "计数=0");
+        Asserts.that("右上象限有球", quads[1][0] > 0, "计数=0");
+        Asserts.that("左下象限有球", quads[0][1] > 0, "计数=0");
+        Asserts.that("右下象限有球", quads[1][1] > 0, "计数=0");
+
+        // 7) 长棒的 $08/$18 补偿：asm:9652-9661 只对 ID >= $1f 生效。
+        Firebar longBar = new Firebar(0, 0, 0x1f);
+        boolean sawForbidden = false;
+        for (int f = 0; f < 4096; f++) {
+            longBar.step(w);
+            int ph = longBar.timer();
+            if (ph == 0x08 || ph == 0x18) {
+                sawForbidden = true;
+            }
+        }
+        Asserts.that("长棒永不落在 $08/$18 相位", !sawForbidden, "出现了");
+
+        Firebar shortBar = new Firebar(0, 0, 0x1b);
+        boolean shortSaw8 = false;
+        for (int f = 0; f < 4096; f++) {
+            shortBar.step(w);
+            if (shortBar.timer() == 0x08) {
+                shortSaw8 = true;
+            }
+        }
+        Asserts.that("短棒会正常经过 $08（说明上一条不是恒真）", shortSaw8, "从未到 $08");
+
+        // 8) TimerControl 期间冻结（asm:9648-9651）。
+        Firebar frozen = new Firebar(0, 0, 0x1b);
+        frozen.step(w);
+        int before = frozen.spinLow();
+        w.timerControl = 8;
+        for (int f = 0; f < 8; f++) {
+            frozen.step(w);
+        }
+        Asserts.eq("timerControl 期间相位不动", frozen.spinLow(), before);
+        w.timerControl = 0;
+
+        // 9) 不可踩、免疫火球；判定盒按「逐球 8×8」而不是整根大盒。
+        Asserts.that("不可踩", !still.stompable(), "stompable=true");
+        Asserts.that("免疫火球", still.fireballProof(), "fireballProof=false");
+
+        int bx = still.ballPixelX(0);
+        int by = still.ballPixelY(0);
+        Asserts.that("玩家与第 0 球重合 → 命中",
+                still.overlapsPlayer(bx, by, bx + 16, by + 16), "未命中");
+        Asserts.that("玩家在枢轴正下方 48px（当帧空象限）→ 不命中",
+                !still.overlapsPlayer(px0, py0 + 48, px0 + 16, py0 + 64), "误判命中");
+        Asserts.that("玩家在枢轴正左 48px → 不命中",
+                !still.overlapsPlayer(px0 - 64, py0 - 8, px0 - 48, py0 + 8), "误判命中");
+
+        // 10) 接线：$1b-$1f 必须由 createEnemy 造出 Firebar。
+        //     旧版这里落 default → null 被静默丢弃，才是城堡关「空无一敌」的根因。
+        for (int id = 0x1b; id <= 0x1f; id++) {
+            Enemy made = World.createEnemy(new EnemySpawner.Spawn(id, 96 * Fixed.PIXEL, 100));
+            Asserts.that("createEnemy($" + Integer.toHexString(id) + ") 造出 Firebar",
+                    made instanceof Firebar, "得到 " + made);
+        }
+
+        // 11) 端到端：World 的碰撞循环必须真的用 overlapsPlayer，
+        //     而不是只按枢轴的单盒判交（否则火棒永远打不到人）。
+        World hit = podobooWorld();
+        for (int f = 0; f < 30; f++) {
+            hit.step(Input.NONE);
+        }
+        hit.player.form = Player.Form.BIG;
+        hit.enemies.clear();
+        Firebar placed = new Firebar(hit.player.x, hit.player.boxTop() + 4, 0x1b);
+        hit.enemies.add(placed);
+        for (int f = 0; f < 8 && hit.player.injuryTimer == 0; f++) {
+            hit.step(Input.NONE);
+        }
+        Asserts.that("玩家贴着火焰棒转轴 → 会受伤", hit.player.injuryTimer > 0,
+                "injuryTimer=0（枢轴盒 0×0，说明 World 没用 overlapsPlayer）");
+    }
+
     private static void blooper() {
         System.out.println("[Enemy] 乌贼（Blooper $07）");
 
@@ -3991,6 +4860,813 @@ public final class SelfTest {
         Asserts.that("会出现向上速度（跳跃）", minVy < 0, "minVy=" + minVy);
         hb.kill(w);
         Asserts.that("被击杀后不再存活", !hb.alive(), "alive=true");
+    }
+
+    /**
+     * 青鱼（CheepCheep $0a/$0b/$14）。
+     *
+     * <p>锁三件在 asm 里查得到的事：游泳形态恒定左移且只有在出生点 ±15px 之间往复；
+     * 判定盒是 {@code BoundBoxCtrl $09} 的 (3,14)-(13,20)、<b>不是</b> 10×16；
+     * 飞鱼从画面下沿下方以 −5px/帧起跳、按 0x0d/帧的小数累加器逐级减速。
+     */
+    private static void cheepCheep() {
+        System.out.println("[Enemy] 青鱼（CheepCheep $0a/$0b/$14）");
+
+        Asserts.eq("灰青鱼=$0a", new CheepCheep(0, 100, CheepCheep.Kind.GREY).id(), 0x0a);
+        Asserts.eq("红青鱼=$0b", new CheepCheep(0, 100, CheepCheep.Kind.RED).id(), 0x0b);
+
+        World w = podobooWorld();
+        CheepCheep grey = new CheepCheep(96 * Fixed.PIXEL, 100, CheepCheep.Kind.GREY, 0);
+        Asserts.eq("判定盒宽=10（$09 的 $03…$0d）", grey.boxWidth(), 10);
+        Asserts.eq("判定盒高=6（$09 的 $0e…$14）", grey.boxHeight(), 6);
+        Asserts.that("可被踩死", grey.stompable(), "stompable=false");
+        Asserts.that("不免疫火球", !grey.fireballProof(), "fireballProof=true");
+
+        // 游泳形态：灰青鱼 0.25px/帧，8 帧退 2px；红青鱼 0.5px/帧。
+        w.enemies.add(grey);
+        int x0 = Fixed.px(grey.x());
+        for (int f = 0; f < 8; f++) {
+            grey.step(w);
+        }
+        Asserts.eq("灰青鱼 8 帧左移 2px", Fixed.px(grey.x()), x0 - 2);
+        Asserts.that("灰青鱼横速为负", grey.vx() < 0, "vx=" + grey.vx());
+
+        CheepCheep red = new CheepCheep(96 * Fixed.PIXEL, 100, CheepCheep.Kind.RED, 0);
+        w.enemies.add(red);
+        int rx0 = Fixed.px(red.x());
+        for (int f = 0; f < 8; f++) {
+            red.step(w);
+        }
+        Asserts.eq("红青鱼 8 帧左移 4px", Fixed.px(red.x()), rx0 - 4);
+
+        // 槽位 0/1（asm:9620）不摆动，第 3 条起才上下浮动，且幅度不超过 15px。
+        CheepCheep still = new CheepCheep(96 * Fixed.PIXEL, 100, CheepCheep.Kind.GREY, 0);
+        World w2 = podobooWorld();
+        w2.enemies.add(still);                      // 列表首位 = 槽位 0
+        int sy0 = Fixed.px(still.y());
+        for (int f = 0; f < 200; f++) {
+            still.step(w2);
+        }
+        Asserts.eq("槽位 0 不摆动", Fixed.px(still.y()), sy0);
+
+        World w3 = podobooWorld();
+        w3.enemies.add(new CheepCheep(0, 100, CheepCheep.Kind.GREY, 0));   // 占位槽 0
+        w3.enemies.add(new CheepCheep(0, 100, CheepCheep.Kind.GREY, 0));   // 占位槽 1
+        CheepCheep bob = new CheepCheep(96 * Fixed.PIXEL, 100, CheepCheep.Kind.GREY, 0);
+        w3.enemies.add(bob);                        // 槽位 2 → 会摆动
+        int by0 = Fixed.px(bob.y());
+        int minD = 0;
+        int maxD = 0;
+        for (int f = 0; f < 400; f++) {
+            bob.step(w3);
+            minD = Math.min(minD, Fixed.px(bob.y()) - by0);
+            maxD = Math.max(maxD, Fixed.px(bob.y()) - by0);
+        }
+        Asserts.that("槽位 2 会上下摆动", minD < 0 && maxD > 0, "min=" + minD + " max=" + maxD);
+        Asserts.that("摆动幅度不超过 15px", minD >= -16 && maxD <= 16,
+                "min=" + minD + " max=" + maxD);
+
+        // 飞鱼：从 y=$f8（画面下沿之下）起跳，垂直速度 −5px/帧，重力 0x0d/帧。
+        CheepCheep fly = new CheepCheep(0, CheepCheep.FLY_SPAWN_Y, 0);
+        Asserts.eq("飞鱼初始 y=248", Fixed.px(fly.y()), CheepCheep.FLY_SPAWN_Y);
+        Asserts.eq("飞鱼初始 vy=-5px/帧", fly.vy(), -5 * Fixed.PIXEL);
+        World w4 = podobooWorld();
+        for (int f = 0; f < 20; f++) {
+            fly.step(w4);
+        }
+        // 20 帧里小数累加器 overflow 一次 → 速度升到 −4px/帧。
+        Asserts.eq("飞鱼 20 帧后 vy=-4px/帧", fly.vy(), -4 * Fixed.PIXEL);
+        Asserts.that("飞鱼已升到画面内（y<240）", Fixed.px(fly.y()) < 240,
+                "y=" + Fixed.px(fly.y()));
+
+        // 生成器：槽位满（≥3 个敌人在列表里）时不再投放。
+        World w5 = podobooWorld();
+        for (int i = 0; i < CheepCheep.FLY_MAX_ONSCREEN; i++) {
+            w5.enemies.add(new CheepCheep(0, 100, CheepCheep.Kind.GREY));
+        }
+        Asserts.that("槽位满了飞鱼不再投放", CheepCheep.flying(w5) == null, "返回了非 null");
+
+        // 踩踏与击杀。
+        CheepCheep stomped = new CheepCheep(96 * Fixed.PIXEL, 100, CheepCheep.Kind.GREY);
+        stomped.stomp(w);
+        Asserts.that("被踩后消失", !stomped.alive(), "alive=true");
+
+        CheepCheep killed = new CheepCheep(96 * Fixed.PIXEL, 100, CheepCheep.Kind.RED);
+        killed.kill(w);
+        Asserts.that("被火球击碎后消失", !killed.alive(), "alive=true");
+    }
+
+    /**
+     * 疯狂子系统（{@code $14} 飞鱼 / {@code $17} 大炮弹或游泳青鱼 / {@code $18} 停止）。
+     *
+     * <p>行 13 的这三项不占对象流字节，走 {@code EnemyFrenzyQueue} 另开的通道，
+     * 所以「何时入队、何时被消费、何时被取消」都得单独锁住。断言对着 asm：
+     * 入队 asm:3608 {@code AreaFrenzy}、消费 asm:7873 {@code ChkEnemyFrenzy}、
+     * {@code $14} 初始化 asm:8420 {@code InitFlyingCheepCheep}、
+     * {@code $17} 陆地分支 asm:8741 {@code DoBulletBills}。
+     */
+    private static void frenzy() {
+        System.out.println("[Enemy] 疯狂子系统（$14/$17/$18）");
+
+        // ① 屏幕右缘还没压到调度列：不入队、不投放。
+        //    相机在 0 时右缘是 255，所以调度列取 400（第 25 列）。
+        World w0 = frenzyWorld(Level.Background.OVERWORLD,
+                java.util.List.of(new Frenzy.Entry(400, EnemySpawner.FRENZY_FLYING_CHEEP)));
+        w0.step(Input.NONE);
+        Asserts.eq("右缘未到列时不入队", w0.frenzy().queue(), Frenzy.EMPTY);
+        Asserts.eq("右缘未到列时不投放", w0.enemies.size(), 0);
+        Asserts.eq("未越过的调度项仍然挂着", w0.level.frenzySchedule().size(), 1);
+
+        // ② $14：右缘压线（右缘 == 列）当帧就投一条飞鱼，从画面下沿之外起跳。
+        World w1 = frenzyWorld(Level.Background.OVERWORLD,
+                java.util.List.of(new Frenzy.Entry(200, EnemySpawner.FRENZY_FLYING_CHEEP)));
+        w1.step(Input.NONE);
+        Asserts.eq("$14 压线当帧投放", flyingCount(w1), 1);
+        CheepCheep fc = firstFlying(w1);
+        Asserts.that("$14 投放的是飞鱼形态", fc != null, "场上没有飞鱼");
+        if (fc != null) {
+            Asserts.that("飞鱼从画面下沿之外进场（y≥240）", Fixed.px(fc.y()) >= 240,
+                    "y=" + Fixed.px(fc.y()));
+        }
+        Asserts.that("$14 投放后回填 FrenzyEnemyTimer", w1.frenzy().timer() > 0,
+                "timer=" + w1.frenzy().timer());
+        Asserts.eq("消费后队列立即清空", w1.frenzy().queue(), Frenzy.EMPTY);
+
+        // ③ 计时器未归零时再触发：原版是「白取一次」——队列被清掉但鱼不生成。
+        //    这里直接驱动 Frenzy（不走 World 的 alreadyPresent 取消），才隔离得开计时器门控：
+        //    若经 World，场上那条飞鱼会让第二条在入队时就被取消，看不出计时器有没有生效。
+        World w2 = frenzyWorld(Level.Background.OVERWORLD, java.util.List.of());
+        Frenzy f2 = new Frenzy(java.util.List.of(
+                new Frenzy.Entry(300, EnemySpawner.FRENZY_FLYING_CHEEP),
+                new Frenzy.Entry(301, EnemySpawner.FRENZY_FLYING_CHEEP)));
+        f2.update(w2, 300);
+        Asserts.that("右缘越过调度列即入队", f2.occupied(), "队列为空");
+        Enemy first2 = f2.poll(w2);
+        Asserts.that("$14 首投成功", first2 instanceof CheepCheep c2
+                && c2.kind() == CheepCheep.Kind.FLYING, "first=" + first2);
+        Asserts.that("首投后回填计时器", f2.timer() > 0, "timer=" + f2.timer());
+        f2.update(w2, 301);
+        Asserts.that("第二条照样入队", f2.occupied(), "队列为空");
+        Enemy second2 = f2.poll(w2);
+        Asserts.that("计时器未归零时白取一次（不投放）", second2 == null, "返回了 " + second2);
+        Asserts.eq("白取一次后队列也清空", f2.queue(), Frenzy.EMPTY);
+
+        // ④ $17（陆地）：投大炮弹，出生 X = 屏幕右缘 + 32（asm:8584 adc #$20）。
+        World w3 = frenzyWorld(Level.Background.OVERWORLD,
+                java.util.List.of(new Frenzy.Entry(200, EnemySpawner.FRENZY_BILL_OR_CHEEP)));
+        w3.step(Input.NONE);
+        BulletBill bill = firstBill(w3);
+        Asserts.that("$17 陆地分支投出大炮弹", bill != null, "场上没有大炮弹");
+        if (bill != null) {
+            int bx = Fixed.px(bill.x());
+            // 投放当帧它自己也走了一步（−1.5px/帧），所以留 2px 容差。
+            Asserts.that("大炮弹出生在屏幕右缘外 32px", Math.abs(bx - (255 + 32)) <= 2,
+                    "x=" + bx);
+        }
+        Asserts.eq("$17 投放后回填 32 帧节流", w3.frenzy().timer(), Frenzy.TIMER_17);
+
+        // ⑤ $17（水下）：同一项投游泳青鱼，不是飞鱼。
+        World w4 = frenzyWorld(Level.Background.UNDERWATER,
+                java.util.List.of(new Frenzy.Entry(200, EnemySpawner.FRENZY_BILL_OR_CHEEP)));
+        w4.step(Input.NONE);
+        Asserts.eq("$17 水下分支不投大炮弹", w4.enemies.size() - swimCount(w4), 0);
+        Asserts.eq("$17 水下分支投游泳青鱼", swimCount(w4), 1);
+
+        // ⑥ $18：清队收手，什么都不投。
+        World w5 = frenzyWorld(Level.Background.OVERWORLD,
+                java.util.List.of(new Frenzy.Entry(200, EnemySpawner.FRENZY_STOP)));
+        w5.step(Input.NONE);
+        Asserts.eq("$18 不投任何敌人", w5.enemies.size(), 0);
+        Asserts.eq("$18 消费后队列清空", w5.frenzy().queue(), Frenzy.EMPTY);
+
+        // ⑦ asm:3608-3618：入队时场上已有同号敌人 → 队列写 0（取消），本条作废。
+        World w6 = frenzyWorld(Level.Background.OVERWORLD,
+                java.util.List.of(new Frenzy.Entry(200, EnemySpawner.FRENZY_FLYING_CHEEP)));
+        w6.enemies.add(new CheepCheep(120 * Fixed.PIXEL, 100, 0));   // 手工放一条飞鱼
+        int before6 = w6.enemies.size();
+        w6.step(Input.NONE);
+        Asserts.eq("已有同号敌人时本条取消（不新增）", w6.enemies.size(), before6);
+        Asserts.eq("取消时不回填计时器", w6.frenzy().timer(), 0);
+
+        // ⑧ 槽位号 >= 3（asm:8433 cpx $00 / bcs）：不投放，但计时器照填
+        //    —— asm:8424-8428 的 sta FrenzyEnemyTimer 在槽位检查之前。
+        World w7 = frenzyWorld(Level.Background.OVERWORLD,
+                java.util.List.of(new Frenzy.Entry(200, EnemySpawner.FRENZY_FLYING_CHEEP)));
+        for (int i = 0; i < CheepCheep.FLY_MAX_ONSCREEN; i++) {
+            w7.enemies.add(new CheepCheep((100 + i * 10) * Fixed.PIXEL, 100,
+                    CheepCheep.Kind.GREY, 0));
+        }
+        w7.step(Input.NONE);
+        Asserts.eq("槽位号到上限时不投放", flyingCount(w7), 0);
+        Asserts.that("被槽位拦下时计时器照样回填", w7.frenzy().timer() > 0,
+                "timer=" + w7.frenzy().timer());
+
+        // ⑨ 回归：屏幕外的敌人不占槽位。8-4 这种关卡场上长期挂着十几只敌人，
+        //    若拿 enemies.size() 当槽位号，$14 飞鱼一次也投不出来（Frenzy#slotsInUse）。
+        World w8 = frenzyWorld(Level.Background.OVERWORLD,
+                java.util.List.of(new Frenzy.Entry(200, EnemySpawner.FRENZY_FLYING_CHEEP)));
+        for (int i = 0; i < 8; i++) {
+            w8.enemies.add(new CheepCheep(3000 * Fixed.PIXEL, 100, CheepCheep.Kind.GREY, 0));
+        }
+        w8.step(Input.NONE);
+        Asserts.eq("远处敌人不占槽位，$14 照投", flyingCount(w8), 1);
+    }
+
+    /**
+     * 藤蔓（{@code $2f}）与攀爬态：出藤 → 生长 → 写可攀瓦片 → 抓藤 → 上下爬 → 左右换向。
+     *
+     * <p>断言全部对着 smbdis.asm 的算术走，不引用本工程的中间常量：
+     * 生长节奏取 {@code FrameCounter} bit1、可攀瓦片只在藤高 ≥32 后写、
+     * 爬升 8 帧应上移 7 像素（-1 像素/帧 + 每 8 帧 1 像素进位）、
+     * 下行 8 帧应下移 15 像素（+1 像素/帧 + 几乎每帧 1 像素进位）。
+     */
+    private static void vine() {
+        System.out.println("[Object] 藤蔓 $2f / 攀爬态 3");
+
+        // ① 顶到藤砖就出一根藤，位置 = 砖的那一列 / 砖顶。
+        World w0 = vineWorld(Tuning.VINE_BRICK_METATILE_GROUND);
+        w0.player.headBumpTx = 4;
+        w0.player.headBumpTy = 3;
+        w0.stepBlockBump();
+        Asserts.eq("顶 $56 出一根藤", w0.vines.size(), 1);
+        Vine v0 = w0.vines.isEmpty() ? null : w0.vines.get(0);
+        Asserts.that("藤落在砖那一列", v0 != null && v0.column == 4, "v=" + v0);
+        Asserts.that("藤根 = 砖顶 y=80", v0 != null && v0.baseY == 3 * 16 + Tuning.STATUS_BAR_HEIGHT,
+                "v=" + v0);
+
+        // ② 再顶一次同一块：原版 {@code VineBlock}（asm:7352）只 {@code jsr Setup_Vine}
+        //    就 rts，既不换 metatile 也不记「已用过」，而 {@code Setup_Vine}（asm:6681）
+        //    本身没有去重——它只是拿 {@code VineFlagOffset} 自增当槽位号。
+        //    所以同一块连顶两次会得到两根叠在一起的藤，这是原版行为，不是本工程的 bug。
+        w0.player.headBumpTx = 4;
+        w0.player.headBumpTy = 3;
+        w0.stepBlockBump();
+        Asserts.eq("同一块再顶一次 → 第二根藤（原版无去重）", w0.vines.size(), 2);
+
+        // ③ 非藤砖（$c0 普通块）不出藤，只出金币 —— 反证 ①④ 不是「顶什么都出藤」。
+        World w1 = vineWorld(0xc0);
+        w1.player.headBumpTx = 4;
+        w1.player.headBumpTy = 3;
+        w1.stepBlockBump();
+        Asserts.eq("普通块 $c0 不出藤", w1.vines.size(), 0);
+
+        // ④ $5b（非地面关的藤砖）同样出藤。
+        World w2 = vineWorld(Tuning.VINE_BRICK_METATILE_OTHER);
+        w2.player.headBumpTx = 4;
+        w2.player.headBumpTy = 3;
+        w2.stepBlockBump();
+        Asserts.eq("顶 $5b 也出一根藤", w2.vines.size(), 1);
+
+        // ⑤ 生长节奏：FrameCounter 的 bit1 置位那两帧长 1 像素 → 96 帧长满 48。
+        Vine grow = new Vine(4, 80, Tuning.VINE_MAX_HEIGHTS[0]);
+        int grew = 0;
+        for (int f = 0; f < 96; f++) {
+            if (grow.step(f)) {
+                grew++;
+            }
+        }
+        Asserts.eq("96 帧内长高次数 = 48", grew, Tuning.VINE_MAX_HEIGHTS[0]);
+        Asserts.eq("长满后高度 = $30", grow.height(), Tuning.VINE_MAX_HEIGHTS[0]);
+        Asserts.that("长满后不再生长", !grow.step(96) && grow.height() == Tuning.VINE_MAX_HEIGHTS[0],
+                "h=" + grow.height());
+        // bit1 为 0 的帧（FrameCounter 的 $0/$1 两种取值）不长。
+        Vine odd = new Vine(4, 80, Tuning.VINE_MAX_HEIGHTS[0]);
+        Asserts.that("bit1=0 的帧不长（$0）", !odd.step(0), "h=" + odd.height());
+        Asserts.that("bit1=0 的帧不长（$4）", !odd.step(4), "h=" + odd.height());
+        Asserts.that("bit1=1 的帧长 1 像素（$2）", odd.step(2) && odd.height() == 1,
+                "h=" + odd.height());
+
+        // ⑤.5 世界层节奏：藤每帧只能长一次。早先 {@code World#step} 里
+        //    {@code stepVines()} 被写了两处，藤就以两倍速生长（日志里看不出异常）。
+        World w55 = vineWorld(Tuning.VINE_BRICK_METATILE_GROUND);
+        w55.player.headBumpTx = 4;
+        w55.player.headBumpTy = 3;
+        w55.stepBlockBump();
+        for (int f = 0; f < 20; f++) {
+            w55.step(Input.NONE);
+        }
+        int h55 = w55.vines.get(0).height();
+        Asserts.that("20 帧只长 9~11 像素（每 2 帧 1 像素）", h55 >= 9 && h55 <= 11, "h=" + h55);
+
+        // ⑥ 可攀瓦片：藤高 <32 时一格都不写；到 32 后每帧写「藤尖 +16」那一行。
+        //    这里不用「跑固定帧数」来判，因为生长节奏本身是上一条的结论——
+        //    改成每帧看一次藤高，只要还在 <32 的区间就不许出现 $26，避免循环论证。
+        World w3 = vineWorld(Tuning.VINE_BRICK_METATILE_GROUND);
+        w3.player.headBumpTx = 4;
+        w3.player.headBumpTy = 3;
+        w3.stepBlockBump();
+        Vine v3 = w3.vines.get(0);
+        boolean wroteEarly = false;
+        for (int f = 0; f < 400 && !v3.grown(); f++) {
+            if (v3.height() < Tuning.VINE_CLIMBABLE_HEIGHT) {
+                for (int row = 0; row < 3; row++) {
+                    if (w3.tileMap.tileAt(4, row) == Tuning.VINE_TILE) {
+                        wroteEarly = true;
+                    }
+                }
+            }
+            w3.step(Input.NONE);
+        }
+        Asserts.that("藤高 <32 时不写可攀瓦片", !wroteEarly, "藤高未到 32 就出现了 $26");
+        Asserts.that("藤最终长满", v3.grown(), "h=" + v3.height());
+        Asserts.eq("长满后砖上一格是 $26", w3.tileMap.tileAt(4, 2), Tuning.VINE_TILE);
+        Asserts.eq("长满后再上一格也是 $26（瓦片不回收）", w3.tileMap.tileAt(4, 1), Tuning.VINE_TILE);
+        Asserts.that("$26 可穿透（不挡人）",
+                w3.tileMap.collisionAt(4, 1) == TileMap.Collision.PASSABLE,
+                "col=" + w3.tileMap.collisionAt(4, 1));
+        Asserts.that("既有地形不被覆盖：出藤那块砖仍是 $56",
+                w3.tileMap.tileAt(4, 3) == Tuning.VINE_BRICK_METATILE_GROUND,
+                "tile=" + Integer.toHexString(w3.tileMap.tileAt(4, 3)));
+
+        // ⑥.5 A12 藤高度表：asm:6704 VineHeightData = { $30, $60 }，下标 = VineFlagOffset-1。
+        //    第一根 48px、第二根 96px；原版表只有 2 项且越界读，本作夹到表尾。
+        World wv = vineWorld(Tuning.VINE_BRICK_METATILE_GROUND);
+        Asserts.eq("表项 1 = $30（48px）", Tuning.VINE_MAX_HEIGHTS[0], 0x30);
+        Asserts.eq("表项 2 = $60（96px）", Tuning.VINE_MAX_HEIGHTS[1], 0x60);
+        wv.player.headBumpTx = 4;
+        wv.player.headBumpTy = 3;
+        wv.stepBlockBump();
+        Asserts.eq("第 1 根藤上限 $30", wv.vines.get(0).maxHeight, 0x30);
+        wv.player.headBumpTx = 4;
+        wv.player.headBumpTy = 3;
+        wv.stepBlockBump();
+        Asserts.eq("第 2 根藤上限 $60", wv.vines.get(1).maxHeight, 0x60);
+        wv.player.headBumpTx = 4;
+        wv.player.headBumpTy = 3;
+        wv.stepBlockBump();
+        Asserts.eq("第 3 根藤夹到表尾 $60（原版越界读不是行为）",
+                wv.vines.get(2).maxHeight, 0x60);
+        // 第二根真的能长过 48：直接驱动 Vine（跑世界会被玩家掉坑的死亡分支
+        // 提前 return，frame 不再自增，长高次数就停住了 —— 不是藤的问题）。
+        Vine tall = new Vine(4, 80, Tuning.VINE_MAX_HEIGHTS[1]);
+        for (int f = 0; f < 240; f++) {
+            tall.step(f);
+        }
+        Asserts.eq("$60 上限的藤能长到 96px", tall.height(), 0x60);
+        Asserts.that("96px 确实超过第一根的 48px 上限", tall.height() > Tuning.VINE_MAX_HEIGHTS[0],
+                "h=" + tall.height());
+
+        // ⑦ 抓藤：右缘探点落在藤那一列、且横向余数在 $6..$9 才抓；
+        //    抓上后左边缘吸附到「藤列×16 - 7」。
+        World w4 = vineWorld(0);                     // 只要一张干净的图，藤瓦片手工摆
+        w4.tileMap.setTile(4, 3, Tuning.VINE_TILE, TileMap.Collision.PASSABLE);
+        w4.tileMap.setTile(4, 4, Tuning.VINE_TILE, TileMap.Collision.PASSABLE);
+        Player p4 = w4.player;
+        p4.x = 60 * Fixed.PIXEL;                     // 右缘探点 px = 73 → 列 4、余数 9
+        p4.y = 72 * Fixed.PIXEL;
+        p4.facingDir = 1;
+        p4.playerState = Player.STATE_GROUND;
+        p4.vy = 0;
+        p4.vyFraction = 0;
+        p4.resolveCollisions(w4.tileMap);
+        Asserts.eq("右缘压线抓到藤 → 状态 3", p4.playerState, Player.STATE_CLIMB);
+        Asserts.eq("朝右抓藤吸附到 列×16-7", Fixed.px(p4.x), 4 * 16 - 7);
+        Asserts.eq("抓藤清掉水平速度", p4.vx, 0);
+
+        // ⑧ 朝左抓：左缘探点命中，吸附到「藤列×16 + 7」。
+        World w5 = vineWorld(0);
+        w5.tileMap.setTile(4, 3, Tuning.VINE_TILE, TileMap.Collision.PASSABLE);
+        w5.tileMap.setTile(4, 4, Tuning.VINE_TILE, TileMap.Collision.PASSABLE);
+        Player p5 = w5.player;
+        p5.x = 68 * Fixed.PIXEL;                     // 左缘探点 px = 70 → 列 4、余数 6
+        p5.y = 72 * Fixed.PIXEL;
+        p5.facingDir = 2;
+        p5.playerState = Player.STATE_GROUND;
+        p5.vy = 0;
+        p5.vyFraction = 0;
+        p5.resolveCollisions(w5.tileMap);
+        Asserts.eq("朝左抓藤 → 状态 3", p5.playerState, Player.STATE_CLIMB);
+        Asserts.eq("朝左抓藤吸附到 列×16+7", Fixed.px(p5.x), 4 * 16 + 7);
+
+        // ⑨ 窗口外不抓：余数 $5 与 $a 都落在 asm:12152-12157 的 $6..$9 之外。
+        for (int px : new int[] {69, 74}) {
+            World wx = vineWorld(0);
+            wx.tileMap.setTile(4, 3, Tuning.VINE_TILE, TileMap.Collision.PASSABLE);
+            wx.tileMap.setTile(4, 4, Tuning.VINE_TILE, TileMap.Collision.PASSABLE);
+            wx.player.x = (px - 13) * Fixed.PIXEL;   // 让右缘探点正好落在 px
+            wx.player.y = 72 * Fixed.PIXEL;
+            wx.player.facingDir = 1;
+            wx.player.playerState = Player.STATE_GROUND;
+            wx.player.vy = 0;
+            wx.player.vyFraction = 0;
+            wx.player.resolveCollisions(wx.tileMap);
+            Asserts.that("探点余数 " + (px & 0xf) + " 不在 $6..$9，不抓",
+                    wx.player.playerState != Player.STATE_CLIMB,
+                    "state=" + wx.player.playerState);
+        }
+
+        // ⑩ 头顶探点碰到 $26 不该粘住（只有侧面探点才抓藤）。
+        World w6 = vineWorld(0);
+        w6.tileMap.setTile(4, 3, Tuning.VINE_TILE, TileMap.Collision.PASSABLE);
+        Player p6 = w6.player;
+        p6.x = 57 * Fixed.PIXEL;                     // 头顶探点 px = 65 → 列 4
+        p6.y = 72 * Fixed.PIXEL;                     // 头顶探点 py = 90 → 第 3 行
+        p6.playerState = Player.STATE_GROUND;
+        p6.vy = 0;
+        p6.vyFraction = 0;
+        p6.resolveCollisions(w6.tileMap);
+        Asserts.that("头顶探点碰到 $26 不进入攀爬", p6.playerState != Player.STATE_CLIMB,
+                "state=" + p6.playerState);
+
+        // ⑪ 爬升速率：按住上 8 帧应上移 7 像素（-1/帧，第 8 帧被 $20 的进位抵掉）。
+        World w7 = vineWorld(0);
+        w7.tileMap.setTile(4, 3, Tuning.VINE_TILE, TileMap.Collision.PASSABLE);
+        w7.tileMap.setTile(4, 4, Tuning.VINE_TILE, TileMap.Collision.PASSABLE);
+        Player p7 = w7.player;
+        p7.x = 60 * Fixed.PIXEL;
+        p7.y = 72 * Fixed.PIXEL;                     // 侧面探点 py=96 → 第 4 行（$26 所在）
+        p7.facingDir = 1;
+        p7.playerState = Player.STATE_GROUND;
+        p7.vy = 0;
+        p7.vyFraction = 0;
+        p7.resolveCollisions(w7.tileMap);            // 借藤瓦片进入状态 3
+        Asserts.eq("爬前状态 3", p7.playerState, Player.STATE_CLIMB);
+        int y0 = Fixed.px(p7.y);
+        Input up = new Input(false, false, true, false, false, false);
+        for (int f = 0; f < 8; f++) {
+            p7.step(up, up, w7);
+        }
+        Asserts.eq("按住上 8 帧上移 7 像素", y0 - Fixed.px(p7.y), 7);
+
+        // ⑫ 下行速率：按住下 8 帧应下移 15 像素（+1/帧，$ff 的力几乎每帧带进位）。
+        int y1 = Fixed.px(p7.y);
+        Input down = new Input(false, false, false, true, false, false);
+        for (int f = 0; f < 8; f++) {
+            p7.step(down, down, w7);
+        }
+        Asserts.eq("按住下 8 帧下移 15 像素", Fixed.px(p7.y) - y1, 15);
+
+        // ⑬ 左右换向：朝右时按右 → +14 像素且朝向翻成左，冷却置 $18。
+        int y2 = Fixed.px(p7.y);
+        Asserts.eq("换向前朝向为右", p7.facingDir, 1);
+        int x2 = Fixed.px(p7.x);
+        Input right = new Input(false, true, false, false, false, false);
+        p7.step(right, right, w7);
+        Asserts.eq("朝右按右横移 14 像素", Fixed.px(p7.x) - x2, 14);
+        Asserts.eq("按右后朝向翻成左", p7.facingDir, 2);
+        Asserts.eq("换向冷却置 $18", p7.climbSideTimer, Tuning.CLIMB_SIDE_TIMER);
+        // 冷却未到期时再按右：不再横移（原版 ClimbingSub 一进来就 decrement 到 $17）。
+        int x3 = Fixed.px(p7.x);
+        p7.step(right, right, w7);
+        Asserts.eq("冷却期内再按右不横移", Fixed.px(p7.x), x3);
+        Asserts.eq("冷却每帧自减", p7.climbSideTimer, Tuning.CLIMB_SIDE_TIMER - 1);
+
+        // ⑭ asm:5983 的 `and Player_CollisionBits`：贴着右侧墙按右不该换向。
+        //    注意碰撞位在本工程是「位为 1 = 该方向空」，所以撞墙是把位置 0。
+        p7.climbSideTimer = 0;
+        p7.collisionBits = Tuning.COLLISION_BITS_FREE & ~Player.COLLIDE_RIGHT;
+        int x4 = Fixed.px(p7.x);
+        int dir4 = p7.facingDir;
+        p7.step(right, right, w7);
+        Asserts.eq("右侧被墙挡住时按右不横移", Fixed.px(p7.x), x4);
+        Asserts.eq("右侧被墙挡住时朝向不变", p7.facingDir, dir4);
+        Asserts.that("被挡住的按键不算换向，冷却被清零", p7.climbSideTimer == 0,
+                "timer=" + p7.climbSideTimer);
+
+        // ⑮ A12：藤走独立列表，不占敌人槽位（asm:8004 CheckFrenzyBuffer 的模型等价性）。
+        //    原版 VineBlock 用 ldx #$05 硬编码末槽（asm:7353），FindEmptyEnemySlot 又只扫
+        //    槽 0-4（asm:3903 cpx #$05），故藤与普通敌人调用域不相交。本作验证两点：
+        //    ①顶出藤后 enemies 列表个数不变；②同一块砖连顶 3 次得到 3 个独立 Vine 对象。
+        World wv2 = vineWorld(Tuning.VINE_BRICK_METATILE_GROUND);
+        int enemiesBefore = wv2.enemies.size();
+        for (int i = 0; i < 3; i++) {
+            wv2.player.headBumpTx = 4;
+            wv2.player.headBumpTy = 3;
+            wv2.stepBlockBump();
+        }
+        Asserts.eq("顶出 3 根藤后敌人列表个数不变（藤不占敌人槽）",
+                wv2.enemies.size(), enemiesBefore);
+        Asserts.eq("3 次顶块得到 3 个独立 Vine 对象", wv2.vines.size(), 3);
+    }
+
+    /**
+     * 传输区入口（A11）：对象索引 39 的 {@code ScrollLockObject_Warp}（asm:3567-3580）。
+     *
+     * <p>它比 40/41 多出两件事：定 {@code WarpZoneControl}（世界 1 → 4；
+     * 世界 &gt; 1 → 5；世界 &gt; 1 且地面关 → 6），以及杀掉槽 0-4 里的全部食人花。
+     * 触发条件是「该列页号 &lt;= 相机右缘页」，每处只触发一次。
+     */
+    private static void warpZone() {
+        System.out.println("[World] 传输区入口（A11）");
+
+        // ① 数据：32 关里只有 1-2 有 39 号对象，且在列 198；它同时也在滚动锁列里。
+        int totalWarp = 0;
+        int totalLock = 0;
+        for (int w = 1; w <= 8; w++) {
+            for (int s = 1; s <= 4; s++) {
+                Level lv = LevelLoader.load(w, s);
+                totalWarp += lv.warpZoneColumns().size();
+                totalLock += lv.scrollLockColumns().size();
+            }
+        }
+        Asserts.eq("32 关共 2 个传输区入口对象（1-2 与 4-2）", totalWarp, 2);
+        Asserts.that("传输区列是滚动锁列的子集（39 也翻转 ScrollLock）",
+                totalWarp <= totalLock, "warp=" + totalWarp + " lock=" + totalLock);
+
+        Level w12 = LevelLoader.load(1, 2);
+        Asserts.eq("1-2 有 1 个传输区入口", w12.warpZoneColumns().size(), 1);
+        Asserts.eq("1-2 传输区入口在列 198", w12.warpZoneColumns().get(0), 198);
+        Asserts.eq("1-2 是地下关（AreaType=2）", w12.areaType(), 2);
+
+        Level w42 = LevelLoader.load(4, 2);
+        Asserts.eq("4-2 有 1 个传输区入口", w42.warpZoneColumns().size(), 1);
+        Asserts.eq("4-2 传输区入口在列 230", w42.warpZoneColumns().get(0), 230);
+
+        // ② 未越过该列时不得触发：相机停在第 11 页（列 198 在第 12 页）。
+        World w = new World(w12);
+        World w2 = new World(w12);
+        int piranhasBefore = 0;
+        for (Enemy e : w2.enemies) {
+            if (e instanceof PiranhaPlant) {
+                piranhasBefore++;
+            }
+        }
+        Asserts.that("1-2 开局场上有食人花（作为被杀的对象）", piranhasBefore > 0,
+                "piranhas=" + piranhasBefore);
+        Asserts.eq("刚开局 WarpZoneControl 为 0", w.warpZoneControl(), 0);
+
+        w.camera.setLeftBound(11 << 8);                 // 右缘页 = 11 < 12：不该触发
+        w.stepWarpZones();
+        Asserts.eq("相机未到该列时 WarpZoneControl 仍为 0", w.warpZoneControl(), 0);
+        Asserts.eq("相机未到该列时食人花一只未死", countPiranhas(w), piranhasBefore);
+
+        // ③ 越过该列后：世界 1 → WarpZoneControl = 4，食人花全灭。
+        w.camera.setLeftBound(12 << 8);
+        w.stepWarpZones();
+        Asserts.eq("1-2 越过传输区入口后 WarpZoneControl = 4", w.warpZoneControl(), 4);
+        Asserts.eq("传输区入口杀掉全部食人花", countPiranhas(w), 0);
+
+        // ④ 只触发一次：再推一次不该改编号（也不会越界）。
+        w.stepWarpZones();
+        Asserts.eq("重复推进不会再次触发", w.warpZoneControl(), 4);
+
+        // ⑤ 4-2（世界 4、地下关）触发后应为 5。
+        World w4 = new World(w42);
+        int pir4 = countPiranhas(w4);
+        Asserts.that("4-2 开局场上有食人花", pir4 > 0, "piranhas=" + pir4);
+        w4.camera.setLeftBound(15 << 8);
+        w4.stepWarpZones();
+        Asserts.eq("4-2 越过传输区入口后 WarpZoneControl = 5", w4.warpZoneControl(), 5);
+        Asserts.eq("4-2 传输区入口同样杀光食人花", countPiranhas(w4), 0);
+
+        // ⑥ 编号三档的另一档（世界 > 1 且地面关 → 6）真实关卡里没有，
+        //    用合成关卡覆盖；原版表里 $08,$07,$06 这一组是数据残留，正常玩法不可达。
+        Asserts.eq("世界>1 非地面关 → 5", warpZoneControlFor(5, 2, 4), 5);
+        Asserts.eq("世界>1 地面关 → 6（原版 8-7-6 档，实际不可达）",
+                warpZoneControlFor(5, 1, 4), 6);
+        Asserts.eq("世界 1 一律 → 4（不论地面/地下）",
+                warpZoneControlFor(1, 1, 4), 4);
+    }
+
+    /**
+     * 循环命令（A9）：对象索引 45 的 {@code ProcLoopCommand}（asm:7827-7866）与
+     * {@code ExecGameLoopback}（asm:7797-7825）。
+     *
+     * <p>关键取证结论（详见 {@link LoopCommand} 类注释）：45 号在跳转表里只指向一个
+     * {@code rts} 空桩（asm:3455），解到它只是挂一个 {@code LoopCommand} 标志；真正判定
+     * 发生在「渲染器站到新一页第 0 列」那次，要拿<b>表里的页号</b>（不等于对象自身页号）
+     * 去比，并且玩家 Y 必须<b>精确命中</b>且站在地上。
+     */
+    private static void loopCommand() {
+        System.out.println("[World] 循环命令（45 号对象）");
+
+        // ① 数据：45 号只出现在 4-4 / 7-4 / 8-4，共 11 处（各 2 / 6 / 3）。
+        int total = 0;
+        java.util.List<String> withLoop = new java.util.ArrayList<>();
+        for (int w = 1; w <= 8; w++) {
+            for (int s = 1; s <= 4; s++) {
+                int n = LevelLoader.load(w, s).loopColumns().size();
+                total += n;
+                if (n > 0) {
+                    withLoop.add(w + "-" + s + "×" + n);
+                }
+            }
+        }
+        Asserts.eq("32 关共 11 个循环命令对象", total, 11);
+        Asserts.eq("只有三个关卡带循环命令", withLoop.size(), 3);
+        Asserts.eq("循环命令只出现在 4-4 / 7-4 / 8-4", String.join(",", withLoop),
+                "4-4×2,7-4×6,8-4×3");
+
+        Level l44 = LevelLoader.load(4, 4);
+        Asserts.eq("4-4 第 1 个循环命令在列 76（页 4）", l44.loopColumns().get(0), 76);
+        Asserts.eq("4-4 第 2 个循环命令在列 140（页 8）", l44.loopColumns().get(1), 140);
+        Asserts.eq("1-1 没有循环命令", LevelLoader.load(1, 1).loopColumns().size(), 0);
+
+        // ② 三张表逐字节锁定（asm:7788/7791/7794）+ 回卷偏移表（asm:4352）。
+        Asserts.eq("LoopCmdWorldNumber 11 项", LoopCommand.WORLD_NUMBER.length, 11);
+        Asserts.eq("LoopCmdPageNumber 11 项", LoopCommand.PAGE.length, 11);
+        Asserts.eq("LoopCmdYPosition 11 项", LoopCommand.PLAYER_Y.length, 11);
+        Asserts.eq("世界号表第 0 项 = $03（4-x）", LoopCommand.WORLD_NUMBER[0], 0x03);
+        Asserts.eq("世界号表第 2 项 = $06（7-x）", LoopCommand.WORLD_NUMBER[2], 0x06);
+        Asserts.eq("世界号表第 10 项 = $07（8-x）", LoopCommand.WORLD_NUMBER[10], 0x07);
+        Asserts.eq("4-4 第 1 道门控页 = 5", LoopCommand.PAGE[0], 5);
+        Asserts.eq("4-4 第 2 道门控页 = 9", LoopCommand.PAGE[1], 9);
+        Asserts.eq("4-4 第 1 道门控 Y = $40", LoopCommand.PLAYER_Y[0], 0x40);
+        Asserts.eq("8-4 三道门控 Y 全是 $f0（正常玩法站不出来）",
+                LoopCommand.PLAYER_Y[8] + LoopCommand.PLAYER_Y[9] + LoopCommand.PLAYER_Y[10],
+                0xf0 * 3);
+        Asserts.eq("AreaDataOfsLoopback 11 项", LoopCommand.BACK_OFFSET.length, 11);
+        Asserts.eq("回卷偏移第 0 项 = $12", LoopCommand.BACK_OFFSET[0], 0x12);
+        Asserts.eq("回卷偏移第 10 项 = $40", LoopCommand.BACK_OFFSET[10], 0x40);
+
+        // ③ 标志没挂起时什么都不判（原版 if LoopCommand == 0 → 跳过）。
+        LoopCommand lc = new LoopCommand();
+        LoopCommand.Result r = lc.evaluate(4, 5, true, 0x40, true);
+        Asserts.eq("未解析到 45 号对象时不判定", r.verdict.name(), "NONE");
+
+        // ④ 标志挂起但渲染器没站在新页第 0 列 → 不判定，标志仍在。
+        lc.noteParsed();
+        r = lc.evaluate(4, 5, false, 0x40, true);
+        Asserts.eq("没到页首时不判定", r.verdict.name(), "NONE");
+        Asserts.that("没到页首时标志仍挂起", lc.pending(), "pending=false");
+
+        // ⑤ 4-4：页 5 + Y=$40 + 站立 → 放行，标志清除。
+        r = lc.evaluate(4, 5, true, 0x40, true);
+        Asserts.eq("4-4 页 5 站对 → PASS", r.verdict.name(), "PASS");
+        Asserts.that("放行后标志清除", !lc.pending(), "pending=true");
+
+        // ⑥ 4-4：页 5 但 Y 差 1 像素 → 回卷（精确相等，不是区间）。
+        lc = new LoopCommand();
+        lc.noteParsed();
+        r = lc.evaluate(4, 5, true, 0x41, true);
+        Asserts.eq("Y 差 1 像素也算站错 → LOOPBACK", r.verdict.name(), "LOOPBACK");
+        Asserts.eq("回卷取 AreaDataOfsLoopback[0] = $12", r.backOffset, 0x12);
+        Asserts.that("回卷后标志清除", !lc.pending(), "pending=true");
+
+        // ⑦ 不在门控页上：标志挂着不结算（原版跳到 ChkEnemyFrenzy，标志不清）。
+        lc = new LoopCommand();
+        lc.noteParsed();
+        r = lc.evaluate(4, 4, true, 0x40, true);
+        Asserts.eq("页号不命中时不判定", r.verdict.name(), "NONE");
+        Asserts.that("页号不命中时标志仍挂起（留到下一页再试）", lc.pending(), "pending=false");
+
+        // ⑧ 站对了但没站在地上（Player_State != 0）也算站错。
+        lc = new LoopCommand();
+        lc.noteParsed();
+        r = lc.evaluate(4, 5, true, 0x40, false);
+        Asserts.eq("Y 对但不在站立态 → LOOPBACK", r.verdict.name(), "LOOPBACK");
+
+        // ⑨ 世界 7 的双计数器：三次「经过」里必须三次都站对才放行。
+        lc = new LoopCommand();
+        lc.noteParsed();
+        Asserts.eq("世界 7 第 1 段站对：先不清标志、只累计",
+                lc.evaluate(7, 4, true, 0xb0, true).verdict.name(), "NONE");
+        Asserts.eq("第 1 段后经过计数 = 1", lc.passCounter(), 1);
+        Asserts.eq("第 1 段后站对计数 = 1", lc.correctCounter(), 1);
+        Asserts.that("第 1 段后标志已清（InitLCmd 只清标志）", !lc.pending(), "pending=true");
+        lc.noteParsed();
+        Asserts.eq("世界 7 第 2 段站对：仍未放行",
+                lc.evaluate(7, 5, true, 0x80, true).verdict.name(), "NONE");
+        Asserts.eq("第 2 段后经过计数 = 2", lc.passCounter(), 2);
+        lc.noteParsed();
+        Asserts.eq("世界 7 第 3 段也站对 → PASS",
+                lc.evaluate(7, 6, true, 0x40, true).verdict.name(), "PASS");
+        Asserts.eq("放行后计数器归零", lc.passCounter() + lc.correctCounter(), 0);
+
+        // ⑩ 世界 7 三段里错一段：满三次后照样回卷。
+        lc = new LoopCommand();
+        lc.noteParsed();
+        lc.evaluate(7, 4, true, 0xb0, true);
+        lc.noteParsed();
+        lc.evaluate(7, 5, true, 0x81, true);            // ← 站错
+        Asserts.eq("站错但还没凑满三段：继续累计", lc.passCounter(), 2);
+        Asserts.eq("站错那次不计入站对计数", lc.correctCounter(), 1);
+        lc.noteParsed();
+        r = lc.evaluate(7, 6, true, 0x40, true);
+        Asserts.eq("三段里错一段 → 满三次后回卷", r.verdict.name(), "LOOPBACK");
+        Asserts.eq("回卷目标取最后命中项（页 6 是表项 4 → $0e）", r.backOffset, 0x0e);
+        Asserts.eq("回卷后计数器归零", lc.passCounter() + lc.correctCounter(), 0);
+
+        // ⑪ World 集成：4-4 页 9（第 2 道门控，Y=$b0）站对 → 不回卷、不动位置。
+        World w = new World(l44);
+        w.player.x = Fixed.of(300 * 16, 0);
+        w.player.y = Fixed.of(0xb0, 0);
+        w.player.playerState = Player.STATE_GROUND;
+        w.camera.setLeftBound(8 << 8);                  // 渲染器页 = 9
+        w.stepLoopCommand();
+        Asserts.eq("4-4 页 9 站对 → 不回卷", w.loopBacks(), 0);
+        Asserts.that("放行后标志清除", !w.loopCommand().pending(), "pending=true");
+        Asserts.eq("放行不动玩家 x", Fixed.px(w.player.x), 300 * 16);
+
+        // ⑫ World 集成：同一位置 Y 差 1 像素 → 回卷四页 + 敌人流从头重解。
+        World w2 = new World(l44);
+        w2.player.x = Fixed.of(300 * 16, 0);
+        w2.player.y = Fixed.of(0xb0 + 1, 0);
+        w2.player.playerState = Player.STATE_GROUND;
+        w2.camera.setLeftBound(8 << 8);
+        w2.stepLoopCommand();
+        Asserts.eq("4-4 页 9 站错 → 回卷一次", w2.loopBacks(), 1);
+        Asserts.eq("回卷取 AreaDataOfsLoopback[1] = $36", w2.loopBackOffset(), 0x36);
+        Asserts.eq("相机退 4 页", w2.camera.leftBound(), (8 << 8) - 1024);
+        Asserts.eq("玩家退 4 页（1024px）", Fixed.px(w2.player.x), 300 * 16 - 1024);
+        Asserts.eq("敌人流从头重解（offset 归零）", w2.enemySpawner().offset(), 0);
+        Asserts.that("回卷清空敌人后按管位补种", w2.enemies.size() == countPiranhas(w2),
+                "enemies=" + w2.enemies.size() + " piranhas=" + countPiranhas(w2));
+
+        // ⑬ 页号没变时不再判定第二次（原版只在 CurrentColumnPos == 0 那一帧判一次）。
+        w2.player.y = Fixed.of(0xb1, 0);
+        w2.stepLoopCommand();
+        Asserts.eq("回卷后同一页号不再重复回卷", w2.loopBacks(), 1);
+    }
+
+    /** 数场上还活着的食人花（A11 杀食人花断言用）。 */
+    private static int countPiranhas(World w) {
+        int n = 0;
+        for (Enemy e : w.enemies) {
+            if (e instanceof PiranhaPlant) {
+                n++;
+            }
+        }
+        return n;
+    }
+
+    /**
+     * 造一个带传输区入口的简化世界并返回触发后的 {@code WarpZoneControl}。
+     *
+     * <p>不依赖真实关卡数据：手工摆一个 39 号入口列，就能覆盖「世界/区域类型 → 编号」
+     * 三档规则，真实数据只有「世界 1 + 地下」那一档（1-2）。
+     */
+    private static int warpZoneControlFor(int world, int areaType, int col) {
+        Level lv = new Level(world, 1, Level.Background.OVERWORLD,
+                Camera.ScrollLock.NONE, Level.Exit.FLAGPOLE, false, 400, 0,
+                java.util.List.<byte[]>of(), new TileMap(64, 16),
+                java.util.List.<AreaDecoder.PipeSpot>of(), java.util.List.<Integer>of(),
+                false, 0, java.util.List.<Frenzy.Entry>of(),
+                java.util.List.of(col), areaType);
+        World wo = new World(lv);
+        wo.camera.setLeftBound(col << 4);
+        wo.stepWarpZones();
+        return wo.warpZoneControl();
+    }
+
+    /**
+     * 造一个「藤砖在图里 + 空对象流」的世界：第 4 列第 3 行放指定 metatile。
+     *
+     * <p>时间给 400 而不是 0：{@code timeLimit=0} 的关卡在第 23 帧左右就会
+     * {@code killPlayer()}（{@code stepGameTimer}），跑帧的用例会被误判成「玩家莫名死亡」。
+     */
+    private static World vineWorld(int metatile) {
+        TileMap map = new TileMap(16, 16);
+        if (metatile != 0) {
+            map.setTile(4, 3, metatile, TileMap.Collision.BREAKABLE);
+        }
+        Level lv = new Level(1, 1, Level.Background.OVERWORLD, Camera.ScrollLock.NONE,
+                Level.Exit.FLAGPOLE, false, 400, 0, java.util.List.<byte[]>of(), map,
+                java.util.List.<AreaDecoder.PipeSpot>of(), java.util.List.<Integer>of(),
+                false, 0, java.util.List.<Frenzy.Entry>of());
+        return new World(lv);
+    }
+
+    private static World frenzyWorld(Level.Background bg, java.util.List<Frenzy.Entry> schedule) {
+        TileMap map = new TileMap(32, 13);
+        for (int c = 0; c < map.width(); c++) {
+            map.setTile(c, 12, 0x25, TileMap.Collision.SOLID);
+        }
+        Level lv = new Level(3, 4, bg, Camera.ScrollLock.NONE, Level.Exit.AXE, false,
+                400, 0, java.util.List.<byte[]>of(), map,
+                java.util.List.<AreaDecoder.PipeSpot>of(), java.util.List.<Integer>of(),
+                false, 0, schedule);
+        World w = new World(lv);
+        w.player.x = 128 * Fixed.PIXEL;                 // 别让出生点贴左缘，否则飞鱼一出场就被回收
+        return w;
+    }
+
+    private static int flyingCount(World w) {
+        int n = 0;
+        for (Enemy e : w.enemies) {
+            if (e instanceof CheepCheep c && c.kind() == CheepCheep.Kind.FLYING) {
+                n++;
+            }
+        }
+        return n;
+    }
+
+    private static CheepCheep firstFlying(World w) {
+        for (Enemy e : w.enemies) {
+            if (e instanceof CheepCheep c && c.kind() == CheepCheep.Kind.FLYING) {
+                return c;
+            }
+        }
+        return null;
+    }
+
+    private static BulletBill firstBill(World w) {
+        for (Enemy e : w.enemies) {
+            if (e instanceof BulletBill b) {
+                return b;
+            }
+        }
+        return null;
+    }
+
+    private static int swimCount(World w) {
+        int n = 0;
+        for (Enemy e : w.enemies) {
+            if (e instanceof CheepCheep c && c.kind() != CheepCheep.Kind.FLYING) {
+                n++;
+            }
+        }
+        return n;
     }
 
 }

@@ -79,6 +79,12 @@ public final class AreaDecoder {
     private static final int IDX_SCROLL_LOCK_LAST = 41;
     /** 疯狂模式三项（飞鱼 / 大炮弹 / 停止）：只写 EnemyFrenzyQueue，不画瓦片。asm:3526-3528 */
     private static final int IDX_AREA_FRENZY = 42;
+    /** asm:3606 {@code FrenzyIDData}：三项疯狂对象对应的模式号（不是 42/43/44）。 */
+    private static final int[] FRENZY_MODES = {
+        EnemySpawner.FRENZY_FLYING_CHEEP,
+        EnemySpawner.FRENZY_BILL_OR_CHEEP,
+        EnemySpawner.FRENZY_STOP,
+    };
     /** 循环命令终点：解析到此即回卷，不画瓦片。asm:3529 */
     private static final int IDX_LOOP_CMD = 45;
     /** 小对象入口：下标 0x16 + 对象编号(0-11)。 */
@@ -87,6 +93,14 @@ public final class AreaDecoder {
     private static final int IDX_JUMP_SPRING = IDX_SMALL + 0x0b;
     /** 小对象里的水管（水下关那种）：下标 0x16 + 0x09。asm:3771 */
     private static final int IDX_WATER_PIPE = IDX_SMALL + 0x09;
+    /**
+     * 小对象里的隐藏 1-up 块：下标 0x16 + 0x03。asm:3505 {@code dc.w Hidden1UpBlock}
+     *
+     * <p>与同表前面几个不同，它<b>不是无条件出现的</b>：asm:4173-4177 先查
+     * {@code Hidden1UpFlag}，标志为 0 就 {@code beq ExitDecBlock} 直接离开——
+     * 连瓦片都不写，块根本不存在（既看不见也撞不到）。见 {@link #decode(byte[], int, boolean)}。
+     */
+    private static final int IDX_HIDDEN_1UP = IDX_SMALL + 0x03;
     /** 特殊行 13 入口：下标 0x22 + (b1 &amp; 0x3f)。 */
     private static final int IDX_ROW13 = 0x22;
     private static final int IDX_FLAGPOLE = IDX_ROW13 + 1;
@@ -358,6 +372,19 @@ public final class AreaDecoder {
         public final int backgroundScenery;
         /** 头部第一字节 d2-d0：前景装饰类型（1 水中 / 2 城堡内墙 / 3 水面之上 / 0 无）。 */
         public final int foregroundScenery;
+        /**
+         * 背景配色控制（原版 {@code BackgroundColorCtrl}，$0744）。0 表示「按 AreaType 取色」，
+         * 4-7 表示改用 {@code BackgroundColors}（asm:1427-1429）的后 4 项。
+         *
+         * <p>两处来源，后者覆盖前者：
+         * <ol>
+         *   <li>区域头第一字节低 3 位 &gt;= 4（asm:4404-4412）</li>
+         *   <li>对象流里特殊行 14 且 b1 d6 置位（asm:3553-3565 {@code Alter2}）</li>
+         * </ol>
+         * 它不是「风格」而是配色：4 = 黑天空地面关（3-3、6-2）、5 = 白天地面组（5-1、5-2）、
+         * 6 = 夜天地面组（3-1、3-2）、7 = 城堡组（6-3）。见 {@code NesPalette#applyBackgroundColorCtrl}。
+         */
+        public final int backgroundColorCtrl;
         /** 头部第二字节 d7-d6：区域样式（3 表示云上关）。 */
         public final int areaStyle;
         /** 旗杆所在列，没有旗杆时为 -1。 */
@@ -371,16 +398,59 @@ public final class AreaDecoder {
          * <p>原版 {@code ScrollLockObject}（asm:3582-3585）只做
          * {@code ScrollLock = ScrollLock eor #%00000001}，即每遇到一个就翻转一次；
          * 39/40/41 三个跳转表槽都指向它（asm:3521-3523），其中 39 兼做传输区入口
-         * （asm:3567-3580，另设 {@code WarpZoneControl}，本工程未实现）。
+         * （asm:3567-3580，另设 {@code WarpZoneControl} 并杀食人花，见 {@link World#stepWarpZones}）。
          * 触发时机见 asm:3343-3347 {@code CheckRear}：对象的页号到达渲染器当前页才执行，
          * 因此相机按「右缘页 &gt;= 该列所在页」判定，见 {@link Camera#update}。
          */
         public final List<Integer> scrollLockColumns;
 
+        /**
+         * 传输区入口列（对象索引 39 的列号，按对象流顺序）。{@link #scrollLockColumns}
+         * 的子集：39 除了像 40/41 一样翻转 {@code ScrollLock}，还额外做两件事。
+         *
+         * <p>照 asm:3567-3580 {@code ScrollLockObject_Warp}：
+         * <ol>
+         *   <li>按 {@code WorldNumber} 与 {@code AreaType} 定 {@code WarpZoneControl}
+         *       （世界 1 → 4；世界 &gt; 1 → 5；世界 &gt; 1 且 {@code AreaType == 1} → 6）；</li>
+         *   <li>{@code jsr KillEnemies} 传 {@code $0d}，把敌人槽 0-4 里的食人花全部置为不活动。</li>
+         * </ol>
+         * 原版这两件事发生在「该对象的页号到达当前页」那一帧，本工程由
+         * {@link World} 在相机越过该列时触发。游戏文本（{@code WriteGameText}）本工程无文本系统，未做。
+         */
+        public final List<Integer> warpZoneColumns;
+
+        /**
+         * 循环命令列（对象索引 45 / {@code $4b} 的列号，按对象流顺序；只在 4-4 / 7-4 / 8-4）。
+         *
+         * <p>45 在跳转表里指向 {@code LoopCmdE: rts}（asm:3455）——<b>它是个空桩</b>。
+         * 真正的动作发生在解析器里：asm:3400-3404 判出 {@code b1 & $7f == $4b} 后
+         * {@code inc LoopCommand}，只是挂起一个标志；结算在 {@code ProcLoopCommand}
+         * （asm:7827），需渲染器 {@code CurrentColumnPos == 0} 且世界号 / 页号 / 玩家 Y
+         * 精确命中三张表，见 {@link LoopCommand}。本工程整关预解码，因此这里只收集列号，
+         * 由 {@link World#stepLoopCommand} 按「渲染器当前页」逐帧触发。
+         */
+        public final List<Integer> loopColumns;
+
+        /**
+         * 行 13 的疯狂生成器（对象索引 {@link #IDX_AREA_FRENZY} 起的 3 项），
+         * 按对象流原序记下「列 → 模式号」，供 {@link Frenzy} 在相机越过该列时入队。
+         * asm:3608 {@code AreaFrenzy} 原本就在解码该列时写 {@code EnemyFrenzyQueue}，
+         * 本工程的解码是整关一次跑完，所以只收集、由世界逐帧触发。
+         */
+        public final List<Frenzy.Entry> frenzySchedule;
+
+        /** 本关实际落下的隐藏 1-up 块个数（对象索引 {@link #IDX_HIDDEN_1UP}）。 */
+        public final int hidden1UpBlocks;
+
         Result(TileMap tileMap, int widthTiles, int timerSetting, int playerEntrance,
                int terrainControl, int backgroundScenery, int foregroundScenery,
+               int backgroundColorCtrl,
                int areaStyle, int flagpoleColumn, List<PipeSpot> pipes,
-               List<Integer> scrollLockColumns) {
+               List<Integer> scrollLockColumns, List<Integer> warpZoneColumns,
+               List<Integer> loopColumns,
+               List<Frenzy.Entry> frenzySchedule,
+               int hidden1UpBlocks) {
+            this.hidden1UpBlocks = hidden1UpBlocks;
             this.tileMap = tileMap;
             this.widthTiles = widthTiles;
             this.timerSetting = timerSetting;
@@ -388,10 +458,14 @@ public final class AreaDecoder {
             this.terrainControl = terrainControl;
             this.backgroundScenery = backgroundScenery;
             this.foregroundScenery = foregroundScenery;
+            this.backgroundColorCtrl = backgroundColorCtrl;
             this.areaStyle = areaStyle;
             this.flagpoleColumn = flagpoleColumn;
             this.pipes = pipes;
             this.scrollLockColumns = scrollLockColumns;
+            this.warpZoneColumns = warpZoneColumns;
+            this.loopColumns = loopColumns;
+            this.frenzySchedule = frenzySchedule;
         }
     }
 
@@ -420,6 +494,15 @@ public final class AreaDecoder {
      * @param areaType 区域类型 0-3（水面/地面/地下/城堡），来自 AreaPointer 的 d6-d5
      */
     public static Result decode(byte[] areaData, int areaType) {
+        return decode(areaData, areaType, true);
+    }
+
+    /**
+     * @param hidden1Up 是否落下隐藏 1-up 块（原版 {@code Hidden1UpFlag} 非零）。
+     *                 传 {@code false} 时该对象整块不写瓦片，等价于原版
+     *                 asm:4174-4175 {@code lda Hidden1UpFlag / beq ExitDecBlock}。
+     */
+    public static Result decode(byte[] areaData, int areaType, boolean hidden1Up) {
         if (areaData == null || areaData.length < 3) {
             throw new IllegalArgumentException("关卡数据过短：" + (areaData == null ? "null" : areaData.length + " 字节"));
         }
@@ -431,10 +514,13 @@ public final class AreaDecoder {
         int h1 = areaData[1] & 0xff;
         int timerSetting = (h0 & 0xc0) >> 6;
         int playerEntrance = (h0 & 0x38) >> 3;
-        // asm:4404-4412：低 3 位 < 4 才是前景装饰，>= 4 归 BackgroundColorCtrl（本工程未实现配色控制）
-        int foregroundScenery = h0 & 0x07;
-        if (foregroundScenery >= 4) {
-            foregroundScenery = 0;
+        // asm:4404-4412：低 3 位 < 4 才是前景装饰，>= 4 归 BackgroundColorCtrl
+        int foregroundScenery = 0;
+        int backgroundColorCtrl = 0;
+        if ((h0 & 0x07) >= 4) {
+            backgroundColorCtrl = h0 & 0x07;
+        } else {
+            foregroundScenery = h0 & 0x07;
         }
         int terrainControl = h1 & 0x0f;
         int backgroundScenery = (h1 & 0x30) >> 4;
@@ -446,6 +532,14 @@ public final class AreaDecoder {
         }
 
         List<Obj> objects = parse(areaData);
+        // 行 14 且 d6 置位的对象走 asm:3553-3565 Alter2 分支：低 3 位 >= 4 时改写
+        // BackgroundColorCtrl（< 4 时只改 ForegroundScenery，本工程暂按头部值处理）。
+        // 按对象流顺序累积——原版就是逐个解析覆盖，后面出现的值说了算。
+        for (Obj o : objects) {
+            if (o.index == IDX_ALTER_ATTRIBUTES && (o.arg & 0x40) != 0 && (o.arg & 0x07) >= 4) {
+                backgroundColorCtrl = o.arg & 0x07;
+            }
+        }
         int maxPage = 0;
         for (Obj o : objects) {
             maxPage = Math.max(maxPage, o.page);
@@ -458,11 +552,15 @@ public final class AreaDecoder {
         renderTerrain(buf, areaType, cloudOverride, terrainControlPerColumn(objects, terrainControl, width));
 
         int flagpole = -1;
+        int hidden1UpBlocks = 0;
         for (Obj o : objects) {
             if (o.index == IDX_FLAGPOLE) {
                 flagpole = o.column;
             }
-            render(buf, o, areaType, areaStyle);
+            if (o.index == IDX_HIDDEN_1UP && hidden1Up) {
+                hidden1UpBlocks++;
+            }
+            render(buf, o, areaType, areaStyle, hidden1Up);
         }
 
         TileMap map = new TileMap(width, ROWS);
@@ -499,9 +597,36 @@ public final class AreaDecoder {
                 scrollLocks.add(o.column);
             }
         }
+        // 传输区入口：39 号除翻转滚动锁外，还设 WarpZoneControl 并杀掉全部食人花
+        // （asm:3567-3580 ScrollLockObject_Warp）。单独收集以便触发时区分。
+        List<Integer> warpZones = new ArrayList<>();
+        for (Obj o : objects) {
+            if (o.index == IDX_SCROLL_LOCK_WARP) {
+                warpZones.add(o.column);
+            }
+        }
+        // 循环命令（45 / $4b）：对象本身是空桩，只挂 LoopCommand 标志，见 LoopCommand 类注释。
+        List<Integer> loops = new ArrayList<>();
+        for (Obj o : objects) {
+            if (o.index == IDX_LOOP_CMD) {
+                loops.add(o.column);
+            }
+        }
+        // 疯狂生成器：42/43/44 三项共用 AreaFrenzy，模式号按 asm:3606 FrenzyIDData 取表。
+        // 与滚动锁一样必须保持对象流原序，否则多条生成器的先后会乱。
+        List<Frenzy.Entry> frenzies = new ArrayList<>();
+        for (Obj o : objects) {
+            if (o.index >= IDX_AREA_FRENZY && o.index <= IDX_AREA_FRENZY + 2) {
+                frenzies.add(new Frenzy.Entry(o.column << 4, FRENZY_MODES[o.index - IDX_AREA_FRENZY]));
+            }
+        }
         return new Result(map, width, timerSetting, playerEntrance,
-                terrainControl, backgroundScenery, foregroundScenery, areaStyle, flagpole,
-                List.copyOf(pipes), List.copyOf(scrollLocks));
+                terrainControl, backgroundScenery, foregroundScenery, backgroundColorCtrl,
+                areaStyle, flagpole,
+                List.copyOf(pipes), List.copyOf(scrollLocks), List.copyOf(warpZones),
+                List.copyOf(loops),
+                List.copyOf(frenzies),
+                hidden1UpBlocks);
     }
 
     /**
@@ -690,9 +815,15 @@ public final class AreaDecoder {
         return o.length + 1;
     }
 
-    private static void render(int[][] buf, Obj o, int areaType, int areaStyle) {
+    private static void render(int[][] buf, Obj o, int areaType, int areaStyle, boolean hidden1Up) {
+        if (o.index == IDX_HIDDEN_1UP && !hidden1Up) {
+            // asm:4174 Hidden1UpFlag 为 0：不渲染、不占格。asm:4173 Hidden1UpBlock
+            return;
+        }
         if (o.index >= IDX_SCROLL_LOCK_WARP && o.index <= IDX_LOOP_CMD) {
             // 39-45：只改滚动锁 / 敌人队列 / 循环命令，不往瓦片缓冲写东西。asm:3521-3529
+            // 45（循环命令）的「挂标志」在解码这一步就落到 Result.loopColumns，
+            // 门控与回卷由 World.stepLoopCommand() 逐帧处理（见 LoopCommand）。
             return;
         }
         switch (o.index) {

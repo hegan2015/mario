@@ -17,9 +17,38 @@ import java.util.List;
  * <p>因此本类比 {@link AreaDecoder} 多一份状态：字节流游标、页号、页选标志。
  * 调用方每帧用当前屏幕右边界驱动它，语义等价于原版「给一个空槽找一个敌人」。
  *
- * <p><b>未实现</b>：asm:8004 {@code CheckFrenzyBuffer} 的藤蔓/食人花槽位逻辑，
- * 以及 {@code InitEnemyObject} 之后各敌人专属的初始化。这两块属于 P3，
- * 当前只负责「把谁、在哪一帧、放到哪个坐标」算对。
+ * <p><b>关于 asm:8004 {@code CheckFrenzyBuffer}（A12 已取证，原文见
+ * {@code tools/ref/smbdis.asm:8004-8017}）</b>：这段常被误读成「藤蔓和食人花的槽位逻辑」，
+ * 实际只跟<b>藤</b>有关，且条件极窄：
+ * <pre>
+ * CheckFrenzyBuffer:
+ *         lda EnemyFrenzyBuffer    ;if enemy object stored in frenzy buffer
+ *         bne StrFre               ;then branch ahead to store in enemy object buffer
+ *         lda VineFlagOffset       ;otherwise check vine flag offset
+ *         cmp #$01
+ *         bne ExEPar               ;if other value &lt;&gt; 1, leave
+ *         lda #VineObject          ;otherwise put vine in enemy identifier
+ * StrFre: sta Enemy_ID,x
+ * </pre>
+ * 即：EOD 之后若 {@code EnemyFrenzyBuffer} 非空就占槽；否则<b>仅当
+ * {@code VineFlagOffset} 恰好为 1</b> 时才把 {@code $2f} 写进槽位。它<b>不处理食人花</b>——
+ * 食人花走的是另一条路：{@code VerticalPipe}（asm:3859）里
+ * {@code jsr FindEmptyEnemySlot} 直接占槽，槽满就 {@code bcs DrawPipe} 跳过生成。
+ *
+ * <p><b>本作为什么不需要复刻这两条</b>（不是遗漏，是模型等价）：
+ * <ul>
+ *   <li><b>藤不与敌人抢槽</b>：原版 {@code VineBlock} 是 {@code ldx #$05}（asm:7353）硬编码末槽，
+ *       {@code FindEmptyEnemySlot} 又只扫槽 0-4（asm:3903 {@code cpx #$05}），
+ *       所以藤<b>永远</b>只可能落在槽 5、普通敌人永远进不去 —— 两者调用域不相交。
+ *       本作用 {@link Vine} 独立列表承载，无槽位竞争，行为等价。</li>
+ *   <li><b>食人花一次性生成</b>：本作 {@code World.spawnPiranhaPlants}（World.java:668）
+ *       按 {@code level.pipes()} 一次放完，不像原版那样逐管滚到时才占槽。
+ *       差异只在「原版槽满可能少一只食人花」，而本作敌人无 6 槽上限，
+ *       这条容量上限在 {@link Frenzy#slotsInUse} 里以「近屏敌人数」的近似口径保留。</li>
+ * </ul>
+ *
+ * <p><b>仍未实现</b>：{@code InitEnemyObject} 之后各敌人专属的初始化（由各类构造器承担），
+ * 本类只负责「把谁、在哪一帧、放到哪个坐标」算对。
  */
 public final class EnemySpawner {
 
@@ -49,6 +78,12 @@ public final class EnemySpawner {
     /** 锤子兄弟 {@code $05}：见 {@link HammerBro}。对象号沿用既有缺口清单记录，未核对 asm 标签。 */
     public static final int HAMMER_BRO = 0x05;
 
+    /** 食人花 {@code $0d}（asm:607 {@code PiranhaPlant = $0d}）。不走对象流，由管位生成。 */
+    public static final int PIRANHA_PLANT = 0x0d;
+
+    /** 刺猬 Spiny {@code $12}（asm:612 {@code Spiny = $12}），由 Lakitu 投放。 */
+    public static final int SPINY = 0x12;
+
     /** 云龟 Lakitu（对象号 $11）：空中飞行，投放 Spiny。 */
     public static final int LAKITU = 0x11;
 
@@ -60,6 +95,49 @@ public final class EnemySpawner {
     public static final int GREEN_PARATROOPA_FLY = 0x10;
     /** 库巴火 {@code $15}：库巴吐出的火焰，见 {@link BowserFlame}。 */
     public static final int BOWSER_FLAME = 0x15;
+    /**
+     * 子弹比尔 {@code $08}（asm:606 {@code BulletBill_FrenzyVar}）：见 {@link BulletBill}。
+     *
+     * <p>它只有两条来源，<b>都不是对象流</b>：①狂暴子系统（{@code $17}）在非水下关投放；
+     * ②城堡关的炮台 {@code $33}（本工程未实现）。对象流里写 {@code $08} 不会出现。
+     */
+    public static final int BULLET_BILL = 0x08;
+    /** 灰青鱼 {@code $0a}（asm:604 {@code GreyCheepCheep}）：游得慢，见 {@link CheepCheep}。 */
+    public static final int GREY_CHEEP = 0x0a;
+    /** 红青鱼 {@code $0b}（asm:605 {@code RedCheepCheep}）：横向速度是灰鱼的两倍。 */
+    public static final int RED_CHEEP = 0x0b;
+    /** 飞鱼 {@code $14}（asm:613-614 {@code FlyingCheepCheep}）：从画面下方窜上来，见 {@link CheepCheep}。 */
+    public static final int FLYING_CHEEP = 0x14;
+    /**
+     * 狂暴对象号 {@code $14/$17/$18}（asm:3606 {@code FrenzyIDData}）。
+     *
+     * <p>这三个号<b>不是敌人实体</b>，而是行 13 区域对象 {@code AreaFrenzy}
+     * （asm:3524-3526）写进 {@code EnemyFrenzyQueue} 的「模式号」：{@code $14} = 飞鱼、
+     * {@code $17} = 子弹比尔或游泳青鱼、{@code $18} = 停止。原版把模式号塞进敌人槽位，
+     * 让槽位对象自己当载体（asm:8831 {@code InitEnemyFrenzy}）；本工程没有槽位，
+     * 改成 {@link Frenzy} 这个世界级子系统持有同一组模式号。
+     */
+    public static final int FRENZY_FLYING_CHEEP = 0x14;
+    /** 狂暴模式号：子弹比尔（非水下）或游泳青鱼（水下）。asm:3606 第二项。 */
+    public static final int FRENZY_BILL_OR_CHEEP = 0x17;
+    /** 狂暴模式号：停止（并顺手打死场上云龟）。asm:3606 第三项 {@code Stop_Frenzy}。 */
+    public static final int FRENZY_STOP = 0x18;
+
+    /**
+     * 短火焰棒 {@code $1b-$1e}：城堡关主力，见 {@link Firebar}。
+     *
+     * <p>asm:8101-8104 的 {@code InitEnemyRoutines} 跳转表把它们全部指向
+     * {@code InitShortFirebar}，{@code $1f} 指向 {@code InitLongFirebar}。
+     * asm:597-625 的 {@code Enemy_ID} 常量表里没有这几个号，是因为原版数据流里
+     * 直接写裸值、没有给它们起符号名——不代表它们无效。
+     */
+    public static final int SHORT_FIREBAR_MIN = Firebar.SHORT_MIN;
+
+    /** 短火焰棒最高号 {@code $1e}。 */
+    public static final int SHORT_FIREBAR_MAX = Firebar.SHORT_MAX;
+
+    /** 长火焰棒 {@code $1f}。 */
+    public static final int LONG_FIREBAR = Firebar.LONG_ID;
     /** 库巴 {@code $2d}：城堡关 BOSS，见 {@link Bowser}。 */
     public static final int BOWSER = 0x2d;
 
@@ -143,6 +221,21 @@ public final class EnemySpawner {
     /** 是否已读到终止码。 */
     public boolean exhausted() {
         return exhausted;
+    }
+
+    /**
+     * 把敌人对象流拨回开头，照 asm:7806-7820 {@code ExecGameLoopback} 的后半段。
+     *
+     * <p>循环命令回卷时原版清的是 {@code EnemyDataOffset} 与 {@code EnemyObjectPageSel}
+     * （两者都置 0），另加 {@code AreaObjectPageSel}——那是关卡对象流的页选，本工程
+     * 整关预解码，没有对应状态。于是敌人流从头再解一遍、页号回到 0：已经在屏幕左侧的
+     * 敌人对象会被当作「已越过」重新消费掉，所以玩家退回四页后，路上的敌人会重新投放。
+     */
+    public void rewind() {
+        offset = 0;
+        pageLoc = 0;
+        pageSel = false;
+        exhausted = false;
     }
 
     /**
