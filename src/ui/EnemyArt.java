@@ -48,6 +48,9 @@ public final class EnemyArt {
     /** 铁头（Buzzy Beetle）站立高度，与判定盒 {@code Koopa.BUZZY_BOX_H} 一致。 */
     public static final int BUZZY_H = 16;
 
+    /** 岩浆泡（Podoboo）高度，与判定盒 {@code Podoboo.BOX_H} 一致。 */
+    public static final int PODOBOO_H = 16;
+
     /**
      * 敌人使用的精灵子调色板号。依据 {@link NesPalette#GROUND}：
      *
@@ -73,6 +76,14 @@ public final class EnemyArt {
      * 1 号位在天空背景上读作深色甲壳，2 号位偏蓝当眼睛高光。
      */
     public static final int BUZZY_PALETTE = 7;
+
+    /**
+     * 岩浆泡（Podoboo）用子调色板 4：{@code $0f,$16,$27,$18} = 黑/红/橙/浅黄。
+     *
+     * <p>这组就是「火焰」配色（火焰 Mario 的火球也走这一组），岩浆泡只有城堡关出现，
+     * 而城堡关 {@link NesPalette#CASTLE} 的第 4 组同样是这四色，故直接取 4 号位。
+     */
+    public static final int PODOBOO_PALETTE = 4;
 
     // ------------------------------------------------------------------
     // Goomba：16×16，两帧走路（脚一开一合）+ 一帧扁
@@ -305,6 +316,115 @@ public final class EnemyArt {
     private static final int[] P_BUZZY_SHELL =
             decode(BUZZY_SHELL, W, SHELL_H, "铁头壳");
 
+    /**
+     * 飞龟（Paratroopa）帧 A：龟身同 {@link #KOOPA_A}，两侧多出白色翅膀（{@code 2}）。
+     *
+     * <p><b>为什么翅膀必须是白色</b>：龟身的绿（1）与壳顶同色，翅膀若也用绿就和壳糊成一块，
+     * 远看只是一只胖龟。子调色板 {@code GROUND[5]} 的 2 号位是白（{@code NesPalette.java:63}），
+     * 与绿壳的明度差最大，且原版飞龟的翅膀本来就是浅色羽翼。
+     *
+     * <p>翅膀占 {@code y0..y3}：{@code y0} 只尖端两点（{@code x2}/{@code x13}），
+     * 向下逐行外展到 {@code y3} 的 {@code x0..x1}，形成上扬的三角翼。
+     * {@code y4} 起让位给龟身，因此<b>不会盖住</b>头部的眼睛（{@code y3} 的 {@code x5,x6} 白眼）。
+     */
+    private static final String[] PARATROOPA_A = {
+        "..2..........2..",
+        "..22.111111.22..",
+        ".22211111111222.",
+        "22..12221111..22",
+        "...312121111....",
+        "..3311111111....",
+        "..33111111......",
+        "....111111......",
+        "...1222222111...",
+        "..111111111111..",
+        ".11111111111111.",
+        "1111111111111111",
+        "1111121111211111",
+        "1111121111211111",
+        "1111121111211111",
+        "1111121111211111",
+        "1111111111111111",
+        ".11111111111111.",
+        "2222222222222222",
+        ".22222222222222.",
+        "..3333....3333..",
+        ".3333......3333.",
+        ".3333......3333.",
+        ".3333......3333.",
+    };
+
+    /**
+     * 飞龟帧 B：翅膀整体下压到 {@code y3..y6}，与 A 帧形成扑翼。
+     *
+     * <p>只动翅膀、龟身（{@code y7} 以下）逐像素不动——原版飞龟扑翼时身体不跟着上下抖。
+     * 两帧白点数相同（各 27），但<b>位置</b>差三行：A 帧翅尖在画布顶端 {@code y0}，
+     * B 帧翅尖在 {@code y3}。只比对白点个数无法区分扑翼，必须比对整行。
+     */
+    private static final String[] PARATROOPA_B = {
+        "................",
+        ".....111111.....",
+        "....11111111....",
+        "..2.12221111.2..",
+        "222312121111.222",
+        "223311111111..22",
+        "2233111111....22",
+        "....111111......",
+        "...1222222111...",
+        "..111111111111..",
+        ".11111111111111.",
+        "1111111111111111",
+        "1111121111211111",
+        "1111121111211111",
+        "1111121111211111",
+        "1111121111211111",
+        "1111111111111111",
+        ".11111111111111.",
+        "2222222222222222",
+        ".22222222222222.",
+        "..3333....3333..",
+        ".3333......3333.",
+        ".3333......3333.",
+        ".3333......3333.",
+    };
+
+    private static final int[] P_PARATROOPA_A =
+            decode(PARATROOPA_A, W, KOOPA_H, "飞龟帧 A");
+    private static final int[] P_PARATROOPA_B =
+            decode(PARATROOPA_B, W, KOOPA_H, "飞龟帧 B");
+
+    // ------------------------------------------------------------------
+    // 岩浆泡：16×16，单帧 + 上下翻转
+    // ------------------------------------------------------------------
+
+    /**
+     * 岩浆泡点阵。原版只有这一帧（asm:13838 的 {@code CheckToAnimateEnemy} 对
+     * {@code #Podoboo} 直接跳走、不换帧），唯一的「动画」是 asm:14054 起的
+     * {@code VerticalFlipFlag}：纵向速度为负（上升）时按原样画，非负（下落）时上下翻转，
+     * 看上去像火球拖着尾巴翻转。所以这里也只画一帧，翻转交给 {@link #podoboo(boolean)}。
+     */
+    private static final String[] PODOBOO = {
+        "................",
+        ".......11.......",
+        ".....111111.....",
+        "....11111111....",
+        "...1111111111...",
+        "..111111111111..",
+        "..111222222111..",
+        ".11122222222111.",
+        "1111222332222111",
+        ".11122222222111.",
+        "..111222222111..",
+        "..111122221111..",
+        "...1111111111...",
+        "....11111111....",
+        ".....111111.....",
+        "................",
+    };
+
+    private static final int[] P_PODOBOO = decode(PODOBOO, W, PODOBOO_H, "岩浆泡");
+    private static final int[] P_PODOBOO_FLIP = flipVertical(P_PODOBOO, W, PODOBOO_H);
+
     /** Goomba 走路帧，{@code frame} 取 0/1（其余按奇偶归一）。 */
     public static int[] goomba(int frame) {
         return (frame & 1) == 0 ? P_GOOMBA_A : P_GOOMBA_B;
@@ -333,6 +453,36 @@ public final class EnemyArt {
     /** 缩壳后的铁头。 */
     public static int[] buzzyShell() {
         return P_BUZZY_SHELL;
+    }
+
+    /**
+     * 飞龟（Paratroopa）点阵，{@code frame} 取 0/1。
+     *
+     * <p>三种飞龟共用这一套：跳绿龟 / 飞绿龟用 {@link #KOOPA_PALETTE}（绿），
+     * 红飞龟用 {@link #KOOPA_RED_PALETTE}（红）。壳的形状与绿龟同源，
+     * 差别只在两侧多出的白翅。
+     */
+    public static int[] paratroopa(int frame) {
+        return (frame & 1) == 0 ? P_PARATROOPA_A : P_PARATROOPA_B;
+    }
+
+    /**
+     * 岩浆泡（Podoboo）点阵。
+     *
+     * @param flipped 下落相位为 {@code true}——原版靠 {@code VerticalFlipFlag}
+     *                对同一帧做上下翻转（asm:14054 起），这里把它做成两份预解码数组
+     */
+    public static int[] podoboo(boolean flipped) {
+        return flipped ? P_PODOBOO_FLIP : P_PODOBOO;
+    }
+
+    /** 把已解码的点阵上下翻转一份（第 0 行换到最后一行）。 */
+    private static int[] flipVertical(int[] src, int w, int h) {
+        int[] out = new int[src.length];
+        for (int y = 0; y < h; y++) {
+            System.arraycopy(src, (h - 1 - y) * w, out, y * w, w);
+        }
+        return out;
     }
 
     /**

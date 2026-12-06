@@ -371,6 +371,18 @@ public class World {
     int intervalTimerControl = INTERVAL_TIMER_CTRL;
 
     /**
+     * 8 字节伪随机寄存器，asm:259 {@code PseudoRandomBitReg = $07a7}。
+     *
+     * <p>8 个字节串成环形移位寄存器：NMI 每帧整体右移一位，移入位取
+     * {@code bytes[0].d1 XOR bytes[1].d1}（asm:803-816）。种子 {@code $a5} 写在
+     * {@code bytes[0]}，其余字节由 {@code InitializeMemory} 清零（asm:694-702）。
+     *
+     * <p>为什么要复刻：Podoboo 的起跳间隔是 {@code (LSFR & $0f) | $06} 个间隔计时器次
+     * （asm:9193-9197）。不复刻就只能自拟随机，实测所有岩浆泡会同步起跳。
+     */
+    private final int[] pseudoRandom = {0xa5, 0, 0, 0, 0, 0, 0, 0};
+
+    /**
      * 当前 {@link Player#injuryTimer} 的倒数是否由「无敌星」置起。
      *
      * <p>为什么要单独记：原版 {@code InjuryTimer}（{@code $079e}）与
@@ -452,6 +464,7 @@ public class World {
         placePlayerAtStart(level.playerEntrance());
         this.enemySpawner = new EnemySpawner(enemyData(level), level.world());
         this.timeLeft = level.timeLimit();
+        spawnPiranhaPlants(level);
         // 构造完就选一次帧：gfxOffset 的 0 值是「大玩家走路帧 1」，
         // 若不初始化，第一帧渲染会闪出一个大 Mario（小 Mario 本该只有下半身）。
         player.stepTransformGraphics(0);
@@ -470,6 +483,38 @@ public class World {
                 : PLAYER_START_Y[0];
         player.x = Fixed.of(col, 0);
         player.y = Fixed.of(row, 0);
+    }
+
+    /** 每个可进入竖管上的食人花；1-1 不长（asm:3851-3853）。 */
+    public static final boolean PIRANHA_IN_1_1 = false;
+
+    /**
+     * 给每根可进入的竖管放一朵食人花。
+     *
+     * <p>依据 asm:3844-3884 {@code VerticalPipe}：食人花不来自敌人对象流，而是画管时
+     * 顺手 {@code InitPiranhaPlant} 建出来的。三条门槛照抄：
+     * 只在<b>可进入</b>的管上长（装饰管 {@code IDX_PIPE_DECO} 不长）、
+     * <b>1-1 永远不长</b>（{@code lda AreaNumber / ora WorldNumber / beq}）、
+     * 敌人槽满 5 个时跳过（本工程不设槽上限，见类注释的已知偏差）。
+     *
+     * <p>X 取管的第一列 ×16 再 {@code +8}（asm:3862-3865 让花落在 2 列宽管中间），
+     * Y 取管口行 ×16 加状态栏 32px（asm:4312 {@code GetAreaObjYPosition}）。
+     *
+     * <p><b>与「5 个敌人槽」的关系（已知偏差）</b>：原版还会查
+     * {@code FindEmptyEnemySlot}（asm:3898），没空槽就跳过这根管；而槽位之所以能腾出来，
+     * 靠的是敌人出屏后 {@code Enemy_Flag} 清零。本工程没有「出屏即释放」这一步，
+     * 敌人只在死亡时移出列表，所以若把食人花计入槽位，8-4 的 7 根管会一次占满
+     * {@link EnemySpawner#MAX_SLOTS}，敌人对象流再也投放不出来（实测会停在
+     * 「7 个敌人、600 帧后仍是 7」）。本文因此<b>不截断</b>：每根可进入的管都长花，
+     * 且食人花不计入 {@code slotsUsed}（见 {@link #spawnDueEnemies}）。
+     */
+    private void spawnPiranhaPlants(Level level) {
+        if (!PIRANHA_IN_1_1 && level.world() == 1 && level.stage() == 1) {
+            return;
+        }
+        for (AreaDecoder.PipeSpot p : level.pipes()) {
+            enemies.add(new PiranhaPlant(p.column * 16, blockTopPx(p.row)));
+        }
     }
 
     /** 取关卡携带的敌人对象流；缺数据时返回空流（不抛异常，便于无敌人关卡自理）。 */
@@ -506,6 +551,8 @@ public class World {
         stepInput(in);
         // 1.5 计时器递减（主计时控制 + 区间计时器，asm:786-800）
         stepTimers();
+        // 1.55 伪随机寄存器移位（asm:803-816，NMI 每帧做一次）
+        stepPseudoRandom();
         // 1.6 受伤闪烁子程序（asm:5745 PlayerInjuryBlink）
         stepInjuryBlink();
         // 1.7 死亡流程：死亡期间其余步骤一律不走，否则敌人/顶块还会继续跑
@@ -616,6 +663,40 @@ public class World {
             player.sideCollisionTimer--;
         }
         stepTransform();
+    }
+
+    /**
+     * 本帧是否为「区间计时器」的递减帧，照 asm:790-800。
+     *
+     * <p>{@code IntervalTimerControl} 每帧自减到负数的那一帧，才对下标 {@code $15-$23}
+     * 的区间计时器各减 1，然后把控制值重置回 {@code $14}。所以判断方式就是
+     * 「本帧刚被重置」——控制值恰为 {@code $14} 的帧只有这一帧。
+     *
+     * <p>给敌人用的意义：{@code EnemyIntervalTimer}（{@code $0796}）、
+     * {@code WorldEndTimer} 等都在这一段里，把它们的倒计时写成「每帧减 1」会快 21 倍。
+     */
+    public boolean intervalTimerTick() {
+        return intervalTimerControl == INTERVAL_TIMER_CTRL;
+    }
+
+    /** asm:803-816：8 字节串成环形寄存器，每帧整体右移一位。 */
+    private void stepPseudoRandom() {
+        // 移入位 = bytes[0].d1 XOR bytes[1].d1（两者都不置或都置则移入 0）。
+        boolean carryIn = ((pseudoRandom[0] & 0x02) ^ (pseudoRandom[1] & 0x02)) != 0;
+        for (int i = 0; i < pseudoRandom.length; i++) {
+            boolean carryOut = (pseudoRandom[i] & 0x01) != 0;
+            pseudoRandom[i] = (pseudoRandom[i] >> 1) | (carryIn ? 0x80 : 0x00);
+            carryIn = carryOut;
+        }
+    }
+
+    /**
+     * 读伪随机寄存器的一个字节，等价于原版 {@code lda PseudoRandomBitReg,y}。
+     *
+     * @param slot 字节下标，越界按 8 取模（原版调用点只会用 0-7）
+     */
+    public int pseudoRandomByte(int slot) {
+        return pseudoRandom[Math.floorMod(slot, pseudoRandom.length)];
     }
 
     /**
@@ -747,7 +828,14 @@ public class World {
         if (victoryTask != VictoryTask.NONE) {
             return;
         }
-        int slotsUsed = enemies.size();
+        // 食人花不占「敌人槽」：见 spawnPiranhaPlants 的说明（本工程无出屏释放，
+        // 计入槽位会让 8-4 这类多管关卡的敌人彻底投放不出来）。
+        int slotsUsed = 0;
+        for (Enemy e : enemies) {
+            if (!(e instanceof PiranhaPlant)) {
+                slotsUsed++;
+            }
+        }
         int rightEdgePx = camera.leftBound() + 256;   // 屏幕宽 256px
         int rightPage = rightEdgePx >>> 8;
         int rightX = rightEdgePx & 0xff;
@@ -772,8 +860,36 @@ public class World {
             case EnemySpawner.GREEN_KOOPA -> new Koopa(px, s.y, Koopa.Kind.GREEN);
             case EnemySpawner.RED_KOOPA -> new Koopa(px, s.y, Koopa.Kind.RED);
             case EnemySpawner.BUZZY_BEETLE -> new Koopa(px, s.y, Koopa.Kind.BUZZY);
+            // 飞龟三变体：asm:9101-9103 EnemyMovementSubs 的 $0e/$0f/$10 三支。
+            // 地形不进构造器——Paratroopa 在 step(World) 里自己取 w.tileMap。
+            case EnemySpawner.GREEN_PARATROOPA_JUMP ->
+                    new Paratroopa(px, s.y, Paratroopa.Kind.GREEN_JUMP);
+            case EnemySpawner.RED_PARATROOPA ->
+                    new Paratroopa(px, s.y, Paratroopa.Kind.RED_FLY);
+            case EnemySpawner.GREEN_PARATROOPA_FLY ->
+                    new Paratroopa(px, s.y, Paratroopa.Kind.GREEN_FLY);
+            // 岩浆泡：asm:8146-8149 的 InitPodoboo 会把纵向坐标覆盖成「画面下方」，
+            // 所以对象流里的 s.y 不参与（构造函数保留该参数只为口径统一）。
+            case EnemySpawner.PODOBOO -> new Podoboo(px, s.y);
             default -> null;
         };
+    }
+
+    /**
+     * 把 {@code old} 原地替换成 {@code neu}，用于「踩飞龟 → 掉翅膀变行走龟」。
+     *
+     * <p>原版是同一槽位的 {@code Enemy_ID} 直接改号（asm:11521 {@code EnemyStomped}
+     * 的降级分支），不需要新建对象。本作每种敌人是独立类，只能换实例。
+     *
+     * <p>用 {@link List#set} 而不是删+加：{@link Enemy#stomp(World)} 是从
+     * 敌人列表的遍历里回调进来的，结构性修改会抛
+     * {@code ConcurrentModificationException}。
+     */
+    public void replaceEnemy(Enemy old, Enemy neu) {
+        int i = enemies.indexOf(old);
+        if (i >= 0) {
+            enemies.set(i, neu);
+        }
     }
 
     /**
@@ -2429,6 +2545,10 @@ public class World {
         camera = new Camera(level.scrollLockType());
         enemySpawner = new EnemySpawner(enemyData(level), level.world());
         enemies.clear();
+        // 食人花不来自敌人对象流（见 spawnPiranhaPlants 的说明），上面那句 clear()
+        // 会把它们一起清掉；重载关卡时必须照构造器的做法重新按管位种回去，
+        // 否则有竖管的关卡死一次后整关的花就永久消失了。
+        spawnPiranhaPlants(level);
 
         // 死亡曲（DIE）是一次性的，播完就静音；复活必须把区域 BGM 换回来，
         // 否则「死一次之后背景音乐就没了」。原版进关卡时由 LoadAreaPointer /

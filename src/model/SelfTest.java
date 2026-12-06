@@ -51,6 +51,10 @@ public final class SelfTest {
         coinTileAllLevels();
         fireballThrowing();
         koopaVariants();
+        paratroopaVariants();
+        podoboo();
+        piranhaPlants();
+        enemyCoverage();
 
         System.exit(Asserts.summary());
     }
@@ -3053,9 +3057,14 @@ public final class SelfTest {
                     String.valueOf(red));
             Asserts.that("$02 解出铁头", buzzy instanceof Koopa k && k.kind() == Koopa.Kind.BUZZY,
                     String.valueOf(buzzy));
+            Asserts.that("$0c 解出岩浆泡",
+                    World.createEnemy(new EnemySpawner.Spawn(EnemySpawner.PODOBOO, 0, 0))
+                            instanceof Podoboo,
+                    "PODOBOO 应解出 Podoboo");
             Asserts.that("尚未实现的对象号仍返回 null（不静默造出错误的敌人）",
-                    World.createEnemy(new EnemySpawner.Spawn(EnemySpawner.PODOBOO, 0, 0)) == null,
-                    "PODOBOO 应尚未实现");
+                    // $05 = HammerBro，仍属待实现的低频批（docs/06）
+                    World.createEnemy(new EnemySpawner.Spawn(0x05, 0, 0)) == null,
+                    "$05 HammerBro 应尚未实现");
         }
 
         // 2. 铁头：抗火 + 矮判定盒
@@ -3078,6 +3087,118 @@ public final class SelfTest {
         // 4. 红龟走到平台边缘转身，绿龟掉下去
         Asserts.eq("红龟在平台边缘转身（不坠落）", ledgeWalk(Koopa.Kind.RED), "turned");
         Asserts.eq("绿龟在平台边缘直接掉下去", ledgeWalk(Koopa.Kind.GREEN), "fell");
+    }
+
+    /**
+     * 飞龟三变体：对象号映射、三种运动、踩掉翅膀降级成行走龟。
+     *
+     * <p>asm 依据：分派表 asm:9101-9103 给 {@code $0e/$0f/$10} 分别指
+     * {@code MoveJumpingEnemy}/{@code ProcMoveRedPTroopa}/{@code MoveFlyGreenPTroopa}；
+     * 中心位置 asm:8215-8222 {@code InitRedPTroopa}；踩踏降级 asm:11521 附近。
+     */
+    private static void paratroopaVariants() {
+        System.out.println("[Enemy] 飞龟三变体（跳绿/红飞/飞绿）");
+
+        // 1. 对象号 → 实现/变体
+        {
+            Enemy jump = World.createEnemy(
+                    new EnemySpawner.Spawn(EnemySpawner.GREEN_PARATROOPA_JUMP, 0, 0));
+            Enemy red = World.createEnemy(
+                    new EnemySpawner.Spawn(EnemySpawner.RED_PARATROOPA, 0, 0));
+            Enemy fly = World.createEnemy(
+                    new EnemySpawner.Spawn(EnemySpawner.GREEN_PARATROOPA_FLY, 0, 0));
+            Asserts.that("$0e 解出跳绿龟",
+                    jump instanceof Paratroopa p && p.kind() == Paratroopa.Kind.GREEN_JUMP,
+                    String.valueOf(jump));
+            Asserts.that("$0f 解出红飞龟",
+                    red instanceof Paratroopa p && p.kind() == Paratroopa.Kind.RED_FLY,
+                    String.valueOf(red));
+            Asserts.that("$10 解出飞绿龟",
+                    fly instanceof Paratroopa p && p.kind() == Paratroopa.Kind.GREEN_FLY,
+                    String.valueOf(fly));
+            Asserts.eq("飞龟碰撞盒高 24", new Paratroopa(0, 0, Paratroopa.Kind.GREEN_JUMP).boxHeight(),
+                    Paratroopa.BOX_H);
+        }
+
+        World w = new World(emptyLevel());
+
+        // 2. 红飞龟：不横向移动，只围绕中心上下摆
+        {
+            int spawnPy = 100;              // < $80 → 中心 = 出生 + 48（asm:8216）
+            Paratroopa red = new Paratroopa(0, spawnPy, Paratroopa.Kind.RED_FLY);
+            int minPy = Integer.MAX_VALUE;
+            int maxPy = Integer.MIN_VALUE;
+            boolean movedHorizontally = false;
+            for (int i = 0; i < 240; i++) {
+                red.step(w);
+                int py = Fixed.px(red.y());
+                minPy = Math.min(minPy, py);
+                maxPy = Math.max(maxPy, py);
+                movedHorizontally |= red.x() != 0;
+            }
+            Asserts.that("红飞龟不横向移动（ProcMoveRedPTroopa 不调横向移动子程序）",
+                    !movedHorizontally, "x 变了");
+            Asserts.that("红飞龟确实上下摆（振幅 > 50px）", maxPy - minPy > 50,
+                    "振幅=" + (maxPy - minPy));
+        }
+
+        // 3. 跳绿龟：落地后重新弹起（不是贴地不动）
+        {
+            TileMap map = new TileMap(20, 16);
+            for (int tx = 0; tx < 20; tx++) {
+                map.setTile(tx, 12, 1, TileMap.Collision.SOLID);
+            }
+            World gw = new World(new Level(1, 1, Level.Background.OVERWORLD,
+                    Camera.ScrollLock.NONE, Level.Exit.FLAGPOLE, false,
+                    0, java.util.List.<byte[]>of(), map));
+            int groundPy = Tuning.STATUS_BAR_HEIGHT + 12 * 16;
+            Paratroopa jumper = new Paratroopa(8 * 16 * Fixed.PIXEL,
+                    groundPy - Paratroopa.BOX_H, Paratroopa.Kind.GREEN_JUMP);
+            int minPy = Integer.MAX_VALUE;
+            int maxPy = Integer.MIN_VALUE;
+            for (int i = 0; i < 180; i++) {
+                jumper.step(gw);
+                int py = Fixed.px(jumper.y());
+                minPy = Math.min(minPy, py);
+                maxPy = Math.max(maxPy, py);
+            }
+            Asserts.that("跳绿龟落地后重新弹起（弹跳高度 > 30px）", maxPy - minPy > 30,
+                    "振幅=" + (maxPy - minPy));
+            Asserts.that("跳绿龟不会掉到地面以下", maxPy <= groundPy - Paratroopa.BOX_H,
+                    "maxPy=" + maxPy + " groundTop=" + (groundPy - Paratroopa.BOX_H));
+        }
+
+        // 4. 飞绿龟：一侧走满 152 帧才反向（asm:9421 XMoveCntr_GreenPTroopa）
+        {
+            Paratroopa fly = new Paratroopa(0, 80, Paratroopa.Kind.GREEN_FLY);
+            int firstVx = fly.vx();
+            int flippedAt = -1;
+            for (int i = 1; i <= 400; i++) {
+                fly.step(w);
+                if (flippedAt < 0 && fly.vx() == -firstVx) {
+                    flippedAt = i;
+                }
+            }
+            Asserts.eq("飞绿龟第 152 帧反向（19 步 × 4 帧 × 2 来回）", flippedAt, 152);
+        }
+
+        // 5. 踩飞龟 = 掉翅膀降级成同色行走龟，且原位替换（列表长度不变）
+        {
+            Paratroopa green = new Paratroopa(0, 0, Paratroopa.Kind.GREEN_FLY);
+            Paratroopa red = new Paratroopa(0, 0, Paratroopa.Kind.RED_FLY);
+            w.enemies.clear();
+            w.enemies.add(green);
+            w.enemies.add(red);
+            green.stomp(w);
+            red.stomp(w);
+            Asserts.eq("踩飞龟后列表长度不变（原地替换，不是删+加）", w.enemies.size(), 2);
+            Asserts.that("飞绿龟踩后变绿龟",
+                    w.enemies.get(0) instanceof Koopa k && k.kind() == Koopa.Kind.GREEN,
+                    String.valueOf(w.enemies.get(0)));
+            Asserts.that("红飞龟踩后变红龟",
+                    w.enemies.get(1) instanceof Koopa k && k.kind() == Koopa.Kind.RED,
+                    String.valueOf(w.enemies.get(1)));
+        }
     }
 
     /**
@@ -3114,5 +3235,448 @@ public final class SelfTest {
             }
         }
         return "neither";
+    }
+
+    /**
+     * 岩浆泡（Podoboo，对象号 {@code $0c}）：只上下窜、周期取自伪随机寄存器、
+     * 不可踩也不可杀。
+     *
+     * <p>asm 依据：asm:8145 {@code InitPodoboo}（Y 设成「页 2 / 低字节 2」、计时器 {@code $01}、
+     * 状态清 0，<b>不初始化 Y_Speed</b>）、asm:9188 {@code MovePodoboo}（计时器为 0 就重设位置、
+     * 上抛 {@code $f9}＝−7、把计时器设成 {@code (LSFR & $0f) | $06}）、asm:7643
+     * {@code MoveJ_EnemyVertically}（力 {@code $1c}、限速 {@code $03}）、
+     * asm:796-800（{@code EnemyIntervalTimer} 每 {@code $14} 帧才减 1）。
+     */
+    private static void podoboo() {
+        System.out.println("[Enemy] 岩浆泡（Podoboo $0c）");
+
+        // 1. 初值：出生在屏幕下沿之外、静止、计时器 1 个间隔次
+        {
+            Podoboo p = new Podoboo(0x60 * Fixed.PIXEL, 200);
+            Asserts.eq("出生 y 在屏幕下沿之外（等效页绕回后 258）",
+                    Fixed.px(p.y()), Podoboo.START_Y);
+            Asserts.eq("出生时纵向速度为 0（InitPodoboo 不设 Y_Speed）", p.vy(), 0);
+            Asserts.eq("出生计时器 = 1 个间隔次", p.timer(), Podoboo.INIT_TIMER);
+            Asserts.eq("不横向移动", p.vx(), 0);
+            Asserts.that("不可踩（踩上去也算受伤）", !p.stompable(), "stompable=true");
+            Asserts.that("免疫火球（asm:11168 ChkOtherEnemies 跳过 Podoboo）",
+                    p.fireballProof(), "fireballProof=false");
+        }
+
+        // 2. 跑 900 帧量起跳时机、上抛峰值、周期
+        World w = podobooWorld();
+        Podoboo p = new Podoboo(0x60 * Fixed.PIXEL, 200);
+        w.enemies.add(p);
+        int minPy = Integer.MAX_VALUE;
+        int lastTimer = p.timer();
+        int firstJump = -1;
+        final int FRAMES_PER_INTERVAL_TICK = World.INTERVAL_TIMER_CTRL + 1;   // $14 数到 0 = 21 帧
+        int lastJump = -1;
+        boolean periodOk = true;
+        int periodCount = 0;
+        String periods = "";
+        for (int f = 0; f < 900; f++) {
+            w.step(Input.NONE);
+            minPy = Math.min(minPy, Fixed.px(p.y()));
+            if (firstJump < 0 && Fixed.px(p.y()) < Podoboo.START_Y) {
+                firstJump = f;                // 起跳那一帧 y 立刻上移 7px
+            }
+            if (p.timer() > lastTimer) {      // 计时器被重设 = 一次新的起跳
+                if (lastJump >= 0) {
+                    int gap = f - lastJump;
+                    periodCount++;
+                    periods += gap + " ";
+                    // 周期 = 21 帧 × 计时器值（控制值从 $14 数到 0 共 $15 = 21 帧才减 1），
+                    // 而 (n & $0f) | $06 只可能是 6/7/14/15。
+                    if (gap % FRAMES_PER_INTERVAL_TICK != 0) {
+                        periodOk = false;
+                    }
+                    int ticks = gap / FRAMES_PER_INTERVAL_TICK;
+                    if (ticks != 6 && ticks != 7 && ticks != 14 && ticks != 15) {
+                        periodOk = false;
+                    }
+                }
+                lastJump = f;
+            }
+            lastTimer = p.timer();
+        }
+        // 间隔计时器从 $14 起算，出生后第一次到期在第 20 帧，故首跳不超过 21 帧。
+        Asserts.that("首次起跳在出生后 21 帧内（计时器 1 个间隔次）",
+                firstJump >= 0 && firstJump <= FRAMES_PER_INTERVAL_TICK, "首跳帧=" + firstJump);
+        // 上抛距离 = Σ|v|（v 取 −7…−1，每档约 256/28 帧）≈ 228px；
+        // 原版从页 2 起跳、绘制只用低字节，落点同样是屏幕 y≈30。
+        Asserts.that("上抛峰值落在状态栏下沿附近（y∈[26,34]）",
+                minPy >= 26 && minPy <= 34, "峰值 y=" + minPy);
+        Asserts.that("900 帧内至少起跳 4 次", periodCount >= 4, "次数=" + periodCount);
+        Asserts.that("每次起跳间隔都是 21 帧 × {6,7,14,15}（LSFR 低位 | $06）",
+                periodOk, "实测间隔=" + periods);
+        // 下行限速 3px/帧：下落段任何一帧的位移不得超过它
+        Asserts.that("下落限速 ≤ 3px/帧", p.vy() <= Podoboo.MAX_FALL * Fixed.PIXEL,
+                "vy=" + Fixed.px(p.vy()));
+
+        // 3. 撞上玩家只判受伤（不是被踩），岩浆泡自己不受影响
+        World hw = podobooWorld();
+        hw.player.form = Player.Form.BIG;
+        Podoboo near = new Podoboo(hw.player.x, 200);
+        hw.enemies.add(near);
+        int guard = 0;
+        while (hw.gameEngineSubroutine != World.SUB_PLAYER_INJURY_BLINK && guard < 200) {
+            hw.step(Input.NONE);
+            guard++;
+        }
+        Asserts.eq("岩浆泡窜上来撞到玩家 → 受伤子程序（asm:11341 InjurePlayer）",
+                hw.gameEngineSubroutine, World.SUB_PLAYER_INJURY_BLINK);
+        Asserts.that("岩浆泡没被踩死", near.alive(), "岩浆泡消失了");
+    }
+
+    /**
+     * asm:597-622 的 {@code Enemy_ID} 全表：第二字节低 6 位落在这些值上才算敌人，
+     * 落在 {@code $2e-$36} 是特殊对象（道具、旗、炮台…），不算敌人。
+     */
+    private static final java.util.Map<Integer, String> ENEMY_ID_NAMES = new java.util.LinkedHashMap<>();
+
+    static {
+        ENEMY_ID_NAMES.put(0x00, "GreenKoopa");
+        ENEMY_ID_NAMES.put(0x02, "BuzzyBeetle");
+        ENEMY_ID_NAMES.put(0x03, "RedKoopa");
+        ENEMY_ID_NAMES.put(0x05, "HammerBro");
+        ENEMY_ID_NAMES.put(0x06, "Goomba");
+        ENEMY_ID_NAMES.put(0x07, "Blooper");
+        ENEMY_ID_NAMES.put(0x08, "BulletBill");
+        ENEMY_ID_NAMES.put(0x09, "TallEnemy");
+        ENEMY_ID_NAMES.put(0x0a, "GreyCheep");
+        ENEMY_ID_NAMES.put(0x0b, "RedCheep");
+        ENEMY_ID_NAMES.put(0x0c, "Podoboo");
+        ENEMY_ID_NAMES.put(0x0d, "PiranhaPlant");
+        ENEMY_ID_NAMES.put(0x0e, "GrnParaJump");
+        ENEMY_ID_NAMES.put(0x0f, "RedParatroopa");
+        ENEMY_ID_NAMES.put(0x10, "GrnParaFly");
+        ENEMY_ID_NAMES.put(0x11, "Lakitu");
+        ENEMY_ID_NAMES.put(0x12, "Spiny");
+        ENEMY_ID_NAMES.put(0x14, "FlyingCheep");
+        ENEMY_ID_NAMES.put(0x15, "BowserFlame");
+        ENEMY_ID_NAMES.put(0x16, "Fireworks");
+        ENEMY_ID_NAMES.put(0x17, "BBill_CCheep_Frenzy");
+        ENEMY_ID_NAMES.put(0x18, "Stop_Frenzy");
+        ENEMY_ID_NAMES.put(0x2d, "Bowser");
+    }
+
+    /**
+     * 纯词法遍历一条敌人对象流，统计「每个敌人号出现几次」。
+     *
+     * <p>与 {@link EnemySpawner#next} 的区别：这里不模拟屏幕窗口和槽数上限，
+     * 只是把整条流从头读到 {@code $ff}，用于「实现覆盖率」这类**全关卡静态度量**。
+     * 语义严格照 asm：
+     * <ul>
+     *   <li>行 {@code $0e}（区域指针）消费 <b>3</b> 字节（asm:8048 {@code Inc3B}）；</li>
+     *   <li>行 {@code $0f}（页控制）消费 2 字节；</li>
+     *   <li>组码 {@code $37-$3e} 展开成 2 或 3 只 Goomba / 绿龟（asm:8756）。</li>
+     * </ul>
+     */
+    private static java.util.Map<Integer, Integer> censusEnemyIds(byte[] data) {
+        java.util.Map<Integer, Integer> out = new java.util.TreeMap<>();
+        int i = 0;
+        while (i < data.length) {
+            int b0 = data[i] & 0xff;
+            if (b0 == 0xff) {
+                break;
+            }
+            int row = b0 & 0x0f;
+            if (i + 1 >= data.length) {
+                break;
+            }
+            int b1 = data[i + 1] & 0xff;
+            if (row == 0x0e) {           // 区域指针：3 字节
+                i += (i + 2 < data.length) ? 3 : 2;
+                continue;
+            }
+            if (row == 0x0f) {           // 页控制：2 字节
+                i += 2;
+                continue;
+            }
+            int id = b1 & 0x3f;
+            if (id >= 0x37 && id < 0x3f) {   // 成组敌人
+                int diff = id - 0x37;
+                int real = (diff < 4) ? 0x06 : 0x00;
+                int n = ((diff & 0x01) != 0) ? 3 : 2;
+                out.merge(real, n, Integer::sum);
+            } else if (ENEMY_ID_NAMES.containsKey(id)) {
+                out.merge(id, 1, Integer::sum);
+            }
+            i += 2;
+        }
+        return out;
+    }
+
+    /**
+     * 敌人实现覆盖率：把 {@code createEnemy} 的真实分派结果与 32 关对象流对齐。
+     *
+     * <p>这条测试专门防两类历史 bug：
+     * <ol>
+     *   <li>某个对象号明明实现了，度量工具（或人）仍把它算成「丢失」——
+     *       本次就是 {@code $0c} Podoboo 被漏在「已实现」清单外；</li>
+     *   <li>某个对象号出现在关卡里却既没实现、也没登记，被 {@code default->null} 静默丢弃。</li>
+     * </ol>
+     * 关键点：已实现集合<b>从 {@code createEnemy} 现算</b>，不是手抄常量，
+     * 所以实现一变，断言立刻逼着更新对照表，不可能像旧扫描器那样长期失真。
+     */
+    private static void enemyCoverage() {
+        System.out.println("[Coverage] 敌人对象号实现覆盖率");
+
+        // 1. createEnemy 现算的已实现集合（$0d 食人花不走对象流，见 spawnPiranhaPlants）
+        java.util.Set<Integer> implemented = new java.util.TreeSet<>();
+        for (int id = 0x00; id <= 0x3f; id++) {
+            if (World.createEnemy(new EnemySpawner.Spawn(id, 0, 0)) != null) {
+                implemented.add(id);
+            }
+        }
+        java.util.Set<Integer> expectedImplemented =
+                new java.util.TreeSet<>(java.util.List.of(0x00, 0x02, 0x03, 0x06, 0x0c, 0x0e, 0x0f, 0x10));
+        Asserts.that("createEnemy 已实现的敌人号 = 对照表（新增敌人要记得同步）",
+                implemented.equals(expectedImplemented),
+                "expected=" + hex(expectedImplemented) + " actual=" + hex(implemented));
+        Asserts.that("$0d 食人花不由 createEnemy 产生（走画管流程）",
+                !implemented.contains(0x0d), "$0d 竟出现在 createEnemy 分派里");
+
+        // 2. 扫描 32 关对象流，统计出现次数
+        java.util.Map<Integer, Integer> census = new java.util.TreeMap<>();
+        int levelsScanned = 0;
+        for (int w = 1; w <= 8; w++) {
+            for (int s = 1; s <= 4; s++) {
+                Level lv;
+                try {
+                    lv = LevelLoader.load(w, s);
+                } catch (RuntimeException e) {
+                    continue;
+                }
+                java.util.List<byte[]> raw = lv.rawObjectTable();
+                if (raw.size() < 2) {
+                    continue;
+                }
+                levelsScanned++;
+                for (java.util.Map.Entry<Integer, Integer> e : censusEnemyIds(raw.get(1)).entrySet()) {
+                    census.merge(e.getKey(), e.getValue(), Integer::sum);
+                }
+            }
+        }
+        Asserts.eq("扫到 32 关", levelsScanned, 32);
+        Asserts.that("食人花 $0d 从不出现在对象流里（只能靠管位生成）",
+                !census.containsKey(0x0d), "对象流里竟有 $0d");
+
+        // 3. 出现但未实现 = 已知缺口清单，必须一字不差
+        java.util.Set<Integer> missing = new java.util.TreeSet<>(census.keySet());
+        missing.removeAll(implemented);
+        java.util.Set<Integer> knownMissing = new java.util.TreeSet<>(
+                java.util.List.of(0x05, 0x07, 0x11, 0x15, 0x17, 0x2d));
+        Asserts.that("32 关里出现的未实现敌人号 = 已知缺口清单（多一个少一个都要改这里）",
+                missing.equals(knownMissing),
+                "expected=" + hex(knownMissing) + " actual=" + hex(missing));
+
+        // 4. 已实现的不许再挂在缺口清单里（$0c 那次就是栽在这一条）
+        java.util.Set<Integer> stale = new java.util.TreeSet<>(knownMissing);
+        stale.retainAll(implemented);
+        Asserts.that("缺口清单里没有「其实已实现」的过期项", stale.isEmpty(),
+                "过期项=" + hex(stale));
+
+        // 5. 覆盖率数字（供 docs 记录）
+        int total = 0;
+        int lost = 0;
+        for (java.util.Map.Entry<Integer, Integer> e : census.entrySet()) {
+            total += e.getValue();
+            if (!implemented.contains(e.getKey())) {
+                lost += e.getValue();
+            }
+        }
+        Asserts.that("对象流敌人总数 > 0（否则度量没生效）", total > 0, "total=" + total);
+        System.out.printf("  覆盖率：敌人对象 %d 个，已实现 %d，未实现 %d（%.1f%%）%n",
+                total, total - lost, lost, total == 0 ? 0 : 100.0 * lost / total);
+    }
+
+    private static String hex(java.util.Set<Integer> ids) {
+        StringBuilder sb = new StringBuilder("[");
+        for (int id : ids) {
+            if (sb.length() > 1) {
+                sb.append(',');
+            }
+            sb.append(String.format("$%02x", id));
+        }
+        return sb.append(']').toString();
+    }
+
+    /**
+     * 只有一行地面的手工关卡：可按需带若干「可进入竖管」位置，
+     * 供食人花生成/复活用例使用。
+     *
+     * <p>{@code world}/{@code stage} 是刻意参数化的：{@code spawnPiranhaPlants}
+     * 对 1-1 有硬编码豁免（asm:3851-3853），必须能在 1-1 与非 1-1 之间切换才能验到。
+     */
+    private static World pipeWorld(int world, int stage, AreaDecoder.PipeSpot... pipes) {
+        TileMap map = new TileMap(64, 13);
+        for (int c = 0; c < map.width(); c++) {
+            map.setTile(c, 12, 0x25, TileMap.Collision.SOLID);
+        }
+        Level lv = new Level(world, stage, Level.Background.OVERWORLD,
+                model.Camera.ScrollLock.NONE, Level.Exit.FLAGPOLE, false,
+                400, 0, java.util.List.<byte[]>of(), map, java.util.List.of(pipes));
+        return new World(lv);
+    }
+
+    private static int countPiranha(World w) {
+        int n = 0;
+        for (Enemy e : w.enemies) {
+            if (e instanceof PiranhaPlant) {
+                n++;
+            }
+        }
+        return n;
+    }
+
+    private static void piranhaPlants() {
+        System.out.println("[Enemy] 食人花（PiranhaPlant $0d）");
+
+        // 1. 从管位生成：X 居中到 2 列宽管中间、Y 取管口行（含状态栏偏移）
+        {
+            World w = pipeWorld(4, 1, new AreaDecoder.PipeSpot(20, 10));
+            Asserts.eq("每根可进入的管长一朵花", countPiranha(w), 1);
+            PiranhaPlant p = null;
+            for (Enemy e : w.enemies) {
+                if (e instanceof PiranhaPlant) {
+                    p = (PiranhaPlant) e;
+                }
+            }
+            Asserts.that("管上真的建出了花", p != null, "没找到 PiranhaPlant");
+            // asm:3862-3865：X = 管首列 ×16 再 +8
+            Asserts.eq("花的 X 落在管正中（列 20 → 328px）",
+                    Fixed.px(p.x()), 20 * 16 + 8);
+            // asm:4312 GetAreaObjYPosition：管口行 ×16 + 状态栏 32px
+            Asserts.eq("花的最低点 = 管口行 ×16 + 32（行 10 → 192px）",
+                    Fixed.px(p.y()), 10 * 16 + Tuning.STATUS_BAR_HEIGHT);
+            Asserts.eq("管口 Y 与最低点一致", p.pipeTopPx(), p.y() / Fixed.PIXEL);
+            Asserts.that("出生姿态是「缩在管内」，尚未露出",
+                    !p.risen(), "一出生就 risen");
+            Asserts.eq("初速向下（asm:8816 $01）", p.vy(), Fixed.PIXEL);
+            Asserts.that("上升方向标志初始为「向下」", !p.rising(), "一开始就在上升");
+            Asserts.that("不可踩（asm:11341 碰到就受伤）", !p.stompable(), "stompable=true");
+            Asserts.that("怕火球（asm:11163 豁免名单里没有 $0d）",
+                    !p.fireballProof(), "fireballProof=true");
+        }
+
+        // 2. 1-1 永远不长花（asm:3851-3853 AreaNumber | WorldNumber 为 0 就跳过）
+        {
+            World w = pipeWorld(1, 1, new AreaDecoder.PipeSpot(20, 10),
+                    new AreaDecoder.PipeSpot(40, 10));
+            Asserts.eq("1-1 有管也不长花", countPiranha(w), 0);
+        }
+
+        // 3. 没有可进入的管就没有花；（世界号/关号非 1-1 时管数决定花数）
+        {
+            Asserts.eq("无管 → 无花", countPiranha(pipeWorld(4, 1)), 0);
+            Asserts.eq("两根管 → 两朵花",
+                    countPiranha(pipeWorld(4, 1,
+                            new AreaDecoder.PipeSpot(10, 10),
+                            new AreaDecoder.PipeSpot(30, 8))), 2);
+        }
+
+        // 4. 升降：玩家离得远才冒头，正好升 24px（$18），并且是逐帧挪不是瞬移
+        {
+            World w = pipeWorld(4, 1, new AreaDecoder.PipeSpot(20, 10));
+            PiranhaPlant p = null;
+            for (Enemy e : w.enemies) {
+                if (e instanceof PiranhaPlant) {
+                    p = (PiranhaPlant) e;
+                }
+            }
+            int downPx = Fixed.px(p.y());
+            for (int f = 0; f < 20; f++) {
+                w.step(Input.NONE);
+            }
+            Asserts.that("升到顶之前不会瞬移（20 帧后仍未露出）",
+                    !p.risen(), "20 帧内就到顶了，说明没按隔帧 1px 挪");
+            int steps = 20;
+            while (!p.risen() && steps < 300) {
+                w.step(Input.NONE);
+                steps++;
+            }
+            Asserts.that("玩家离得远时花会冒出头来", p.risen(), "300 帧都没升起来");
+            Asserts.eq("升幅正好 = $18（24px，花自身高度）",
+                    downPx - Fixed.px(p.y()), PiranhaPlant.RISE);
+            Asserts.eq("到顶后进入静止计时（asm:10627-10630 $40）",
+                    p.timer(), PiranhaPlant.REST_FRAMES);
+            Asserts.that("到顶时方向标志为「向上」", p.rising(), "到顶了却不在上升状态");
+        }
+
+        // 5. 玩家贴管子时花不冒头（asm:10589-10599，横向距离 < $21 直接返回）
+        {
+            // 花放在列 2 → 中心 48px，与玩家出生点（列 0x28=40px，中心 48px）几乎重合
+            World w = pipeWorld(4, 1, new AreaDecoder.PipeSpot(2, 10));
+            PiranhaPlant p = null;
+            for (Enemy e : w.enemies) {
+                if (e instanceof PiranhaPlant) {
+                    p = (PiranhaPlant) e;
+                }
+            }
+            int downPx = Fixed.px(p.y());
+            for (int f = 0; f < 200; f++) {
+                w.step(Input.NONE);
+            }
+            Asserts.that("玩家站在管口附近时花一直缩着不冒头",
+                    !p.risen(), "玩家就在旁边，花却升起来了");
+            Asserts.eq("不冒头时停在最低点不动", Fixed.px(p.y()), downPx);
+        }
+
+        // 6. 被火球/龟壳打死：先把 Y 加 $18 让它缩回管内再消失（asm:11176-11181）
+        {
+            World w = pipeWorld(4, 1, new AreaDecoder.PipeSpot(20, 10));
+            PiranhaPlant p = null;
+            for (Enemy e : w.enemies) {
+                if (e instanceof PiranhaPlant) {
+                    p = (PiranhaPlant) e;
+                }
+            }
+            for (int f = 0; f < 60; f++) {
+                w.step(Input.NONE);
+            }
+            int beforePx = Fixed.px(p.y());
+            p.kill(w);
+            Asserts.that("被打死后不再是存活状态", !p.alive(), "alive 仍为 true");
+            Asserts.eq("死亡时下移 $18 缩回管内（不是原地消失）",
+                    Fixed.px(p.y()) - beforePx, PiranhaPlant.RISE);
+            w.step(Input.NONE);
+            Asserts.eq("死掉的花会被移出敌人列表", countPiranha(w), 0);
+        }
+
+        // 7. 回归：死亡重载后食人花必须重新种回去
+        //    历史 bug：respawn() 里 enemies.clear() 后漏调 spawnPiranhaPlants，
+        //    有竖管的关卡死一次后整关的花永久消失。
+        {
+            World w = pipeWorld(4, 1,
+                    new AreaDecoder.PipeSpot(10, 10),
+                    new AreaDecoder.PipeSpot(30, 8));
+            Asserts.eq("复活前两朵花在位", countPiranha(w), 2);
+            w.respawn();
+            Asserts.eq("死亡重载后食人花被重新种回去（回归 bug）",
+                    countPiranha(w), 2);
+            // 1-1 的重载也不能凭空长出花
+            World w11 = pipeWorld(1, 1, new AreaDecoder.PipeSpot(20, 10));
+            w11.respawn();
+            Asserts.eq("1-1 重载后仍然不长花", countPiranha(w11), 0);
+        }
+    }
+
+    /**
+     * 只有一行地面的手工城堡关：给岩浆泡这类不看地形的敌人用。
+     *
+     * <p>{@code timeLimit} 必须给正数：给 0 会让计数一帧就归零、当场判死
+     * （见 {@link #emptyLevel()} 只能用于不跑帧的用例）。
+     */
+    private static World podobooWorld() {
+        TileMap map = new TileMap(32, 13);
+        for (int c = 0; c < map.width(); c++) {
+            map.setTile(c, 12, 0x25, TileMap.Collision.SOLID);
+        }
+        Level lv = new Level(3, 4, Level.Background.CASTLE,
+                model.Camera.ScrollLock.NONE, Level.Exit.AXE, false,
+                400, java.util.List.<byte[]>of(), map);
+        return new World(lv);
     }
 }

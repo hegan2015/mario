@@ -68,7 +68,10 @@ public final class MarioGame extends JPanel {
     /** 键盘采样结果，由 UI 线程写、逻辑线程读。 */
     private volatile boolean left, right, up, down, run, jump;
 
-    /** 「确认」键（回车），只用于 Game Over 后重开，不参与物理。 */
+    /**
+     * 「确认」键（回车），对应原版 Start 键：Game Over 后重开、游戏中暂停/取消暂停。
+     * 不参与物理。
+     */
     private volatile boolean confirm;
 
     /** 上一次定时器回调的时间戳（纳秒）。 */
@@ -76,6 +79,25 @@ public final class MarioGame extends JPanel {
 
     /** 上一帧是否按着「确认键」（Game Over 后重开用，取按下沿避免连发）。 */
     private boolean prevConfirm;
+
+    /**
+     * 暂停标志（需求 S-07），对应原版 {@code GamePauseStatus} 的 bit0。
+     *
+     * <p>置位时 {@link #tick} 不再推进 World——原版是主循环跳过
+     * {@code OperModeExecutionTree}（asm:840-843），且连计时器递减那一段也一起跳过
+     * （asm:783-785），所以暂停时敌人、地形动画、倒计时全部停住。
+     */
+    private boolean paused;
+
+    /** 暂停去抖计数，对应原版 {@code GamePauseTimer}（asm:861-872）。 */
+    private int pauseTimer;
+
+    /**
+     * asm:871 {@code lda #$2b}：按下暂停键后 43 帧内不再响应。
+     *
+     * <p>没有这一条，按住 Start 不放会每帧翻一次暂停状态。
+     */
+    private static final int PAUSE_DEBOUNCE = 0x2b;
 
     /** 若逻辑曾抛出未核准异常，记下消息，用于在画面上显示。 */
     private volatile String blockedReason;
@@ -207,7 +229,8 @@ public final class MarioGame extends JPanel {
             case KeyEvent.VK_SHIFT -> run = pressed;
             // Z 或空格为跳跃
             case KeyEvent.VK_Z, KeyEvent.VK_SPACE -> jump = pressed;
-            // Game Over 后按回车重开（对应原版 GameOverMode 等 Start 键，asm:2978）
+            // 回车 = 原版 Start 键：Game Over 后重开（asm:2978），游戏中暂停/取消暂停
+            // （asm:865-879 读的就是 Start_Button）
             case KeyEvent.VK_ENTER -> confirm = pressed;
             default -> { }
         }
@@ -300,7 +323,16 @@ public final class MarioGame extends JPanel {
         long now = System.nanoTime();
         long elapsed = now - lastTickNanos;
         lastTickNanos = now;
+        tickWithElapsed(elapsed);
+    }
 
+    /**
+     * {@link #tick} 的主体，流逝时间由参数给出。
+     *
+     * <p>单独拆出来是为了自测：{@code tick()} 的帧数来自真实时钟，测试里连续调用
+     * 往往一步都推不动；显式给纳秒才能稳定地验「暂停时世界真的停住」。
+     */
+    void tickWithElapsed(long elapsed) {
         // Game Over 之后 World 自己停住（见 World#step），这里只等一次回车再重开。
         // gameComplete（打通 8 世界）不算——那条路径停在通关画面上，不重开。
         if (world.gameOver && !world.gameComplete) {
@@ -311,7 +343,19 @@ public final class MarioGame extends JPanel {
             repaint();
             return;
         }
+
+        // 暂停：原版 PauseRoutine（asm:852-883）每帧在游戏逻辑之前跑，
+        // 置位后本帧起就不再执行 OperModeExecutionTree（asm:840-843）。
+        // 这里同样在推进 World 之前返回，并且丢掉已累积的时间片：原版没有补帧，
+        // 停住就是停住；不清累加器的话，取消暂停的瞬间会一次性补跑一大段。
+        stepPause(confirm && !prevConfirm);
         prevConfirm = confirm;
+        if (paused) {
+            clock.reset();
+            repaint();
+            return;
+        }
+
 
         int steps = clock.advance(elapsed);
         Input in = new Input(left, right, up, down, run, jump);
@@ -323,6 +367,40 @@ public final class MarioGame extends JPanel {
             loadNextArea();
         }
         repaint();
+    }
+
+    /**
+     * 暂停状态机，对照 asm:852-883 {@code PauseRoutine}。
+     *
+     * <p>两个不能省的细节：
+     * <ul>
+     *   <li><b>去抖</b>：按下 Start 后 {@code GamePauseTimer=$2b}（43 帧），
+     *       这段时间内再按无效（asm:861-864）；</li>
+     *   <li><b>按下沿</b>：原版靠 {@code GamePauseStatus} 的 d7 位记住「这一下已处理过」，
+     *       d7 只在 Start 松开时清（asm:880-881），效果等价于按下沿触发。</li>
+     * </ul>
+     *
+     * @param edge 本帧是否为 Start 键的按下沿
+     */
+    void stepPause(boolean edge) {
+        if (pauseTimer > 0) {
+            pauseTimer--;
+            return;
+        }
+        if (!edge) {
+            return;
+        }
+        pauseTimer = PAUSE_DEBOUNCE;
+        paused = !paused;
+        // asm:875-876：进/出暂停都排一发暂停提示音，音高与长度取自 asm:15073-15088。
+        music.sfx().stop();             // asm:15066-15070 先清空其余音效缓冲
+        music.sfx().play("pause");
+        music.setPaused(paused);
+    }
+
+    /** 是否暂停（自测用）。 */
+    boolean paused() {
+        return paused;
     }
 
     /**
@@ -443,7 +521,7 @@ public final class MarioGame extends JPanel {
 
     public static void main(String[] args) {
         javax.swing.SwingUtilities.invokeLater(() -> {
-            window = new JFrame("SMB · ←→移动  Z/空格/↑跳跃  Shift跑  音乐:地面关");
+            window = new JFrame("SMB · ←→移动  Z/空格/↑跳跃  Shift跑  回车暂停  音乐:地面关");
             JFrame f = window;
             MarioGame game = new MarioGame();
             f.setContentPane(game);

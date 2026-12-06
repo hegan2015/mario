@@ -360,10 +360,12 @@ public final class AreaDecoder {
         public final int areaStyle;
         /** 旗杆所在列，没有旗杆时为 -1。 */
         public final int flagpoleColumn;
+        /** 可进入竖管的位置，供食人花生成用（asm:3844 {@code VerticalPipe}）。 */
+        public final List<PipeSpot> pipes;
 
         Result(TileMap tileMap, int widthTiles, int timerSetting, int playerEntrance,
                int terrainControl, int backgroundScenery, int foregroundScenery,
-               int areaStyle, int flagpoleColumn) {
+               int areaStyle, int flagpoleColumn, List<PipeSpot> pipes) {
             this.tileMap = tileMap;
             this.widthTiles = widthTiles;
             this.timerSetting = timerSetting;
@@ -373,6 +375,27 @@ public final class AreaDecoder {
             this.foregroundScenery = foregroundScenery;
             this.areaStyle = areaStyle;
             this.flagpoleColumn = flagpoleColumn;
+            this.pipes = pipes;
+        }
+    }
+
+    /**
+     * 一根竖管的位置。<b>只记可进入的管</b>（{@code IDX_PIPE_WARP}）。
+     *
+     * <p>依据 asm:3849-3861：食人花是在 {@code VerticalPipe} 里画管时顺带生成的，
+     * 位置在 2 列宽管的第一列；X 取该列 ×16 再 {@code +8} 居中、Y 取管口行 ×16
+     * 再加状态栏 32px（asm:4302 {@code GetAreaObjXPosition} / asm:4312
+     * {@code GetAreaObjYPosition}）。装饰管（{@code IDX_PIPE_DECO}）不长食人花。
+     */
+    public static final class PipeSpot {
+        /** 管的左列（2 列宽管的第一列）。 */
+        public final int column;
+        /** 管口所在瓦片行（{@code VerticalPipeData} 顶端那行）。 */
+        public final int row;
+
+        public PipeSpot(int column, int row) {
+            this.column = column;
+            this.row = row;
         }
     }
 
@@ -445,8 +468,16 @@ public final class AreaDecoder {
         }
         // 装饰最后写、只填仍空着的格：等价于原版每列「远景 → 前景 → 地形 → 对象」的覆盖顺序。
         renderScenery(map, backgroundScenery, foregroundScenery);
+        // 可进入的竖管：食人花的生成位就在这些管子上（asm:3849-3861）。
+        List<PipeSpot> pipes = new ArrayList<>();
+        for (Obj o : objects) {
+            if (o.index == IDX_PIPE_WARP) {
+                pipes.add(new PipeSpot(o.column, o.row));
+            }
+        }
         return new Result(map, width, timerSetting, playerEntrance,
-                terrainControl, backgroundScenery, foregroundScenery, areaStyle, flagpole);
+                terrainControl, backgroundScenery, foregroundScenery, areaStyle, flagpole,
+                List.copyOf(pipes));
     }
 
     /**

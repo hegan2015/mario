@@ -21,7 +21,8 @@ package model;
  * 这里按需求 R3.1 不抽敌人公共基类，只用一个枚举区分差异，避免把 180 行的
  * 行走/踩踏逻辑复制三份。
  *
- * <p><b>未实现</b>：飞龟（Paratroopa，{@code $0e/$0f/$10}）的跳跃与飞行。
+ * <p>飞龟（{@code $0e/$0f/$10}）不走这里，见 {@link Paratroopa}——它连「缩壳/踢壳」
+ * 都没有，踩一下只是掉翅膀变回行走龟。
  */
 public final class Koopa implements Enemy {
 

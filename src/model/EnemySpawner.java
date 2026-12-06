@@ -39,6 +39,12 @@ public final class EnemySpawner {
     public static final int RED_KOOPA = 0x03;
     /** Podoboo 岩浆泡（asm:608 {@code Podoboo = $0c}）。 */
     public static final int PODOBOO = 0x0c;
+    /** 跳绿龟 {@code $0e}：走 asm:9372 {@code MoveJumpingEnemy}，落地弹起。 */
+    public static final int GREEN_PARATROOPA_JUMP = 0x0e;
+    /** 红飞龟 {@code $0f}：走 asm:9378 {@code ProcMoveRedPTroopa}，原地上下摆。 */
+    public static final int RED_PARATROOPA = 0x0f;
+    /** 飞绿龟 {@code $10}：走 asm:9403 {@code MoveFlyGreenPTroopa}，左右往返。 */
+    public static final int GREEN_PARATROOPA_FLY = 0x10;
 
     /** 成组敌人的组码下界（asm:7984 {@code cmp #$37}）。 */
     private static final int GROUP_ID_MIN = 0x37;

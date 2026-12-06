@@ -13,8 +13,10 @@ import model.Goomba;
 import model.Item;
 import model.Koopa;
 import model.Level;
+import model.Paratroopa;
 import model.Player;
 import model.PlayerSprite;
+import model.Podoboo;
 import model.Tuning;
 import model.World;
 
@@ -349,6 +351,17 @@ public final class Renderer {
                 blit(img, buzzy ? EnemyArt.buzzy(phase) : EnemyArt.koopa(phase),
                         EnemyArt.W, buzzy ? EnemyArt.BUZZY_H : EnemyArt.KOOPA_H,
                         ex, ey, buzzy ? EnemyArt.BUZZY_PALETTE : koopaPalette(k));
+            } else if (e instanceof Paratroopa p) {
+                // 飞龟=带白翅的龟，盒子同为 16×24，用专用点阵（翅膀是它唯一的辨识特征）。
+                blit(img, EnemyArt.paratroopa(phase), EnemyArt.W, EnemyArt.KOOPA_H, ex, ey,
+                        p.kind() == Paratroopa.Kind.RED_FLY
+                                ? EnemyArt.KOOPA_RED_PALETTE
+                                : EnemyArt.KOOPA_PALETTE);
+            } else if (e instanceof Podoboo p) {
+                // 岩浆泡：同一张点阵，上升/下落靠上下翻转区分。
+                // 原版在 Enemy_Y_Speed >= 0（即不再上升）时置 VerticalFlipFlag。
+                blit(img, EnemyArt.podoboo(p.vy() >= 0), EnemyArt.W, EnemyArt.PODOBOO_H,
+                        ex, ey, EnemyArt.PODOBOO_PALETTE);
             } else {
                 blit(img, EnemyArt.goomba(phase), EnemyArt.W, EnemyArt.GOOMBA_H,
                         ex, ey, EnemyArt.GOOMBA_PALETTE);

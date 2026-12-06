@@ -37,6 +37,7 @@ public final class AudioSelfTest {
         switchingSongsHasNoResidue();
         sfxSharesChannelsWithMusic();
         romSfxTables();
+        pauseCueAndMusicFreeze();
 
         System.exit(Asserts.summary());
     }
@@ -666,6 +667,8 @@ public final class AudioSelfTest {
             {"fireworks", "32"}, {"powerup", "54"}, {"breakblock", "32"},
             {"bump", "10"}, {"fireball", "5"}, {"stomp", "14"}, {"kick", "14"},
             {"flagpole", "64"}, {"shrink", "47"},
+            // 暂停提示音：asm:15073 Squ1_SfxLenCounter=$2a → 42 帧
+            {"pause", "42"},
             // grow 系列由 Sfx_SecondaryCounter 驱动：停止那一帧只比较不写音，
             // 所以 handler 执行次数是 lenCounter*2，发声帧数少 1
             {"growpowerup", "32"}, {"growvine", "64"},
@@ -680,7 +683,6 @@ public final class AudioSelfTest {
             }
             Asserts.eq("音效 " + row[0] + " 时长（帧）", ticks, Integer.parseInt(row[1]));
         }
-
         // 换音节奏：1-up 每 8 帧一个音，8 帧内频率不应变
         Sfx s = new Sfx();
         s.play("oneup");
@@ -693,6 +695,70 @@ public final class AudioSelfTest {
         Asserts.eq("1-up 前 7 帧仍占通道", s.framesLeft(), 48 - 7);
         s.tick();
         Asserts.eq("1-up 第 8 帧后还剩 40 帧", s.framesLeft(), 40);
+    }
+
+    /**
+     * 暂停（需求 S-07）的音频面：提示音走方波1、双音交替；暂停期间音乐是「冻住」
+     * 而不是「播完」或「重置」。
+     *
+     * <p>对照 asm:15055-15098：进/出暂停各排一发暂停提示音，两段音高是周期
+     * {@code $44} 与 {@code $64}，每 6 帧换一次；同时 {@code SND_MASTERCTRL_REG} 清 0
+     * 关掉全部通道，唯独提示音自己（确实在方波1 上）再把声音打开。
+     * 音乐指针不动这一点很关键：用 {@code silence()} 实现暂停会把曲目 reset 掉，
+     * 取消暂停后听起来「从头开始」，与硬件不符。
+     */
+    private static void pauseCueAndMusicFreeze() {
+        System.out.println("[Audio] 暂停提示音与音乐冻结");
+
+        Asserts.eq("暂停提示音走方波1", channelOf("pause"), Sfx.CH_SQ1);
+
+        Sfx p = new Sfx();
+        p.play("pause");
+        int a = MusicData.periodOf(0x44);
+        int b = MusicData.periodOf(0x64);
+        Asserts.eq("暂停首音周期 $44", p.period(Sfx.CH_SQ1), a);
+        // 换音判定读的是「本帧开头的计数器值」，$2a 起第 7 帧才读到 $24
+        for (int i = 0; i < 7; i++) {
+            p.tick();
+        }
+        Asserts.eq("第 7 帧换到第二音 $64", p.period(Sfx.CH_SQ1), b);
+        for (int i = 0; i < 6; i++) {
+            p.tick();
+        }
+        Asserts.eq("第 13 帧回到第一音 $44", p.period(Sfx.CH_SQ1), a);
+        for (int i = 0; i < 6; i++) {
+            p.tick();
+        }
+        Asserts.eq("第 19 帧再换第二音 $64", p.period(Sfx.CH_SQ1), b);
+        Asserts.eq("暂停提示音还剩 23 帧", p.framesLeft(Sfx.CH_SQ1), 42 - 19);
+
+        MusicPlayer m = MusicPlayer.forSong(MusicPlayer.Song.AREA_UNDERGROUND);
+        for (int i = 0; i < 20; i++) {
+            m.tickFrame();
+        }
+        int posBefore = m.sq2Pos();
+        m.setPaused(true);
+        for (int i = 0; i < 30; i++) {
+            m.tickFrame();
+        }
+        Asserts.eq("暂停期间音乐指针不动", m.sq2Pos(), posBefore);
+        Asserts.that("暂停期间不会判成播完", !m.finished(), "暂停被判成播完");
+
+        short[] buf = new short[64];
+        m.render(buf, buf.length);
+        Asserts.that("暂停且无提示音时输出为零", allZero(buf), "暂停时配乐仍在发声");
+
+        m.sfx().play("pause");
+        m.render(buf, buf.length);
+        Asserts.that("暂停提示音仍能出声", !allZero(buf), "提示音被一起静音了");
+        m.sfx().stop();
+
+        m.setPaused(false);
+        for (int i = 0; i < 60; i++) {
+            m.tickFrame();
+        }
+        Asserts.that("取消暂停后从原位置继续", m.sq2Pos() != posBefore,
+                "取消暂停后指针没动，pos=" + m.sq2Pos());
     }
 
     private static boolean allZero(short[] buf) {

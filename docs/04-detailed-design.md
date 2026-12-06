@@ -374,6 +374,32 @@ Input 由 UI 层每帧采样一次，logic 层只读。
 同一逻辑帧内输入不可变。
 ```
 
+### 7.1 暂停（需求 S-07，已落地）
+
+暂停不在 `Input` 里，也不进 World——它属于「这一帧要不要推进逻辑」，由 UI 层
+`MarioGame` 处理，对照 `PauseRoutine`（asm:852-883）：
+
+| 要点 | 原版 | 本作位置 |
+| --- | --- | --- |
+| 触发键 | `Start_Button`（asm:865-867），与 Game Over 后重开是同一个键 | `VK_ENTER` → `confirm` |
+| 状态标志 | `GamePauseStatus` bit0 | `MarioGame.paused` |
+| 去抖 | 按下后 `GamePauseTimer=$2b`（43 帧）内不再响应（asm:871-864） | `MarioGame.PAUSE_DEBOUNCE` |
+| 只认按下沿 | d7 位记住「这一下已处理过」，松手才清（asm:868-881） | `confirm && !prevConfirm` |
+| 冻结点 | 主循环跳过计时器递减（asm:783-785）与 `OperModeExecutionTree`（asm:840-843） | `tick` 在 `advanceWorld` 之前返回 |
+| 声音 | 提示音占方波1（asm:15073-15088）；暂停期间 `SND_MASTERCTRL_REG=0` 关掉全部通道 | `Sfx` 的 `"pause"` + `MusicPlayer#setPaused` |
+
+**暂停必须连计时器一起冻**：原版不是「停掉渲染」或「停掉玩家」，而是整段
+逻辑跳过去——敌人、砖块动画、倒计时全停。所以 `tick` 在推进 World **之前**就返回。
+
+**放弃累积的时间片**：`FrameClock` 的累加器在暂停期间要 `reset()`，否则取消暂停的
+瞬间会一次性补跑一大截（`MAX_STEPS_PER_CALL` 只封到 5 帧/次，但会连续补好几次）。
+原版没有补帧机制，停住就是停住。
+
+**音乐是「冻住」不是「重置」**：原版暂停只关 `SND_MASTERCTRL_REG`，音乐指针
+（`MusicOffset_*`）不动。因此 `MusicPlayer#setPaused` 不是复用 `silence()`
+（那会 `finish()` 掉当前曲目），而是暂停期间既不推进音乐通道也不输出它们的采样，
+取消暂停后从原位置续播。**画面不显示任何 PAUSE 字样**——原版也没有，冻结本身就是反馈。
+
 ---
 
 ## 8. 计分与经济

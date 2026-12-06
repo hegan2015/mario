@@ -68,7 +68,8 @@ public final class LevelLoader {
                 timeLimitSeconds(r.timerSetting),
                 r.playerEntrance,
                 List.of(area, enemy),
-                r.tileMap);
+                r.tileMap,
+                r.pipes);
     }
 
     /** 全部 32 关。 */

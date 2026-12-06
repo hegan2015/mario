@@ -31,15 +31,25 @@
 | 物理常量 | 加减速度、最大速度、跳跃初速/重力、水下参数，逐条带 `asm:行号` | `python3 tools/gen_area_data.py --check` 之外，看 `src/model/Tuning.java` 每条注释 |
 | 关卡对象表 | 34 area 关卡流 + 34 area 敌人流，共 3372 + 1088 字节 | `python3 tools/gen_area_data.py --check`（应打印「校验通过」） |
 | 音乐数据 | 20 header + 1349 字节字节池 + 8/8/33 索引表 | `python3 tools/gen_songs.py`（末行应为 1349 字节 / 20 header） |
-| 敌人行为 | Goomba、绿龟/红龟/铁头的踩踏、踢壳、扁帧数、红龟边缘转身、铁头抗火 | `src/model/SelfTest.java` 的 `koopaVariants()` 等断言 |
-| **已知缺口**：未实现的敌人对象号 | 实测已实现 `$06` Goomba、`$00` 绿龟、`$03` 红龟、`$02` 铁头；其余对象号在 `World.createEnemy` 走 `default -> null` **静默丢弃**。按 32 关对象流统计，未实现的有 `$0e` 跳飞龟(29)、`$0c` 岩浆泡(27)、`$0f` 红飞龟(19)、`$0b/$0a` 鱼(14)、`$05` Hammer Bro(10)、`$2d` Bowser(8)、`$07` Blooper、`$10` 飞绿龟、`$11` Lakitu、`$12` Spiny、`$15` Bowser 火等 | `scratch/EnemyLossScan.java`；`koopaVariants()` 里「尚未实现的对象号仍返回 null」一条防呆 |
+| 敌人行为 | Goomba、绿龟/红龟/铁头的踩踏、踢壳、扁帧数、红龟边缘转身、铁头抗火；三种飞龟（`$0e` 跳/`$0f` 红飞/`$10` 飞绿）的运动与「踩掉翅膀变行走龟」；岩浆泡（`$0c`）的出生位、首跳时机、上抛峰值、周期取自伪随机寄存器低位、不可踩/免疫火球；食人花（`$0d`）按管位生成、管口居中、升降 24px、玩家贴近不冒头、死亡下移 | `src/model/SelfTest.java` 的 `koopaVariants()` / `paratroopaVariants()` / `podoboo()` / `piranhaPlants()` 断言 |
+| **已知缺口**：未实现的敌人对象号 | 实测已实现 `$06` Goomba、`$00` 绿龟、`$03` 红龟、`$02` 铁头、`$0e`/`$0f`/`$10` 三种飞龟、`$0c` 岩浆泡（`$0d` 食人花不走对象流，由 `spawnPiranhaPlants` 按管位生成）；其余对象号在 `World.createEnemy` 走 `default -> null` **静默丢弃**。按 32 关对象流统计：敌人对象共 420 个，已实现 347，未实现 **73（17.4%）**，出现在 19 关；未实现号恰为 `$05` Hammer Bro(19)、`$07` Blooper(28)、`$11` Lakitu(6)、`$15` Bowser 火(8)、`$17` 狂暴(4)、`$2d` Bowser(8) | `SelfTest.enemyCoverage()`（已进 `run.sh --test`）：把 `createEnemy` 实际实现的号与对照表比对，且断言「32 关出现的未实现号 = 已知缺口清单」，多一个少一个都报红；离线诊断可用 `scratch/EnemyLossScan.java` |
+| 岩浆泡的视觉 | 16×16 点阵（`EnemyArt.PODOBOO`），子调色板 4（黑/红/橙/浅黄），无换帧动画——原版 `#Podoboo` 直接跳走，唯一的动效是火舌；渲染走常规敌人路径，出生时 y 在屏幕下沿之外靠页绕回自然入场 | `UiSelfTest` 的岩浆泡点阵断言 |
+| 飞龟的视觉 | 已绘制带白色翅膀的 16×24 两帧点阵（`EnemyArt.PARATROOPA_A/B`），A 帧翅在 `y0..y3`、B 帧下压到 `y3..y6`，白点数各 27 但位置差三行，形成扑翼；绿/红飞龟分别用龟/红龟子调色板 | `UiSelfTest` 的「飞龟点阵与绿龟不同」「两相位不同」两条断言 |
+| **已知缺口**：飞龟的行为细节 | 落地后是否重新长翅膀、踩踏音效是否用 `Sfx_Kick`（原版无独立符号）未实现 | `src/model/Paratroopa.java` 类注释「已知未实现」 |
 | 计分与经济 | 踩踏连锁、金币、1UP、顶块 | 同上 |
 | 背景/前景装饰 | `BSceneDataOffsets`/`BackSceneryData`/`BackSceneryMetatiles`/`FSceneDataOffsets`/`ForeSceneryData` 逐项抄入（asm:3082-3160） | `src/model/AreaDecoder.java` 的 `areaScenery` 自测 + `Renderer` 侧像素计数 |
+| 暂停（S-07） | `PauseRoutine`（asm:852-883）+ 主循环冻结点（asm:783-843）：回车按下沿切换、`$2b` 去抖 43 帧、暂停时整段逻辑与计时器跳过、提示音占方波1 双音 42 帧（asm:15073-15088）、音乐指针冻结而非重置 | `UiSelfTest.pauseFreezesWorld()`（世界帧号冻结/恢复、去抖、曲目不换）+ `AudioSelfTest.pauseCueAndMusicFreeze()`（音高节奏、暂停期间输出为零但提示音有声、位置不动）；细节见 `docs/04-detailed-design.md` §7.1 |
 
 自测现状（`sh run.sh --test`）：
 
 ```
-逻辑内核 774 / 差分比对器 25 / 渲染 250 / 音乐层 282     失败 0
+逻辑内核 833 / 差分比对器 25 / 渲染 269 / 音乐层 294     失败 0
+```
+
+自测现状（`sh run.sh --test`）：
+
+```
+逻辑内核 833 / 差分比对器 25 / 渲染 257 / 音乐层 282     失败 0
 ```
 
 ---

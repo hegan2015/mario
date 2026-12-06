@@ -608,6 +608,19 @@ public final class MusicPlayer {
     private int seqIndex;
     private boolean looping;
     private boolean finished;
+    /**
+     * 暂停中（需求 S-07）。
+     *
+     * <p>对应原版 {@code GamePauseStatus} 的 bit0：置位时主循环跳过
+     * {@code RunSoundSubroutines}（asm:15055-15063），同时 {@code SND_MASTERCTRL_REG}
+     * 被清成 0 关掉全部通道。音乐指针（{@code MusicOffset_*}）不动，所以取消暂停后
+     * <b>从原位置续播</b>，不需要重新选曲——这也是这里不用 {@link #silence()} 的原因：
+     * 那会把曲目 reset 掉。
+     *
+     * <p>暂停音效本身仍要出声（它自己把声音再打开，asm:15071-15072），
+     * 所以暂停期间只留方波1 那一路。
+     */
+    private boolean paused;
     private volatile boolean running;
     private SourceDataLine line;
     private Thread thread;
@@ -771,10 +784,25 @@ public final class MusicPlayer {
         return sfx;
     }
 
+    /**
+     * 暂停/恢复音乐（需求 S-07）。
+     *
+     * <p>暂停时音乐数据不再推进、三条配乐通道静音，但音效仍照常推进——
+     * 暂停提示音就排在方波1 上，见 {@code Sfx} 的 {@code "pause"}。
+     */
+    public synchronized void setPaused(boolean paused) {
+        this.paused = paused;
+    }
+
+    /** 是否处于暂停（自测用）。 */
+    public synchronized boolean paused() {
+        return paused;
+    }
+
     /** 推进一帧（1/60 秒），更新全部通道状态。 */
     public synchronized void tickFrame() {
         sfx.tick();
-        if (finished) {
+        if (finished || paused) {
             return;
         }
         Segment seg = sequence[seqIndex];
@@ -860,10 +888,19 @@ public final class MusicPlayer {
         boolean fxn = sfx.playing(Sfx.CH_NOISE);
         for (int i = 0; i < frames; i++) {
             double mix = 0;
-            mix += (fx2 ? sfx.sampleFor(Sfx.CH_SQ2, invRate) : squ2.sample(invRate)) * 0.34;
-            mix += (fx1 ? sfx.sampleFor(Sfx.CH_SQ1, invRate) : squ1.sample(invRate)) * 0.20;
-            mix += tri.sample(invRate) * 0.30;
-            mix += (fxn ? sfx.sampleFor(Sfx.CH_NOISE, invRate) : noise.sample(invRate)) * 0.22;
+            if (!paused) {
+                mix += (fx2 ? sfx.sampleFor(Sfx.CH_SQ2, invRate) : squ2.sample(invRate)) * 0.34;
+                mix += tri.sample(invRate) * 0.30;
+                mix += (fxn ? sfx.sampleFor(Sfx.CH_NOISE, invRate) : noise.sample(invRate)) * 0.22;
+            }
+            // 暂停时只留方波1：原版把 SND_MASTERCTRL_REG 清 0 关掉全部通道，
+            // 唯独暂停音效自己（实打实在方波1 上）再把声音打开。不播音效就真的静音，
+            // 连方波1 的配乐也一起停，且相位不推进（暂停期间音乐是「冻住」而非「跳过」）。
+            if (fx1) {
+                mix += sfx.sampleFor(Sfx.CH_SQ1, invRate) * 0.20;
+            } else if (!paused) {
+                mix += squ1.sample(invRate) * 0.20;
+            }
             int v = (int) (mix * 0.55 * 32000);
             if (v > 32767) {
                 v = 32767;

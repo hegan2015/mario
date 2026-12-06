@@ -161,6 +161,18 @@ public final class Sfx {
         return framesLeft(channel());
     }
 
+    /**
+     * 指定通道上当前的 11 位 NES 周期（自测用；没在播为 {@code -1}）。
+     *
+     * <p>只读出来核对换音节奏用，不参与发声——发声走 {@link #sampleFor}。
+     */
+    int period(int channel) {
+        if (channel < 0 || channel >= VOICES) {
+            return -1;
+        }
+        return voices[channel].period;
+    }
+
     /** 立刻掐掉全部音效（塌桥后的静音、换关清场都用它）。 */
     public void stop() {
         for (Voice v : voices) {
@@ -238,6 +250,10 @@ public final class Sfx {
             }
             case "shrink" -> {                  // asm:PlayPipeDownInj
                 v.lenCounter = 0x2f;
+                v.period = MusicData.periodOf(0x44);
+            }
+            case "pause" -> {                   // asm:15073-15075：长度 $2a，首个音 $44
+                v.lenCounter = 0x2a;
                 v.period = MusicData.periodOf(0x44);
             }
             // ---- 方波2 ----
@@ -382,6 +398,16 @@ public final class Sfx {
                 }
                 decLen(v);
             }
+            case "pause" -> {
+                // asm:15077-15088：计数器走到 $24 换第二音，$1e 回第一音，
+                // $18 再换第二音；之后不再写寄存器，最后一个音一直响到计数器归零。
+                if (v.lenCounter == 0x24 || v.lenCounter == 0x18) {
+                    v.period = MusicData.periodOf(0x64);
+                } else if (v.lenCounter == 0x1e) {
+                    v.period = MusicData.periodOf(0x44);
+                }
+                decLen(v);
+            }
             default -> decLen(v);         // bump/stomp/kick/flagpole/shrink/timertick：单音
         }
     }
@@ -458,7 +484,10 @@ public final class Sfx {
      */
     static int channelOf(String name) {
         return switch (name) {
-            case "bump", "fireball", "stomp", "kick", "shrink", "flagpole" -> CH_SQ1;
+            // pause 是暂停提示音，原版直接在 SoundEngine 里写方波1 的寄存器
+            // （asm:15073-15088），不走 *SoundQueue，但落点同样是方波1。
+            case "bump", "fireball", "stomp", "kick", "shrink", "flagpole",
+                 "pause" -> CH_SQ1;
             case "coin", "oneup", "powerup", "growpowerup", "growvine",
                  "timertick", "timewarn", "blast", "fireworks" -> CH_SQ2;
             case "breakblock" -> CH_NOISE;

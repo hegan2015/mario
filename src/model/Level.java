@@ -49,6 +49,9 @@ public final class Level {
 
     private final TileMap tileMap;
 
+    /** 可进入竖管的位置（食人花生成位）。手工构造的关卡为空表。 */
+    private final List<AreaDecoder.PipeSpot> pipes;
+
     /** 兼容旧调用：进入方式取 0。仅用于手工构造的测试关卡，真实关卡走下面带 playerEntrance 的重载。 */
     public Level(int world, int stage, Background background,
                  Camera.ScrollLock scrollLockType, Exit exit, boolean forceScroll,
@@ -71,6 +74,25 @@ public final class Level {
         this.playerEntrance = playerEntrance;
         this.rawObjectTable = List.copyOf(rawObjectTable);
         this.tileMap = tileMap;
+        this.pipes = List.of();
+    }
+
+    public Level(int world, int stage, Background background,
+                 Camera.ScrollLock scrollLockType, Exit exit, boolean forceScroll,
+                 int timeLimit, int playerEntrance,
+                 List<byte[]> rawObjectTable, TileMap tileMap,
+                 List<AreaDecoder.PipeSpot> pipes) {
+        this.world = world;
+        this.stage = stage;
+        this.background = background;
+        this.scrollLockType = scrollLockType;
+        this.exit = exit;
+        this.forceScroll = forceScroll;
+        this.timeLimit = timeLimit;
+        this.playerEntrance = playerEntrance;
+        this.rawObjectTable = List.copyOf(rawObjectTable);
+        this.tileMap = tileMap;
+        this.pipes = List.copyOf(pipes);
     }
 
     public int world() { return world; }
@@ -93,6 +115,9 @@ public final class Level {
     public List<byte[]> rawObjectTable() { return rawObjectTable; }
 
     public TileMap tileMap() { return tileMap; }
+
+    /** 可进入竖管的位置，供 {@code PiranhaPlant} 生成（asm:3849-3861）。 */
+    public List<AreaDecoder.PipeSpot> pipes() { return pipes; }
 
     /** 形如 "1-1"。 */
     public String id() {

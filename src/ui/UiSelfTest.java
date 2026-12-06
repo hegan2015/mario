@@ -11,6 +11,7 @@ import model.Camera;
 import model.Fixed;
 import model.Firework;
 import model.FloateyNum;
+import model.FrameClock;
 import model.Goomba;
 import model.Item;
 import model.Input;
@@ -58,6 +59,7 @@ public final class UiSelfTest {
         victoryMessageDrawn();
         gameOverOverlayDrawn();
         restartAfterGameOver();
+        pauseFreezesWorld();
         musicRestoredAfterDeath();
         nextAreaLoaded();
         statusBarIsBlack();
@@ -887,6 +889,15 @@ public final class UiSelfTest {
         check("铁头用独立子调色板",
                 EnemyArt.BUZZY_PALETTE != EnemyArt.KOOPA_PALETTE
                         && EnemyArt.BUZZY_PALETTE != EnemyArt.KOOPA_RED_PALETTE, "配色重复");
+        // 飞龟（$0e/$0f/$10）与绿龟的点阵必须不同：否则玩家看到的就是一只普通龟，
+        // 分不清它会不会飞/跳。锯齿比对整份点阵，不用"翅膀白点数"这类局部指标，
+        // 避免只改了其它像素也算通过。
+        check("飞龟点阵与绿龟不同（必须看得出翅膀）",
+                !java.util.Arrays.equals(EnemyArt.paratroopa(0), EnemyArt.koopa(0)),
+                "飞龟与绿龟点阵相同，等于没有翅膀");
+        check("飞龟两个动画相位不同（翅膀要扇动）",
+                !java.util.Arrays.equals(EnemyArt.paratroopa(0), EnemyArt.paratroopa(1)),
+                "两帧相同，翅膀是静止的");
     }
 
     /**
@@ -1620,6 +1631,71 @@ public final class UiSelfTest {
 
         g2.tick();
         check("按住回车不会连着重开", g2.currentWorld() == r, "按住回车又重建了 World");
+    }
+
+    /**
+     * 暂停（需求 S-07）必须真的把游戏停住，而不是只停画面。
+     *
+     * <p>对照 asm:852-883 {@code PauseRoutine} 与 asm:783-843：Start 按下沿置
+     * {@code GamePauseStatus} bit0，之后主循环跳过计时器递减与
+     * {@code OperModeExecutionTree}，且 {@code GamePauseTimer=$2b} 去抖 43 帧。
+     *
+     * <p>断言点放在「世界帧号不动 / 动了」上，而不是「paused 标志置位了」——
+     * 后者能过而玩家看到的画面照样在跑。
+     */
+    private static void pauseFreezesWorld() {
+        System.out.println("[Pause] 暂停冻结游戏");
+        MarioGame g = new MarioGame();
+        World w = g.currentWorld();
+
+        // 先证明这个 tick 口径本身能推进世界，否则后面「不动」毫无意义
+        g.tickWithElapsed(FrameClock.STEP_NANOS * 3);
+        check("不暂停时 tick 会推进世界", w.frame() > 0, "frame=" + w.frame());
+
+        g.setKey(KeyEvent.VK_ENTER, true);
+        g.tickWithElapsed(FrameClock.STEP_NANOS);
+        check("按回车进入暂停", g.paused(), "paused=false");
+        check("暂停时音乐挂起", g.music().paused(), "音乐没被挂起");
+        int frozen = w.frame();
+        for (int i = 0; i < 30; i++) {
+            g.tickWithElapsed(FrameClock.STEP_NANOS * 2);
+        }
+        check("暂停期间世界帧号不动", w.frame() == frozen,
+                "frame " + frozen + " -> " + w.frame());
+
+        // 按住不放不应反复切换（asm:880-881：d7 只在 Start 松开时清，等价按下沿）
+        for (int i = 0; i < 5; i++) {
+            g.tickWithElapsed(FrameClock.STEP_NANOS * 2);
+        }
+        check("按住回车不会立刻取消暂停", g.paused(), "按住就切回来了");
+
+        // 去抖窗口（asm:871 $2b = 43 帧）：松开后立刻再按也不能切回来
+        g.setKey(KeyEvent.VK_ENTER, false);
+        g.tickWithElapsed(FrameClock.STEP_NANOS);
+        g.setKey(KeyEvent.VK_ENTER, true);
+        g.tickWithElapsed(FrameClock.STEP_NANOS);
+        check("去抖窗口内再按无效", g.paused(), "43 帧内又切回来了");
+
+        // 松开并等过去抖窗口，世界仍要冻着；再按一次才恢复
+        g.setKey(KeyEvent.VK_ENTER, false);
+        for (int i = 0; i < 50; i++) {
+            g.tickWithElapsed(FrameClock.STEP_NANOS);
+        }
+        check("松开回车后仍保持暂停", g.paused(), "松手就自己恢复了");
+        check("这段时间世界依然不动", w.frame() == frozen,
+                "frame " + frozen + " -> " + w.frame());
+
+        g.setKey(KeyEvent.VK_ENTER, true);
+        g.tickWithElapsed(FrameClock.STEP_NANOS);
+        check("再次按回车取消暂停", !g.paused(), "还在暂停");
+        check("取消暂停后音乐恢复", !g.music().paused(), "音乐仍被挂起");
+        check("取消暂停后曲目没被换掉", g.music().segmentCount() == 33,
+                "segments=" + g.music().segmentCount());
+
+        int resumed = w.frame();
+        g.tickWithElapsed(FrameClock.STEP_NANOS * 3);
+        check("取消暂停后世界继续推进", w.frame() > resumed,
+                "frame " + resumed + " -> " + w.frame());
     }
 
     /**
