@@ -759,12 +759,19 @@ public class World {
         }
     }
 
-    /** 把 {@link EnemySpawner.Spawn} 映射成具体敌人实现。未支持的对象返回 null（静默跳过）。 */
-    private static Enemy createEnemy(EnemySpawner.Spawn s) {
+    /**
+     * 把 {@link EnemySpawner.Spawn} 映射成具体敌人实现。未支持的对象返回 null（静默跳过）。
+     *
+     * <p>包内可见而非 {@code private}：{@code SelfTest} 要逐对象号断言「解出来的
+     * 是哪个实现、什么变体」，走真实关卡找样本太脆弱。
+     */
+    static Enemy createEnemy(EnemySpawner.Spawn s) {
         int px = s.worldX * Fixed.PIXEL;
         return switch (s.id) {
             case EnemySpawner.GOOMBA -> new Goomba(px, s.y);
-            case EnemySpawner.GREEN_KOOPA -> new Koopa(px, s.y);
+            case EnemySpawner.GREEN_KOOPA -> new Koopa(px, s.y, Koopa.Kind.GREEN);
+            case EnemySpawner.RED_KOOPA -> new Koopa(px, s.y, Koopa.Kind.RED);
+            case EnemySpawner.BUZZY_BEETLE -> new Koopa(px, s.y, Koopa.Kind.BUZZY);
             default -> null;
         };
     }

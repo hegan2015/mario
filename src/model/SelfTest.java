@@ -50,6 +50,7 @@ public final class SelfTest {
         coinTilePickup();
         coinTileAllLevels();
         fireballThrowing();
+        koopaVariants();
 
         System.exit(Asserts.summary());
     }
@@ -3028,5 +3029,90 @@ public final class SelfTest {
         Asserts.that("投掷姿势不超过一个动画周期", held <= wp.player.animTimerSet + 1,
                 "held=" + held + " animTimerSet=" + wp.player.animTimerSet);
         Asserts.eq("投掷结束后自动回到常规姿势", wp.player.gfxOffset, standGfx);
+    }
+
+    /**
+     * 龟类三变体：对象号映射、铁头抗火与矮判定盒、红龟走到边缘转身。
+     *
+     * <p>红龟转身的 asm 依据：asm:12431 {@code NoEToBGCollision}（脚下没有地面）
+     * 跳到 asm:12573 {@code ChkForRedKoopa}，命中 {@code Enemy_ID == $03} 且
+     * {@code Enemy_State == 0} 就转 asm:12614 {@code ChkForBump_HammerBroJ}
+     * → asm:12624 {@code InvEnemyDir} 反向。绿龟没有这条分支，直接掉下去。
+     */
+    private static void koopaVariants() {
+        System.out.println("[Enemy] 龟类变体（绿/红/铁头）");
+
+        // 1. 对象号 → 实现/变体
+        {
+            Enemy green = World.createEnemy(new EnemySpawner.Spawn(EnemySpawner.GREEN_KOOPA, 0, 0));
+            Enemy red = World.createEnemy(new EnemySpawner.Spawn(EnemySpawner.RED_KOOPA, 0, 0));
+            Enemy buzzy = World.createEnemy(new EnemySpawner.Spawn(EnemySpawner.BUZZY_BEETLE, 0, 0));
+            Asserts.that("$00 解出绿龟", green instanceof Koopa k && k.kind() == Koopa.Kind.GREEN,
+                    String.valueOf(green));
+            Asserts.that("$03 解出红龟", red instanceof Koopa k && k.kind() == Koopa.Kind.RED,
+                    String.valueOf(red));
+            Asserts.that("$02 解出铁头", buzzy instanceof Koopa k && k.kind() == Koopa.Kind.BUZZY,
+                    String.valueOf(buzzy));
+            Asserts.that("尚未实现的对象号仍返回 null（不静默造出错误的敌人）",
+                    World.createEnemy(new EnemySpawner.Spawn(EnemySpawner.PODOBOO, 0, 0)) == null,
+                    "PODOBOO 应尚未实现");
+        }
+
+        // 2. 铁头：抗火 + 矮判定盒
+        Koopa buzzy = new Koopa(0, 0, Koopa.Kind.BUZZY);
+        Asserts.that("铁头免疫火球（asm:11178 cmp #BuzzyBeetle）", buzzy.fireballProof(),
+                "fireballProof=false");
+        Asserts.that("绿龟不免疫火球", !new Koopa(0, 0).fireballProof(), "green 竟免疫");
+        Asserts.eq("铁头站立盒高 16", buzzy.boxHeight(), Koopa.BUZZY_BOX_H);
+        Asserts.eq("绿龟站立盒高 24", new Koopa(0, 0).boxHeight(), Koopa.BOX_H);
+
+        // 3. 铁头缩壳不需要下移 y（16 → 16），绿龟需要（24 → 16）
+        World w = new World(emptyLevel());
+        int buzzyPy = Fixed.px(buzzy.y());
+        buzzy.stomp(w);
+        Asserts.eq("铁头缩壳后 y 不变", Fixed.px(buzzy.y()), buzzyPy);
+        Koopa green = new Koopa(0, 0);
+        green.stomp(w);
+        Asserts.eq("绿龟缩壳后 y 下移 8px", Fixed.px(green.y()), 8);
+
+        // 4. 红龟走到平台边缘转身，绿龟掉下去
+        Asserts.eq("红龟在平台边缘转身（不坠落）", ledgeWalk(Koopa.Kind.RED), "turned");
+        Asserts.eq("绿龟在平台边缘直接掉下去", ledgeWalk(Koopa.Kind.GREEN), "fell");
+    }
+
+    /**
+     * 在一块悬空平台上朝左走，返回 {@code "turned"} 或 {@code "fell"}。
+     *
+     * <p>平台为第 10 行、第 5..9 列（左边缘在第 5 列），敌人生在第 7 列上。
+     * 只读到「发生过什么」为止，不关心走多少帧。
+     */
+    private static String ledgeWalk(Koopa.Kind kind) {
+        TileMap map = new TileMap(20, 16);
+        for (int tx = 5; tx <= 9; tx++) {
+            map.setTile(tx, 10, 1, TileMap.Collision.SOLID);
+        }
+        Level level = new Level(1, 1, Level.Background.OVERWORLD,
+                Camera.ScrollLock.NONE, Level.Exit.FLAGPOLE, false,
+                0, java.util.List.<byte[]>of(), map);
+        World w = new World(level);
+
+        int startPxX = 7 * 16;
+        int platformTop = Tuning.STATUS_BAR_HEIGHT + 10 * 16;
+        Koopa k = new Koopa(startPxX * Fixed.PIXEL, platformTop - Koopa.BOX_H, kind);
+        w.enemies.clear();
+        w.enemies.add(k);
+
+        int firstVx = k.vx();
+        int startY = k.y();
+        for (int i = 0; i < 240; i++) {
+            k.step(w);
+            if (k.y() > startY + 4) {
+                return "fell";
+            }
+            if (k.vx() == -firstVx) {
+                return "turned";
+            }
+        }
+        return "neither";
     }
 }

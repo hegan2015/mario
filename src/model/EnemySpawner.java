@@ -35,6 +35,10 @@ public final class EnemySpawner {
     public static final int BUZZY_BEETLE = 0x02;
     /** Green Koopa Troopa（asm:596 {@code GreenKoopa = $00}）。 */
     public static final int GREEN_KOOPA = 0x00;
+    /** Red Koopa Troopa（asm:599 {@code RedKoopa = $03}），走到边缘会转身。 */
+    public static final int RED_KOOPA = 0x03;
+    /** Podoboo 岩浆泡（asm:608 {@code Podoboo = $0c}）。 */
+    public static final int PODOBOO = 0x0c;
 
     /** 成组敌人的组码下界（asm:7984 {@code cmp #$37}）。 */
     private static final int GROUP_ID_MIN = 0x37;

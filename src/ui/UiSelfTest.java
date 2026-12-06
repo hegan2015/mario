@@ -874,6 +874,19 @@ public final class UiSelfTest {
                 !java.util.Arrays.equals(EnemyArt.koopa(0), EnemyArt.shell()), "点阵相同");
         check("Goomba 两个动画相位不同",
                 !java.util.Arrays.equals(EnemyArt.goomba(0), EnemyArt.goomba(1)), "点阵相同");
+        // 铁头 Beetle（$02）与红龟（$03）共用 Koopa 的实现，但画面必须能区分：
+        // 铁头是独立的 16×16 点阵，红龟靠子调色板与绿龟区分。
+        check("铁头走路与绿龟点阵不同",
+                !java.util.Arrays.equals(EnemyArt.buzzy(0), EnemyArt.koopa(0)), "点阵相同");
+        check("铁头两个动画相位不同",
+                !java.util.Arrays.equals(EnemyArt.buzzy(0), EnemyArt.buzzy(1)), "点阵相同");
+        check("铁头的壳与绿龟的壳点阵不同",
+                !java.util.Arrays.equals(EnemyArt.buzzyShell(), EnemyArt.shell()), "点阵相同");
+        check("红龟用与绿龟不同的子调色板",
+                EnemyArt.KOOPA_RED_PALETTE != EnemyArt.KOOPA_PALETTE, "配色相同，红龟会是绿的");
+        check("铁头用独立子调色板",
+                EnemyArt.BUZZY_PALETTE != EnemyArt.KOOPA_PALETTE
+                        && EnemyArt.BUZZY_PALETTE != EnemyArt.KOOPA_RED_PALETTE, "配色重复");
     }
 
     /**

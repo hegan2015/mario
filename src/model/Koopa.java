@@ -1,14 +1,27 @@
 package model;
 
 /**
- * 绿龟（Green Koopa Troopa）。原版对象号 {@code $00}（{@link EnemySpawner#GREEN_KOOPA}）。
+ * 龟类敌人：绿龟、红龟、铁头。原版对象号分别是 {@code $00}/{@code $03}/{@code $02}。
  *
  * <p>三态：<b>行走</b> → 被踩<b>缩壳</b> → 再踩/侧撞<b>滑行壳</b>。滑行速度取
  * smbdis.asm:11292 {@code DemotedKoopaXSpdData: dc.b $08, $f8}，即 ±0.5 px/帧。
- * 行走与重力参数与 {@link Goomba} 相同（同走 {@code MoveNormalEnemy}）。
+ * 行走与重力参数与 {@link Goomba} 相同（同走 {@code MoveNormalEnemy}，见
+ * asm:9087-9090 的 {@code EnemyMovementSubs} 前四项都是 {@code MoveNormalEnemy}）。
  *
- * <p><b>未实现</b>：红龟的「走到边缘转身」（需要 {@code Enemy_ID} 区分红/绿，
- * 且依赖瓦片前瞻判定，待 ROM 实机核对）；飞龟（Paratroopa）的跳跃行为。
+ * <h2>三种变体为何共用一个类</h2>
+ * 它们的行走、重力、踩踏、踢壳代码<b>完全同一条</b>（{@code MoveNormalEnemy} +
+ * {@code EnemyStomped} + {@code HandlePECollisions}），差异只有两条开关：
+ * <ul>
+ *   <li>{@link Kind#RED}：脚下没有地面时<b>转身</b>而不是掉下去——asm:12431
+ *       {@code NoEToBGCollision} 跳到 asm:12573 {@code ChkForRedKoopa}，
+ *       命中 {@code Enemy_ID == RedKoopa} 且 {@code Enemy_State == 0} 就转
+ *       asm:12614 {@code ChkForBump_HammerBroJ} → asm:12624 {@code InvEnemyDir} 反向。</li>
+ *   <li>{@link Kind#BUZZY}：火球打不穿（asm:11061 {@code FireballEnemyCollision} 的免疫例外）。</li>
+ * </ul>
+ * 这里按需求 R3.1 不抽敌人公共基类，只用一个枚举区分差异，避免把 180 行的
+ * 行走/踩踏逻辑复制三份。
+ *
+ * <p><b>未实现</b>：飞龟（Paratroopa，{@code $0e/$0f/$10}）的跳跃与飞行。
  */
 public final class Koopa implements Enemy {
 
@@ -18,6 +31,8 @@ public final class Koopa implements Enemy {
     public static final int BOX_H = 24;
     /** 缩壳后的碰撞盒高（像素）。 */
     public static final int SHELL_H = 16;
+    /** 铁头站立高度：比龟矮一头，与 {@link Goomba} 同高 16px。 */
+    public static final int BUZZY_BOX_H = 16;
 
     /** 状态机。 */
     public enum State {
@@ -27,6 +42,16 @@ public final class Koopa implements Enemy {
         SHELL,
         /** 被踢出的滑行壳。 */
         SLIDING
+    }
+
+    /** 龟的原版对象号变体，只影响「边缘转身」与「抗火」两条开关。 */
+    public enum Kind {
+        /** 绿龟 {@code $00}：走到边缘会掉下去。 */
+        GREEN,
+        /** 红龟 {@code $03}：脚下无地面时转身，不掉下去。 */
+        RED,
+        /** 铁头 {@code $02}（Buzzy Beetle）：行为同绿龟，但火球打不穿。 */
+        BUZZY
     }
 
     /** 世界坐标 x，单位 16 单位/像素。 */
@@ -41,14 +66,29 @@ public final class Koopa implements Enemy {
     private State state = State.WALKING;
     private boolean alive = true;
 
+    /** 变体，默认绿龟（保持既有两参构造的行为不变）。 */
+    private final Kind kind;
+
     /**
+     * 绿龟。
+     *
      * @param worldX 出生世界坐标 x，单位 16 单位/像素
      * @param pixelY 出生世界坐标 y，单位像素（指碰撞盒左上角）
      */
     public Koopa(int worldX, int pixelY) {
+        this(worldX, pixelY, Kind.GREEN);
+    }
+
+    /**
+     * @param worldX 出生世界坐标 x，单位 16 单位/像素
+     * @param pixelY 出生世界坐标 y，单位像素（指碰撞盒左上角）
+     * @param kind   变体（绿龟/红龟/铁头）
+     */
+    public Koopa(int worldX, int pixelY, Kind kind) {
         this.x = worldX;
         this.y8 = pixelY << 8;
         this.vx = Tuning.ENEMY_WALK_SPEED;
+        this.kind = kind;
     }
 
     @Override public int x() { return x; }
@@ -61,9 +101,24 @@ public final class Koopa implements Enemy {
     /** 当前状态。 */
     public State state() { return state; }
 
-    /** 当前碰撞盒高度（像素），随状态变化。 */
+    /** 变体（绿龟/红龟/铁头）。 */
+    public Kind kind() { return kind; }
+
+    /**
+     * 火球打不死。
+     *
+     * <p>依据 asm:11061 {@code FireballEnemyCollision}：命中后先按对象号判免疫，
+     * 铁头（{@code $02}）在免疫表内，火球穿过它继续飞。这里用同一开关让
+     * {@link World} 的火球判定跳过本对象。
+     */
+    @Override public boolean fireballProof() { return kind == Kind.BUZZY; }
+
+    /** 当前碰撞盒高度（像素），随状态与变体变化。 */
     @Override public int boxHeight() {
-        return state == State.WALKING ? BOX_H : SHELL_H;
+        if (state != State.WALKING) {
+            return SHELL_H;
+        }
+        return kind == Kind.BUZZY ? BUZZY_BOX_H : BOX_H;
     }
 
     @Override public int boxWidth() { return BOX_W; }
@@ -87,10 +142,12 @@ public final class Koopa implements Enemy {
     public void stomp(World w) {
         switch (state) {
             case WALKING:
-                // 踩行走龟 → 缩壳。壳高比站姿矮，需要把 y 下移对齐地面
+                // 踩行走龟 → 缩壳。壳比站姿矮，需要把 y 下移对齐地面。
+                // 站姿高度按变体取值（绿/红龟 24、铁头 16），不能写死 BOX_H。
+                int standH = boxHeight();
                 state = State.SHELL;
                 vx = 0;
-                y8 += (BOX_H - SHELL_H) << 8;
+                y8 += (standH - SHELL_H) << 8;
                 w.emit(World.Event.Type.SOUND, "stomp");
                 break;
             case SHELL:
@@ -160,6 +217,16 @@ public final class Koopa implements Enemy {
             int surfacePy = (rowOf(footPy) << 4) + Tuning.STATUS_BAR_HEIGHT;
             y8 = (surfacePy - boxH) << 8;
             vy8 = 0;
+        }
+
+        // 4. 红龟走到边缘转身（asm:12431 NoEToBGCollision → asm:12573 ChkForRedKoopa
+        //    → asm:12614 ChkForBump_HammerBroJ → InvEnemyDir 反向）
+        //    只有「已落地」（vy8 == 0）才判，否则刚出生还在下落时会被误判成走到边缘。
+        if (kind == Kind.RED && state == State.WALKING && vx != 0 && vy8 == 0) {
+            int leadPx = Fixed.px(x) + (vx < 0 ? 0 : BOX_W);
+            if (!solidAt(map, leadPx, footPy + 1)) {
+                vx = -vx;
+            }
         }
     }
 

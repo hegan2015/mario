@@ -337,17 +337,30 @@ public final class Renderer {
                         ex, ey + EnemyArt.GOOMBA_H - EnemyArt.GOOMBA_FLAT_H, EnemyArt.GOOMBA_PALETTE);
             } else if (e instanceof Koopa k && k.state() != Koopa.State.WALKING) {
                 // 壳（静止或被踢滑行）只占 16 高，boxHeight() 已随状态缩到 SHELL_H，
-                // 顶边跟着下移（Koopa.stomp 里 y8 += BOX_H - SHELL_H），故仍画在 y 处。
-                blit(img, EnemyArt.shell(), EnemyArt.W, EnemyArt.SHELL_H,
-                        ex, ey, EnemyArt.KOOPA_PALETTE);
-            } else if (e instanceof Koopa) {
-                blit(img, EnemyArt.koopa(phase), EnemyArt.W, EnemyArt.KOOPA_H,
-                        ex, ey, EnemyArt.KOOPA_PALETTE);
+                // 顶边跟着下移（Koopa.stomp 里 y8 += 站姿高 - SHELL_H），故仍画在 y 处。
+                boolean buzzy = k.kind() == Koopa.Kind.BUZZY;
+                blit(img, buzzy ? EnemyArt.buzzyShell() : EnemyArt.shell(),
+                        EnemyArt.W, EnemyArt.SHELL_H, ex, ey,
+                        buzzy ? EnemyArt.BUZZY_PALETTE : koopaPalette(k));
+            } else if (e instanceof Koopa k) {
+                // 三种龟按变体换点阵/调色板：绿红龟共用同一套 24 高龟点阵，
+                // 只有 1 号位颜色不同；铁头是另一套 16 高点阵。
+                boolean buzzy = k.kind() == Koopa.Kind.BUZZY;
+                blit(img, buzzy ? EnemyArt.buzzy(phase) : EnemyArt.koopa(phase),
+                        EnemyArt.W, buzzy ? EnemyArt.BUZZY_H : EnemyArt.KOOPA_H,
+                        ex, ey, buzzy ? EnemyArt.BUZZY_PALETTE : koopaPalette(k));
             } else {
                 blit(img, EnemyArt.goomba(phase), EnemyArt.W, EnemyArt.GOOMBA_H,
                         ex, ey, EnemyArt.GOOMBA_PALETTE);
             }
         }
+    }
+
+    /** 龟的精灵子调色板：红龟换红系，绿龟用绿系。 */
+    private static int koopaPalette(Koopa k) {
+        return k.kind() == Koopa.Kind.RED
+                ? EnemyArt.KOOPA_RED_PALETTE
+                : EnemyArt.KOOPA_PALETTE;
     }
 
     /**

@@ -45,6 +45,9 @@ public final class EnemyArt {
     /** 缩壳后 Koopa 高度：判定盒 {@code Koopa.SHELL_H} = 16。 */
     public static final int SHELL_H = 16;
 
+    /** 铁头（Buzzy Beetle）站立高度，与判定盒 {@code Koopa.BUZZY_BOX_H} 一致。 */
+    public static final int BUZZY_H = 16;
+
     /**
      * 敌人使用的精灵子调色板号。依据 {@link NesPalette#GROUND}：
      *
@@ -58,6 +61,18 @@ public final class EnemyArt {
      */
     public static final int KOOPA_PALETTE = 5;
     public static final int GOOMBA_PALETTE = 6;
+
+    /**
+     * 红龟用子调色板 6（{@code $0f,$16,$30,$27} = 黑/红/白/棕）：
+     * 同一套龟点阵换调色板就得到红壳白腹的观感，1 号位由绿变红。
+     */
+    public static final int KOOPA_RED_PALETTE = 6;
+
+    /**
+     * 铁头用子调色板 7（{@code $0f,$0f,$36,$27}→ 地面关实际是黑/黑/蓝/棕）。
+     * 1 号位在天空背景上读作深色甲壳，2 号位偏蓝当眼睛高光。
+     */
+    public static final int BUZZY_PALETTE = 7;
 
     // ------------------------------------------------------------------
     // Goomba：16×16，两帧走路（脚一开一合）+ 一帧扁
@@ -221,6 +236,75 @@ public final class EnemyArt {
     private static final int[] P_KOOPA_B = decode(KOOPA_B, W, KOOPA_H, "Koopa 帧 B");
     private static final int[] P_SHELL = decode(SHELL, W, SHELL_H, "Koopa 壳");
 
+    /**
+     * 铁头（Buzzy Beetle）行走帧。{@code 1} = 深色甲壳，{@code 2} = 眼睛，
+     * {@code 3} = 脚。高 16px——铁头比龟矮一头，判定盒也照原版用 16
+     * （{@code Koopa.BUZZY_BOX_H}），这是它与绿/红龟唯一的形状差异。
+     */
+    private static final String[] BUZZY_A = {
+        "................",
+        "......1111......",
+        "....11111111....",
+        "...1111111111...",
+        "..111111111111..",
+        ".11221111112211.",
+        ".11221111112211.",
+        "1111111111111111",
+        "1111111111111111",
+        "1133111111113311",
+        "1111111111111111",
+        "1111111111111111",
+        ".11111111111111.",
+        "..111111111111..",
+        "..33..3333..33..",
+        "..33..3333..33..",
+    };
+
+    /** 铁头第二行走帧：只换脚位。 */
+    private static final String[] BUZZY_B = {
+        "................",
+        "......1111......",
+        "....11111111....",
+        "...1111111111...",
+        "..111111111111..",
+        ".11221111112211.",
+        ".11221111112211.",
+        "1111111111111111",
+        "1111111111111111",
+        "1133111111113311",
+        "1111111111111111",
+        "1111111111111111",
+        ".11111111111111.",
+        "..111111111111..",
+        "..3333....3333..",
+        "..3333....3333..",
+    };
+
+    /** 铁头缩壳后的壳（同 {@link #SHELL_H} 高，图案换成纯深色甲壳）。 */
+    private static final String[] BUZZY_SHELL = {
+        "................",
+        "......1111......",
+        "....11111111....",
+        "...1111111111...",
+        "..111111111111..",
+        ".11111111111111.",
+        "1111111111111111",
+        "1111111111111111",
+        "1111111111111111",
+        "1111111111111111",
+        "1111111111111111",
+        ".11111111111111.",
+        "..111111111111..",
+        "..222222222222..",
+        ".22222222222222.",
+        "................",
+    };
+
+    private static final int[] P_BUZZY_A = decode(BUZZY_A, W, BUZZY_H, "铁头帧 A");
+    private static final int[] P_BUZZY_B = decode(BUZZY_B, W, BUZZY_H, "铁头帧 B");
+    private static final int[] P_BUZZY_SHELL =
+            decode(BUZZY_SHELL, W, SHELL_H, "铁头壳");
+
     /** Goomba 走路帧，{@code frame} 取 0/1（其余按奇偶归一）。 */
     public static int[] goomba(int frame) {
         return (frame & 1) == 0 ? P_GOOMBA_A : P_GOOMBA_B;
@@ -239,6 +323,16 @@ public final class EnemyArt {
     /** 缩壳后的 Koopa。 */
     public static int[] shell() {
         return P_SHELL;
+    }
+
+    /** 铁头走路帧，{@code frame} 取 0/1。 */
+    public static int[] buzzy(int frame) {
+        return (frame & 1) == 0 ? P_BUZZY_A : P_BUZZY_B;
+    }
+
+    /** 缩壳后的铁头。 */
+    public static int[] buzzyShell() {
+        return P_BUZZY_SHELL;
     }
 
     /**
