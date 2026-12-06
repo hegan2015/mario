@@ -28,8 +28,10 @@ public final class SelfTest {
         tileCollision();
         cameraFollow();
         areaDecode11();
+        introPipeArea();
         areaScenery();
         backgroundColorCtrlTest();
+        alteredScenery();
         enemyStream11();
         levelAddressing();
         levelLoading();
@@ -1000,6 +1002,66 @@ public final class SelfTest {
     }
 
     /**
+     * 开场横管 {@code IntroPipe}（行 13 对象，跳转表下标 34，asm:3786）。
+     *
+     * <p>为什么必须单测：这个对象号早先没有实现，{@code $29}（管道过场区，1-2/2-2/7-2 的
+     * 入场区）一解码就抛「未实现的对象」。它不像别的对象那样只画两根管口——
+     * 竖直段固定 8 行、管口固定在第 9/10 行（{@code ldy #$0a} → {@code dey dey} 得
+     * {@code $05=8}、{@code x=$05+1}），且竖直段那两列要把行 0-6 无条件清空、
+     * 行 7 写成竖管口，否则会跟「出口管」长得一模一样（asm:3792 的注释原话
+     * "because otherwise it will look like exit pipe"）。
+     */
+    private static void introPipeArea() {
+        System.out.println("[AreaDecoder] 管道过场区 $29 与开场横管");
+
+        // 只有世界 1/2/4/7 有该区（AreaAddrOffsets 里都指向 $29），四处的数据同源。
+        int[] worlds = {1, 2, 4, 7};
+        for (int w : worlds) {
+            int ptr = AreaAddress.areaPointer(w - 1, 1);
+            Asserts.eq(w + " 世界管道过场区 ptr", ptr, 0x29);
+            AreaDecoder.Result r = AreaDecoder.decode(
+                    AreaAddress.levelData(ptr), AreaAddress.areaType(ptr), true);
+            Asserts.eq(w + " 过场区宽度", r.tileMap.width(), 32);
+            Asserts.eq(w + " 过场区入场方式 = 7（管道开场）", r.playerEntrance, 7);
+        }
+        // 管道过场区不是关卡，(world, stage) 表必须跳过它。
+        Asserts.that("1-2 落到地下关而不是过场区",
+                LevelLoader.areaPointer(1, 2) == 0xc0, "");
+
+        int ptr29 = AreaAddress.areaPointer(0, 1);
+        TileMap m = AreaDecoder.decode(
+                AreaAddress.levelData(ptr29), AreaAddress.areaType(ptr29), true).tileMap;
+
+        // 管口 4 列（固定长度 3 + 起始列），行 9/10，与出口管同一批 metatile，
+        // 只是行号由 $0a 而不是 b1 低半字节决定。
+        Asserts.eq("管口首列上行 $1c", m.tileAt(10, 9), 0x1c);
+        Asserts.eq("管口第二列上行 $1d", m.tileAt(11, 9), 0x1d);
+        Asserts.eq("管口第三列上行 $1e", m.tileAt(12, 9), 0x1e);
+        Asserts.eq("管口末列（开口）上行 $15", m.tileAt(13, 9), 0x15);
+        Asserts.eq("管口首列下行 $1f", m.tileAt(10, 10), 0x1f);
+        Asserts.eq("管口第二列下行 $20", m.tileAt(11, 10), 0x20);
+        Asserts.eq("管口第三列下行 $21", m.tileAt(12, 10), 0x21);
+        Asserts.eq("管口末列（开口）下行 $15", m.tileAt(13, 10), 0x15);
+
+        // 竖直段只在前两列（SIDE_PIPE_SHAFT[$03]/[$02] 都是 0 → 不画），
+        // 后两列铺完 8 行竖井后又被清空，只剩行 7 的竖管口。
+        Asserts.eq("竖管口左列在行 7", m.tileAt(12, 7), 0x20);
+        Asserts.eq("竖管口右列在行 7", m.tileAt(13, 7), 0x20);
+        Asserts.eq("行 7 之外无竖管口", m.tileAt(11, 7), 0);
+        Asserts.eq("竖井行 0 被清空", m.tileAt(12, 0), 0);
+        Asserts.eq("竖井行 6 被清空", m.tileAt(12, 6), 0);
+        Asserts.eq("行 8 不画管身", m.tileAt(12, 8), 0);
+
+        // 地形本身照 GroundArea 铺满第 11/12 行。
+        Asserts.eq("入场区地面第 11 行", m.tileAt(0, 11), 0x54);
+        Asserts.eq("入场区地面第 12 行", m.tileAt(0, 12), 0x54);
+
+        // 没有 $29 的世界不该被凭空造出该区（area 表本身就是证据）。
+        Asserts.that("世界 3 没有管道过场区",
+                LevelLoader.areaPointer(3, 2) != 0x29, "");
+    }
+
+    /**
      * 背景/前景装饰（{@link AreaDecoder}，asm:3082-3226 {@code RenderSceneryTerrain}）。
      *
      * <p>为什么必须单测：头部解出的 {@code backgroundScenery} 早先全工程没有消费者，
@@ -1111,7 +1173,7 @@ public final class SelfTest {
         Asserts.eq("3-1 行 14 对象设 ctrl=6（夜色）", r31.backgroundColorCtrl, 6);
 
         // d6 置位但低 3 位 < 4：只改前景装饰，不动 ctrl（asm:3561-3564）。
-        // 注：本工程的行 14 scenery 改写尚未按列生效（见台账），这里只断言 ctrl 不受影响。
+        // 注：逐列生效的效果由 alteredScenery() 覆盖，这里只看头部字段没被改写。
         byte[] low3 = {0x00, 0x10, 0x0e, 0x02, (byte) 0xfd};
         AreaDecoder.Result low = AreaDecoder.decode(low3, Levels.AREA_TYPE_GROUND);
         Asserts.eq("低 3 位=2 不改 ctrl", low.backgroundColorCtrl, 0);
@@ -1166,6 +1228,96 @@ public final class SelfTest {
             }
         }
         Asserts.eq("特殊配色关数", specialCount, 9);
+    }
+
+    /**
+     * 行 14 对象对装饰的逐列改写（{@link AreaDecoder}，{@code smbdis.asm:3535-3565}）。
+     *
+     * <p>为什么必须单测：行 14 有两个分支——{@code Alter1}（b1 d6 清零）改
+     * {@code TerrainControl} 与 {@code BackgroundScenery}（d5-d4）；
+     * {@code Alter2}（d6 置位）改 {@code ForegroundScenery}，且低 3 位 &gt;= 4 时
+     * <b>先把前景装饰清成 0</b> 再改 {@code BackgroundColorCtrl}。
+     * 实现若只按头部值整关铺装饰，3-3 的后半段会凭空长出一片城堡内墙、
+     * 8-1 的墙则会一直铺到关卡末尾。
+     *
+     * <p>生效列同样要锁死：原版的改写发生在 {@code AreaParserCore} 末尾
+     * （asm:3266 {@code jsr ProcessAreaData}），本列装饰早已铺完，所以对象只影响
+     * <b>下一列起</b>——差一列的 off-by-one 肉眼几乎看不出，只能靠这类逐格断言。
+     */
+    private static void alteredScenery() {
+        System.out.println("[AreaDecoder] 行 14 对象改写装饰（Alter1/Alter2）");
+
+        // ---- Alter1：b1 d6 清零，改背景装饰（d5-d4） ----
+        // 头 $00 $10：前景 0、背景 1（云）、地形 0（不铺地板）；
+        // 页 0 第 3 列放 $3e $20 → 背景装饰改成 2（山与灌木），地形仍是 0
+        byte[] bgAlter = {0x00, 0x10, 0x3e, 0x20, (byte) 0xfd};
+        AreaDecoder.Result ra = AreaDecoder.decode(bgAlter, Levels.AREA_TYPE_GROUND);
+        TileMap bgm = ra.tileMap;
+        Asserts.eq("Alter1 前：头部背景装饰=1", ra.backgroundScenery, 1);
+        Asserts.eq("Alter1 生效列数（1 页）", bgm.width(), 16);
+        Asserts.eq("Alter1 前第 3 列仍是云（云左）", bgm.tileAt(3, 1), 0x80);
+        Asserts.eq("Alter1 前第 3 列第二行", bgm.tileAt(3, 2), 0x83);
+        Asserts.eq("Alter1 前第 3 列没有山", bgm.tileAt(3, 10), 0);
+        Asserts.eq("Alter1 生效首列即山（山右中行）", bgm.tileAt(4, 10), 0x08);
+        Asserts.eq("Alter1 生效后不再是云", bgm.tileAt(4, 1), 0);
+        Asserts.eq("Alter1 不碰前景装饰", bgm.tileAt(4, 5), 0);
+
+        // ---- Alter2 低 3 位 < 4：只换前景装饰，不碰背景与 ctrl ----
+        // 头 $00 $20：前景 0、背景 2（山）、地形 0；页 0 第 5 列 $5e $42 → 前景=2（城堡内墙）
+        byte[] fgAlter = {0x00, 0x20, 0x5e, 0x42, (byte) 0xfd};
+        AreaDecoder.Result rf = AreaDecoder.decode(fgAlter, Levels.AREA_TYPE_GROUND);
+        TileMap fgm = rf.tileMap;
+        Asserts.eq("Alter2 低 3 位=2 不改 ctrl", rf.backgroundColorCtrl, 0);
+        Asserts.eq("Alter2 低 3 位=2 不改背景装饰", fgm.tileAt(6, 1), 0);
+        Asserts.eq("Alter2 改前列里没有墙", fgm.tileAt(5, 5), 0);
+        Asserts.eq("Alter2 生效首列顶部墙块", fgm.tileAt(6, 5), 0x45);
+        Asserts.eq("Alter2 生效首列墙身", fgm.tileAt(6, 6), 0x47);
+        Asserts.eq("Alter2 生效首列最底一行墙", fgm.tileAt(6, 10), 0x47);
+        Asserts.eq("前景墙自第 5 行起（第 4 行仍空）", fgm.tileAt(6, 4), 0);
+        Asserts.eq("前景墙到第 10 行止（第 11 行空）", fgm.tileAt(6, 11), 0);
+        Asserts.that("前景墙不挡人", fgm.collisionAt(6, 6) == TileMap.Collision.PASSABLE,
+                "collision=" + fgm.collisionAt(6, 6));
+
+        // ---- Alter2 低 3 位 >= 4：把前景装饰清成 0，同时改 ctrl ----
+        // 头 $02 $20：前景 2（城堡内墙）开局就有；页 0 第 5 列 $5e $44 → ctrl=4 且前景归零
+        byte[] fgKill = {0x02, 0x20, 0x5e, 0x44, (byte) 0xfd};
+        AreaDecoder.Result rk = AreaDecoder.decode(fgKill, Levels.AREA_TYPE_GROUND);
+        TileMap killm = rk.tileMap;
+        Asserts.eq("Alter2 低 3 位=4 → ctrl=4", rk.backgroundColorCtrl, 4);
+        Asserts.eq("头部字段仍记初值（前景 2）", rk.foregroundScenery, 2);
+        Asserts.eq("归零前列里已有墙", killm.tileAt(5, 5), 0x45);
+        Asserts.eq("归零后墙体消失", killm.tileAt(6, 5), 0);
+        Asserts.eq("归零后墙身也消失", killm.tileAt(6, 6), 0);
+
+        // ---- 前景压远景：同格两者都非零时原版是前景胜出（asm:3198 → 3207） ----
+        // 云第 9 列起于第 5 行（$51），前景墙也占第 5-10 行
+        byte[] noFore = {0x00, 0x10, (byte) 0xfd};
+        TileMap nuri = AreaDecoder.decode(noFore, Levels.AREA_TYPE_GROUND).tileMap;
+        Asserts.eq("无前景时云可见（第 5 行）", nuri.tileAt(9, 5), 0x80);
+        Asserts.eq("无前景时云可见（第 6 行）", nuri.tileAt(9, 6), 0x83);
+        byte[] withFore = {0x02, 0x10, (byte) 0xfd};
+        TileMap uri = AreaDecoder.decode(withFore, Levels.AREA_TYPE_GROUND).tileMap;
+        Asserts.eq("前景压住远景（第 5 行变墙）", uri.tileAt(9, 5), 0x45);
+        Asserts.eq("前景压住远景（第 6 行变墙）", uri.tileAt(9, 6), 0x47);
+        Asserts.eq("远景被压处不再露云", uri.tileAt(9, 1), 0);
+
+        // ---- 实关卡：3-3 后半段才上城堡内墙（$42 在页 9 第 9 列） ----
+        TileMap m33 = LevelLoader.load(3, 3).tileMap();
+        Asserts.eq("3-3 第 153 列仍是云", m33.tileAt(153, 5), 0x80);
+        Asserts.eq("3-3 第 153 列第二行是云", m33.tileAt(153, 6), 0x83);
+        Asserts.eq("3-3 第 154 列被前景墙覆盖", m33.tileAt(154, 5), 0x45);
+        Asserts.eq("3-3 第 154 列第二行被前景墙覆盖", m33.tileAt(154, 6), 0x47);
+
+        // ---- 实关卡：8-1 头部前景=2（墙），页 0 第 6 列 $40 把它清成 0 ----
+        TileMap m81 = LevelLoader.load(8, 1).tileMap();
+        Asserts.eq("8-1 第 6 列还有墙", m81.tileAt(6, 5), 0x45);
+        Asserts.eq("8-1 第 7 列起墙没了", m81.tileAt(7, 5), 0);
+        Asserts.eq("8-1 第 20 列仍无墙", m81.tileAt(20, 6), 0);
+
+        // ---- 实关卡：6-1 的 $44 既设 ctrl=4 又把前景墙清掉 ----
+        TileMap m61 = LevelLoader.load(6, 1).tileMap();
+        Asserts.eq("6-1 第 6 列还有墙", m61.tileAt(6, 5), 0x45);
+        Asserts.eq("6-1 第 7 列起墙没了", m61.tileAt(7, 5), 0);
     }
 
     /**

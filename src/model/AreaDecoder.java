@@ -103,6 +103,14 @@ public final class AreaDecoder {
     private static final int IDX_HIDDEN_1UP = IDX_SMALL + 0x03;
     /** 特殊行 13 入口：下标 0x22 + (b1 &amp; 0x3f)。 */
     private static final int IDX_ROW13 = 0x22;
+    /**
+     * 开场横管（1-2 开局那根，玩家从里面走出来）。asm:3786 {@code IntroPipe}
+     *
+     * <p>它与 {@link #IDX_EXIT_PIPE} 共用 {@code RenderSidewaysPipe}，差别只有两处：
+     * 长度<b>固定 3</b>（不看 b1 低 4 位，asm:3788 {@code ChkLrgObjFixedLength}），
+     * 以及竖直段管口在第 9/10 行而不是紧贴竖井底。见 {@link #renderIntroPipe}。
+     */
+    private static final int IDX_INTRO_PIPE = IDX_ROW13;
     private static final int IDX_FLAGPOLE = IDX_ROW13 + 1;
     /**
      * 战争斧 / 铁链 / 城堡吊桥。asm:4023 {@code C_ObjectRow} 表用 {@code $00} 当偏移，
@@ -344,6 +352,18 @@ public final class AreaDecoder {
     private static final int[] SIDE_PIPE_BOTTOM = {0x15, 0x21, 0x20, 0x1f};
     /** 出口管长度被原版固定为 3（asm:3812 {@code ldy #$03}），长度 3→0 共 4 列。 */
     private static final int EXIT_PIPE_COLUMNS = 4;
+    /** 开场横管同样被固定成 3（asm:3788），4 列。 */
+    private static final int INTRO_PIPE_COLUMNS = 4;
+    /**
+     * 开场横管的管口行：asm:3789 {@code ldy #$0a} → {@code RenderSidewaysPipe} 里
+     * {@code dey dey} 得 {@code $05 = 8}，再 {@code inx} 得缓冲下标 9，管口占第 9/10 行。
+     */
+    private static final int INTRO_PIPE_MOUTH_ROW = 9;
+    /**
+     * 开场横管竖直段的口子 metatile（asm:3797 {@code lda VerticalPipeData,y}，y 越界为 8，
+     * 读到紧跟表后的 {@code VerticalPipe} 首字节 {@code $20}）。详见 {@link #renderIntroPipe}。
+     */
+    private static final int INTRO_PIPE_SHAFT_END = 0x20;
     /** 云上关（{@code CloudTypeOverride}）的地形块。asm:3229 */
     private static final int CLOUD_TERRAIN = 0x88;
     /**
@@ -368,9 +388,20 @@ public final class AreaDecoder {
         public final int playerEntrance;
         /** 头部第二字节低 4 位：地形控制（决定地板/天花板行数）。 */
         public final int terrainControl;
-        /** 头部第二字节 d5-d4：背景装饰类型（1 云 / 2 山与灌木 / 3 树与栅栏 / 0 无）。 */
+        /**
+         * 头部第二字节 d5-d4：背景装饰类型（1 云 / 2 山与灌木 / 3 树与栅栏 / 0 无）。
+         *
+         * <p>这是<b>初值</b>：行 14 且 b1 d6 清零的对象（asm:3539-3551 {@code Alter1}，
+         * 取 b1 的 d5-d4）会从中途某列起改写它。逐列生效后的结果不在此字段里，
+         * 而是已经落到 {@link #tileMap} 的装饰瓦片上。
+         */
         public final int backgroundScenery;
-        /** 头部第一字节 d2-d0：前景装饰类型（1 水中 / 2 城堡内墙 / 3 水面之上 / 0 无）。 */
+        /**
+         * 头部第一字节 d2-d0：前景装饰类型（1 水中 / 2 城堡内墙 / 3 水面之上 / 0 无）。
+         *
+         * <p>同样是<b>初值</b>：行 14 且 b1 d6 置位的对象（asm:3553-3565 {@code Alter2}）
+         * 会改写或清零它——低 3 位 &lt; 4 时前景装饰取该值，&gt;= 4 时前景装饰归零。
+         */
         public final int foregroundScenery;
         /**
          * 背景配色控制（原版 {@code BackgroundColorCtrl}，$0744）。0 表示「按 AreaType 取色」，
@@ -533,8 +564,10 @@ public final class AreaDecoder {
 
         List<Obj> objects = parse(areaData);
         // 行 14 且 d6 置位的对象走 asm:3553-3565 Alter2 分支：低 3 位 >= 4 时改写
-        // BackgroundColorCtrl（< 4 时只改 ForegroundScenery，本工程暂按头部值处理）。
+        // BackgroundColorCtrl 并把 ForegroundScenery 归零（< 4 时只改 ForegroundScenery）。
         // 按对象流顺序累积——原版就是逐个解析覆盖，后面出现的值说了算。
+        // ctrl 影响整关的 $3F00 与调色板，原版也只在入场 palette 阶段写一次，故取最终值；
+        // 前景/背景装饰是逐列铺进瓦片缓冲的，走 sceneryPerColumn 逐列追踪。
         for (Obj o : objects) {
             if (o.index == IDX_ALTER_ATTRIBUTES && (o.arg & 0x40) != 0 && (o.arg & 0x07) >= 4) {
                 backgroundColorCtrl = o.arg & 0x07;
@@ -580,8 +613,10 @@ public final class AreaDecoder {
                 map.setTile(tx, ty, mt, collisionOf(mt));
             }
         }
-        // 装饰最后写、只填仍空着的格：等价于原版每列「远景 → 前景 → 地形 → 对象」的覆盖顺序。
-        renderScenery(map, backgroundScenery, foregroundScenery);
+        // 装饰最后写、只填仍空着的格：等价于原版每列「远景 → 前景 → 地形 → 对象」里
+        // 地形与对象压住装饰的那一半（远景让位前景那一半在 renderScenery 内部处理）。
+        int[][] scenery = sceneryPerColumn(objects, backgroundScenery, foregroundScenery, width);
+        renderScenery(map, scenery[0], scenery[1]);
         // 可进入的竖管：食人花的生成位就在这些管子上（asm:3849-3861）。
         List<PipeSpot> pipes = new ArrayList<>();
         for (Obj o : objects) {
@@ -636,31 +671,49 @@ public final class AreaDecoder {
      * 所以装饰只出现在地形与对象没占到的地方；这里最后统一补一遍即可等价。
      * 装饰不参与原版的块缓冲下限过滤（asm:3268），它只影响画面、不影响碰撞，
      * 因此直接落到 {@link TileMap} 上，碰撞取 {@link #collisionOf} 的结果（多数是 PASSABLE）。
+     *
+     * <p><b>前景压远景</b>：原版先写远景（asm:3198-3206 {@code SceLoop1}），再写前景
+     * （asm:3207 起 {@code RendFore} / {@code SceLoop2}），两段都直接写
+     * {@code MetatileBuffer}，所以同格冲突时<b>前景胜出</b>。因此这里先攒一列的
+     * 12 行小缓冲、前景覆盖后，再整体落到（只填空格）。
+     * 实例：3-3（{@code GroundArea1}）第 153 列的远景是云 {@code $80/$83}（第 5-6 行），
+     * 第 154 列起前景城堡内墙上场，同两行变成 {@code $45/$47}——实测结果正是如此。
+     * 若不这样分层（先落远景、再让前景只填空格），远景会反压前景，3-3、8-3 等 4 关画面会错。
+     *
+     * @param background 逐列的 {@code BackgroundScenery}（见 {@link #sceneryPerColumn}）
+     * @param foreground 逐列的 {@code ForegroundScenery}
      */
-    private static void renderScenery(TileMap map, int backgroundScenery, int foregroundScenery) {
-        if (backgroundScenery > 0 && backgroundScenery <= B_SCENE_DATA_OFFSETS.length) {
-            int base = B_SCENE_DATA_OFFSETS[backgroundScenery - 1];
-            for (int col = 0; col < map.width(); col++) {
+    private static void renderScenery(TileMap map, int[] background, int[] foreground) {
+        int[] column = new int[ROWS];
+        for (int col = 0; col < map.width(); col++) {
+            java.util.Arrays.fill(column, 0);
+            int backgroundScenery = background[col];
+            if (backgroundScenery > 0 && backgroundScenery <= B_SCENE_DATA_OFFSETS.length) {
+                int base = B_SCENE_DATA_OFFSETS[backgroundScenery - 1];
                 // 原版只记住当前页号与页内列号：远景表按「页 % 3」每 16 列一段循环
                 int index = base + (col / 16 % 3) * 16 + col % 16;
                 int cell = BACK_SCENERY_DATA[index];
-                if (cell == 0) {
-                    continue;
-                }
-                int offset = ((cell & 0x0f) - 1) * 3;
-                int row = cell >> 4;
-                // 原版从 (低 4 位 - 1) * 3 起连写 3 个字节，写满 3 格或写到第 11 行就停（asm:3199-3206）
-                for (int i = 0; i < 3 && row < SCENERY_ROW_LIMIT; i++, row++, offset++) {
-                    putScenery(map, col, row, BACK_SCENERY_METATILES[offset]);
+                if (cell != 0) {
+                    int offset = ((cell & 0x0f) - 1) * 3;
+                    int row = cell >> 4;
+                    // 原版从 (低 4 位 - 1) * 3 起连写 3 个字节，写满 3 格或写到第 11 行就停（asm:3199-3206）
+                    for (int i = 0; i < 3 && row < SCENERY_ROW_LIMIT; i++, row++, offset++) {
+                        column[row] = BACK_SCENERY_METATILES[offset];
+                    }
                 }
             }
-        }
-        if (foregroundScenery > 0 && foregroundScenery <= F_SCENE_DATA_OFFSETS.length) {
-            int offset = F_SCENE_DATA_OFFSETS[foregroundScenery - 1];
-            for (int col = 0; col < map.width(); col++) {
+            int foregroundScenery = foreground[col];
+            if (foregroundScenery > 0 && foregroundScenery <= F_SCENE_DATA_OFFSETS.length) {
+                int offset = F_SCENE_DATA_OFFSETS[foregroundScenery - 1];
                 for (int row = 0; row < ROWS; row++) {
-                    putScenery(map, col, row, FORE_SCENERY_DATA[offset + row]);
+                    int metatile = FORE_SCENERY_DATA[offset + row];
+                    if (metatile != 0) {
+                        column[row] = metatile; // 前景后写：同格覆盖远景（asm:3207-3212）
+                    }
                 }
+            }
+            for (int row = 0; row < ROWS; row++) {
+                putScenery(map, col, row, column[row]);
             }
         }
     }
@@ -783,6 +836,52 @@ public final class AreaDecoder {
         return perColumn;
     }
 
+    /**
+     * 逐列的背景装饰与前景装饰值。返回 {@code [0] = BackgroundScenery, [1] = ForegroundScenery}。
+     *
+     * <p>行 14 对象的两个分支（{@code tools/ref/smbdis.asm:3535-3565}）：
+     * <ul>
+     *   <li>{@code Alter1}（b1 d6 清零，asm:3539-3551）：{@code TerrainControl = b1 & $0f}、
+     *       {@code BackgroundScenery = (b1 & $30) >> 4}，<b>不碰</b>前景装饰。</li>
+     *   <li>{@code Alter2}（b1 d6 置位，asm:3553-3565）：{@code A = b1 & $07}；
+     *       {@code A >= 4} 时先 {@code BackgroundColorCtrl = A} 再把 A 归零，
+     *       随后统一 {@code ForegroundScenery = A}——即「低 3 位 &lt; 4 只换前景装饰，
+     *       &gt;= 4 则前景装饰被清空」，两种情形都<b>不碰</b>背景装饰。</li>
+     * </ul>
+     *
+     * <p>生效列与 {@link #terrainControlPerColumn} 同理：原版对象要等
+     * {@code CurrentPageLoc} 相符、且 b0 高半字节等于 {@code CurrentColumnPos} 才解码
+     * （asm:3455-3464 的 {@code BackColC} 分支），而解码发生在
+     * {@code AreaParserCore} 末尾的 {@code jsr ProcessAreaData}（asm:3266）——
+     * 此列装饰早已铺进缓冲，故改写自<b>下一列起</b>生效。
+     */
+    private static int[][] sceneryPerColumn(List<Obj> objects, int initialBackground,
+                                           int initialForeground, int width) {
+        int[] background = new int[width];
+        int[] foreground = new int[width];
+        java.util.Arrays.fill(background, initialBackground);
+        java.util.Arrays.fill(foreground, initialForeground);
+        int bg = initialBackground;
+        int fg = initialForeground;
+        for (Obj o : objects) {
+            if (o.index != IDX_ALTER_ATTRIBUTES) {
+                continue;
+            }
+            if ((o.arg & 0x40) != 0) {
+                int low = o.arg & 0x07;
+                // 低 3 位 >= 4 时原版把 A 清成 0 再写 ForegroundScenery（asm:3558-3564）
+                fg = low >= 4 ? 0 : low;
+            } else {
+                bg = (o.arg & 0x30) >> 4;
+            }
+            for (int col = o.column + 1; col < width; col++) {
+                background[col] = bg;
+                foreground[col] = fg;
+            }
+        }
+        return new int[][] {background, foreground};
+    }
+
     private static void renderTerrain(int[][] buf, int areaType, boolean cloudOverride, int[] controlPerColumn) {
         int width = buf[0].length;
         int terrainMetatile = cloudOverride ? CLOUD_TERRAIN : TERRAIN_METATILES[areaType];
@@ -862,6 +961,9 @@ public final class AreaDecoder {
                 return;
             case IDX_EXIT_PIPE:
                 renderExitPipe(buf, o);
+                return;
+            case IDX_INTRO_PIPE:
+                renderIntroPipe(buf, o);
                 return;
             case IDX_EMPTY_BLOCK:
                 put(buf, o.row, o.column, EMPTY_BLOCK_METATILE);
@@ -1065,6 +1167,47 @@ public final class AreaDecoder {
             put(buf, WATER_HOLE_WAVE_ROW, col, WATER_HOLE_WAVE);
             renderUnder(buf, WATER_HOLE_WATER_ROW, col, WATER_HOLE_WATER,
                     ROWS - WATER_HOLE_WATER_ROW);
+        }
+    }
+
+    /**
+     * 开场横管。asm:3786 {@code IntroPipe} → asm:3819 {@code RenderSidewaysPipe}
+     *
+     * <p>逐句照抄：
+     * <pre>
+     * ldy #$03 ; 固定长度 3（共 4 列）
+     * ldy #$0a ; jsr RenderSidewaysPipe
+     *          ;   dey dey → $05 = 8，x = $05+1 = 9 → 竖井 8 行、管口在第 9/10 行
+     * bcs NoBlankP   ; SidePipeShaftData[y] == 0 时不清空（此时 carry 仍为 1）
+     * ldx #$06       ; 否则把第 0-6 行刷成空
+     * lda VerticalPipeData,y → MetatileBuffer+7   ; 竖井口
+     * </pre>
+     *
+     * <p><b>{@code VerticalPipeData} 那一格是越界读</b>：此刻 y 已被 {@code RenderSidewaysPipe}
+     * 写成 {@code $05 = 8}，而该表只有 8 项（0-7）。紧跟表后面的是
+     * {@code VerticalPipe: jsr GetPipeHeight} 的操作码 {@code $20}，所以落到格子上就是 {@code $20}
+     * （横管下段左列，视觉上正好是管口）。这里写成常量 {@link #INTRO_PIPE_SHAFT_END} 而不是
+     * 照抄越界下标，避免读表越界异常，也保留可核对性。
+     */
+    private static void renderIntroPipe(int[][] buf, Obj o) {
+        final int columns = INTRO_PIPE_COLUMNS;   // 固定长度 3 + 起始列
+        final int mouthRow = INTRO_PIPE_MOUTH_ROW; // $05 + 1 = 9
+        for (int c = 0; c < columns; c++) {
+            int remaining = columns - 1 - c;      // AreaObjectLength：3→0
+            int col = o.column + c;
+            int shaft = SIDE_PIPE_SHAFT[remaining];
+            if (shaft != 0) {
+                // 竖井：从第 0 行往下 8 行（行 0-7），遇既有瓦片不覆盖
+                renderUnder(buf, 0, col, shaft, mouthRow - 1);
+                // 返回后 carry 未置位 → 无条件刷空第 0-6 行
+                for (int r = 0; r < mouthRow - 2; r++) {
+                    buf[r][col] = 0;
+                }
+                // 第 7 行写竖管口（越界读到的 $20）
+                buf[mouthRow - 2][col] = INTRO_PIPE_SHAFT_END;
+            }
+            put(buf, mouthRow, col, SIDE_PIPE_TOP[remaining]);
+            put(buf, mouthRow + 1, col, SIDE_PIPE_BOTTOM[remaining]);
         }
     }
 
