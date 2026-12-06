@@ -32,13 +32,52 @@ public final class Camera {
     /** 边界锁的停止位置（像素），仅 {@link ScrollLock#BOUNDARY} 有意义。【待 ROM 核准】 */
     private int boundaryStop;
 
+    /**
+     * 滚动锁翻转列（对象 39/40/41 的列号，按对象流原序）。
+     *
+     * <p>原版没有「某关锁在哪个 x」这种静态表：{@code ScrollLockObject} 只是
+     * {@code ScrollLock = ScrollLock eor #%00000001}（asm:3582-3585），
+     * 沿关卡对象流一路翻转。所以锁状态 = 已经过的翻转点个数取奇偶。
+     */
+    private final java.util.List<Integer> scrollLockColumns;
+
     public Camera(ScrollLock scrollLockType) {
+        this(scrollLockType, java.util.List.of());
+    }
+
+    public Camera(ScrollLock scrollLockType, java.util.List<Integer> scrollLockColumns) {
         this.scrollLockType = scrollLockType;
+        this.scrollLockColumns = java.util.List.copyOf(scrollLockColumns);
     }
 
     public int leftBound() { return leftBound; }
 
     public ScrollLock scrollLockType() { return scrollLockType; }
+
+    public boolean lockedByData() {
+        return lockedAtRightEdge();
+    }
+
+    /**
+     * 本帧是否处于滚动锁定态，照 asm:3343-3347 {@code CheckRear} +
+     * asm:3582-3585 {@code ScrollLockObject}。
+     *
+     * <p>对象在其页号到达渲染器当前页时才执行（{@code AreaObjectPageLoc >= CurrentPageLoc}），
+     * 而渲染器当前页就是屏幕右缘所在页，故判定阈值为 {@code (leftBound+255) >>> 8}。
+     */
+    private boolean lockedAtRightEdge() {
+        if (scrollLockColumns.isEmpty()) {
+            return false;
+        }
+        int rightPage = (leftBound + 255) >>> 8;
+        boolean on = false;
+        for (int column : scrollLockColumns) {
+            if ((column >>> 4) <= rightPage) {
+                on = !on;                             // eor #%00000001
+            }
+        }
+        return on;
+    }
 
     /**
      * 每帧跟随与锁屏。
@@ -55,6 +94,9 @@ public final class Camera {
         Tuning.requireApproved();
         if (scrollLockType == ScrollLock.FORCED) {
             return;                                   // asm:5385 ScrollLock 非零，全程禁滚
+        }
+        if (lockedAtRightEdge()) {
+            return;                                   // asm:5383-5384 锁定态直接跳过整个滚动段
         }
         int screenX = Fixed.px(p.x) - leftBound;
         int amount = scrollAmount(p, screenX);

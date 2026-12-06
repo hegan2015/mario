@@ -271,6 +271,41 @@ public final class PlayerSprite {
         return tile == EMPTY;
     }
 
+    /**
+     * asm:14729-14757 {@code ChkForPlayerAttrib}：某些帧的特定行是「左右两格同一个
+     * tile」，必须靠「左格不翻、右格镜像」才拼得成完整图形。
+     *
+     * <p>汇编判据（{@code PlayerGfxOffset} 与蹲下/站立/生长帧比较）：
+     * <ul>
+     *   <li>{@code $50}（蹲下）、{@code $b8}（小玩家站立）、{@code $c0}（生长中间帧）
+     *       → 只处理<b>第 3 行</b>（row 2）</li>
+     *   <li>{@code $c8}（大玩家站立）与死亡帧 → 处理<b>第 3、4 行</b>（row 2、3）</li>
+     * </ul>
+     * 数据佐证：小玩家站立 {@code $b8} 的 row3 是 {@code $4f,$4f}，大玩家站立
+     * {@code $c8} 的 row2/row3 是 {@code $4a,$4a} 与 {@code $4b,$4b}——都是重复格。
+     *
+     * <p>这条<b>覆盖</b>朝向翻转：即使朝左，这些行也是「左不翻、右镜像」。
+     *
+     * @param gfxOffset 本帧 {@code PlayerGraphicsTable} 偏移
+     * @param killed    是否处于死亡例程（asm {@code GameEngineSubroutine == $0b}）
+     * @param row       0=最上
+     * @return true 表示本行需按「左不翻、右镜像」绘制
+     */
+    public static boolean forceRightMirrorRow(int gfxOffset, boolean killed, int row) {
+        boolean thirdRow = row == 2;
+        boolean fourthRow = row == 3;
+        if (killed) {
+            return thirdRow || fourthRow;                  // KilledAtt + C_S_IGAtt
+        }
+        if (gfxOffset == 0x50 || gfxOffset == 0xb8 || gfxOffset == 0xc0) {
+            return fourthRow;                              // 只走 C_S_IGAtt
+        }
+        if (gfxOffset == 0xc8) {
+            return thirdRow || fourthRow;                  // 落到 KilledAtt 再贯穿 C_S_IGAtt
+        }
+        return false;
+    }
+
     /** 整行是否留空——决定精灵实际高度，不能画成 8 行高的空白。 */
     public static boolean isRowEmpty(int gfxOffset, int row) {
         int[] t = rowTiles(gfxOffset, row);

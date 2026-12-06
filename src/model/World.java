@@ -44,6 +44,27 @@ public class World {
     /** 敌人列表，顺序即导出顺序（差分测试按固定顺序比对，见 04 §9.2）。 */
     public final List<Enemy> enemies = new ArrayList<>();
 
+    /**
+     * 库巴吐出的火（对象号 {@code $15}）。
+     *
+     * <p>独立于 {@link #enemies}：它不占敌人槽、不受 {@code fireballProof} 等
+     * 敌人规则约束，而且库巴被打倒后已经吐出的火仍要飞完（原版同理）。
+     */
+    public final List<BowserFlame> bowserFlames = new ArrayList<>();
+
+    /** 锤子兄弟投出的锤子（抛物线）。与 {@link #bowserFlames} 同属「关卡投射物」。 */
+    public final List<Hammer> hammers = new ArrayList<>();
+
+    /**
+     * 待入队的新敌人（目前只有云龟 Lakitu 投放的 Spiny 用它）。
+     *
+     * <p>为什么不在 enemies 里直接 add：敌人 step() 是在 for (Enemy e : enemies)
+     * 循环中调用的，往里加元素会触发 ConcurrentModificationException。
+     * 所以先塞进这里，等循环结束再统一并入。
+     */
+    public final List<Enemy> pendingEnemies = new ArrayList<>();
+
+
     /** 浮空数字（踩敌得分提示），对应原版 6 槽位的 {@code FloateyNum_*}（asm:1284）。 */
     public final List<FloateyNum> floateyNums = new ArrayList<>();
 
@@ -276,16 +297,43 @@ public class World {
     public FlagTask flagTask = FlagTask.IDLE;
 
     /**
-     * 旗子当前 y（像素）。初始 {@code $90}，照 asm:3771
-     * {@code lda #$90 / sta Enemy_Y_Position,x}（StarFlagObject 创建处）。
+     * 星旗当前 y（像素）。初始 {@code $90}，照 asm:3760
+     * {@code lda #$90 / sta Enemy_Y_Position,x}（{@code StarFlagObject} 创建处）。
+     *
+     * <p><b>注意它与旗杆上的三角旗不是同一个对象</b>：本字段对应
+     * {@code StarFlagObject}，画在<b>城堡</b>位置（X 取城堡对象坐标，asm:3750
+     * {@code GetAreaObjXPosition}），通关后从 {@code $90} 升到 {@code $72}。
+     * 旗杆上那面随玩家下滑的三角旗是 {@code FlagpoleFlagObject}，见
+     * {@link #poleFlagY}。
      */
     public int flagY = FLAG_Y_START;
 
-    /** 旗子升起顶点，asm:10552 附近 {@code cmp #$72}。 */
+    /** 星旗升起顶点，asm:10521 {@code cmp #$72}。 */
     public static final int FLAG_Y_TOP = 0x72;
 
-    /** 旗子初始高度，asm:3771。 */
+    /** 星旗初始高度，asm:3760 {@code lda #$90}。 */
     public static final int FLAG_Y_START = 0x90;
+
+    /**
+     * 旗杆上三角旗（{@code FlagpoleFlagObject}）的当前 y（像素）。
+     *
+     * <p>初始 {@code $30}，asm:3983-3984 {@code lda #$30 / sta Enemy_Y_Position+5}
+     * （{@code FlagpoleObject} 建造旗杆时顺带建这面旗）。玩家挂杆下滑期间它跟着
+     * <b>下移</b>（asm:6601-6603 {@code adc #$01}），到 {@link #POLE_FLAG_Y_END}
+     * 或玩家滑到 {@code $a2} 后停住（asm:6592-6597）。
+     *
+     * <p>方向与星旗相反：三角旗是「抓着往下滑」，星旗是「往上升」。
+     */
+    public int poleFlagY = POLE_FLAG_Y_START;
+
+    /** 三角旗下移终点，asm:6593 {@code cmp #$aa}。 */
+    public static final int POLE_FLAG_Y_END = 0xaa;
+
+    /** 三角旗初始高度，asm:3984 {@code lda #$30}。 */
+    public static final int POLE_FLAG_Y_START = 0x30;
+
+    /** 玩家滑到这个高度后三角旗不再下移，asm:6596 {@code cmp #$a2}。 */
+    public static final int POLE_FLAG_PLAYER_STOP_Y = 0xa2;
 
     /**
      * 烟花剩余发数，asm:10470 {@code FireworksCounter}。
@@ -459,15 +507,31 @@ public class World {
     public World(Level level) {
         this.level = level;
         this.tileMap = level.tileMap();
-        this.camera = new Camera(level.scrollLockType());
+        this.camera = new Camera(level.scrollLockType(), level.scrollLockColumns());
         this.player = new Player();
         placePlayerAtStart(level.playerEntrance());
         this.enemySpawner = new EnemySpawner(enemyData(level), level.world());
         this.timeLeft = level.timeLimit();
         spawnPiranhaPlants(level);
+        applyAreaFlags();
         // 构造完就选一次帧：gfxOffset 的 0 值是「大玩家走路帧 1」，
         // 若不初始化，第一帧渲染会闪出一个大 Mario（小 Mario 本该只有下半身）。
         player.stepTransformGraphics(0);
+    }
+
+    /**
+     * 按关卡区域类型设置玩家的「泳态」等区域相关标志。
+     *
+     * <p>原版在 {@code InitializeArea} 里按 {@code AreaType} 置 {@code SwimmingFlag}：
+     * 类型 0（水下）置 1，其余置 0。本移植的 {@link Player} 早已实现整套泳姿与泳池
+     * 物理（{@link Player#swimming} 参与起跳档位、上升力、泳姿选帧），但此前<b>全代码库
+     * 从未把它置为 true</b>，导致 2-2、7-2 等水下关实际仍按陆地物理跑。
+     *
+     * <p>必须在两个时机都调用：<b>构造</b>与<b>重生</b>——{@link Player#resetForRespawn()}
+     * 会把 {@code swimming} 清成 false，若重生后不重新置位，水下关死一次就变回陆地物理。
+     */
+    private void applyAreaFlags() {
+        player.swimming = level.background() == Level.Background.UNDERWATER;
     }
 
     /**
@@ -792,6 +856,39 @@ public class World {
             return;
         }
         camera.update(player, tileMap, frame);
+        clampPlayerToScreenEdges();
+    }
+
+    /**
+     * asm:5426-5455 {@code ChkPOffscr / KeepOnscr}：玩家整个跑出屏幕后夹回边界。
+     *
+     * <p>这是原版里「锁屏后玩家走不出画面」的唯一机制——<b>不是</b>相机去钳玩家，
+     * 而是玩家越界后被拉回屏幕边缘：左缘夹到 {@code ScreenLeft_X_Pos}，
+     * 右缘夹到 {@code ScreenRight_X_Pos - 16}（{@code X_SubtracterData} 的 {@code $00/$10}）。
+     * 因为 {@code ScreenRight = ScreenLeft + 255}（asm:5460-5465 {@code GetScreenPosition}），
+     * 右缘落点就是 {@code leftBound + 239}，也是玩家偏移 255-16 的来处。
+     *
+     * <p>没有这段时，2-2 这类带 41 号锁屏对象的关卡可以一路游进关卡数据以外的空白区
+     * （宽 208 列却走到第 281 列）：相机锁住了，玩家却没被挡住。
+     *
+     * <p><b>只在关卡数据的滚动锁生效时夹</b>：原版 {@code ScrollHandler} 是无条件跑的，
+     * 但那时相机永远跟着玩家，条件不可能成立。本移植放宽成「锁住时才夹」，
+     * 一是等价于原版的可观察行为，二是不会误伤「直接摆位玩家」的自测用例。
+     */
+    private void clampPlayerToScreenEdges() {
+        if (player.life != Player.Life.ALIVE) {
+            return;                                   // 死亡/变身演出不参与夹紧
+        }
+        if (!camera.lockedByData()) {
+            return;                                   // 相机能跟随，玩家不会被留在画面外
+        }
+        int left = camera.leftBound();
+        int px = Fixed.px(player.x);
+        if (px >= left + SCREEN_PX - 1) {             // 整个精灵已在屏幕右缘之外
+            player.x = (left + SCREEN_PX - 1 - 16) << 4;
+        } else if (px + 16 <= left) {                 // 整个精灵已在屏幕左缘之外
+            player.x = left << 4;
+        }
     }
 
     protected void stepScroll() {
@@ -811,6 +908,56 @@ public class World {
             }
         }
         enemies.removeIf(e -> !e.alive());
+        if (!pendingEnemies.isEmpty()) {
+            enemies.addAll(pendingEnemies);
+            pendingEnemies.clear();
+        }
+        stepBowserFlames();
+        stepHammers();
+    }
+
+    /**
+     * 生成一团库巴火（对象号 {@code $15}）。
+     *
+     * @param pixelX 嘴部像素 x
+     * @param pixelY 嘴部像素 y
+     * @param dir    飞行方向，正数向右、负数向左
+     */
+    public void spawnBowserFlame(int pixelX, int pixelY, int dir) {
+        bowserFlames.add(new BowserFlame(pixelX, pixelY, dir));
+    }
+
+    /**
+     * 推进所有库巴火并回收消亡的。
+     *
+     * <p>用 {@code removeIf} 而不是在 {@link BowserFlame#step(World)} 里自删，
+     * 保持「step 只改自身状态、容器由 World 统一维护」的既有约定
+     * （与 {@link #enemies} 一致）。
+     */
+    private void stepBowserFlames() {
+        for (BowserFlame f : bowserFlames) {
+            f.step(this);
+        }
+        bowserFlames.removeIf(f -> !f.alive());
+    }
+
+    /**
+     * 生成一把锤子（锤子兄弟投出）。
+     *
+     * @param pixelX 出生像素 x
+     * @param pixelY 出生像素 y
+     * @param dir    飞行方向，正数向右、负数向左
+     */
+    public void spawnHammer(int pixelX, int pixelY, int dir) {
+        hammers.add(new Hammer(pixelX, pixelY, dir));
+    }
+
+    /** 推进所有锤子并回收消亡的（容器由 World 统一维护，同 {@link #stepBowserFlames()}）。 */
+    private void stepHammers() {
+        for (Hammer h : hammers) {
+            h.step(this);
+        }
+        hammers.removeIf(h -> !h.alive());
     }
 
     /**
@@ -840,6 +987,13 @@ public class World {
         int rightPage = rightEdgePx >>> 8;
         int rightX = rightEdgePx & 0xff;
         for (EnemySpawner.Spawn s : enemySpawner.next(slotsUsed, rightPage, rightX, false, false)) {
+            // 库巴火 $15 不是 Enemy（不占敌人槽、不走踩踏/踢壳规则），
+            // 与食人花同理单独投放：它是库巴吐息之外、少数会出现在对象流里的
+            // 静态火焰（8 个城堡关各一处），朝左飞（玩家总是从左侧进场）。
+            if (s.id == EnemySpawner.BOWSER_FLAME) {
+                spawnBowserFlame(s.worldX * Fixed.PIXEL, s.y, -1);
+                continue;
+            }
             Enemy e = createEnemy(s);
             if (e != null) {
                 enemies.add(e);
@@ -871,6 +1025,14 @@ public class World {
             // 岩浆泡：asm:8146-8149 的 InitPodoboo 会把纵向坐标覆盖成「画面下方」，
             // 所以对象流里的 s.y 不参与（构造函数保留该参数只为口径统一）。
             case EnemySpawner.PODOBOO -> new Podoboo(px, s.y);
+            // 乌贼：水下关主力，不受重力、上下脉冲游动、可踩。
+            case EnemySpawner.BLOOPER -> new Blooper(px, s.y);
+            // 库巴：城堡关 BOSS。$15 库巴火不走这里（不是 Enemy），见 spawnDueEnemies。
+            case EnemySpawner.BOWSER -> new Bowser(px, s.y);
+            // 云龟：空中飞行 BOSS，投放不可踩的 Spiny。
+            case EnemySpawner.LAKITU -> new Lakitu(px, s.y);
+            // 锤子兄弟：地面行动、周期投锤、可踩（1000 分）。
+            case EnemySpawner.HAMMER_BRO -> new HammerBro(px, s.y);
             default -> null;
         };
     }
@@ -945,6 +1107,27 @@ public class World {
         int pT = player.boxTop();
         int pR = player.boxRight();
         int pB = player.boxBottom();
+
+        // 库巴火（$15）先判：它是独立投射物，不参与踩踏/踢壳那套敌人规则，
+        // 碰到就受伤，且与敌人一样受「一帧只处理一次受伤」约束。
+        for (BowserFlame f : bowserFlames) {
+            int fL = Fixed.px(f.x());
+            int fT = Fixed.px(f.y());
+            int fR = fL + BowserFlame.BOX_W;
+            int fB = fT + BowserFlame.BOX_H;
+            if (pR > fL && pL < fR && pB > fT && pT < fB) {
+                hurtPlayer();
+                return;
+            }
+        }
+
+        // 锤子：同样是独立投射物，碰上即受伤。
+        for (Hammer h : hammers) {
+            if (h.hits(pL, pT, pR, pB)) {
+                hurtPlayer();
+                return;
+            }
+        }
 
         for (Enemy e : enemies) {
             if (!e.alive()) {
@@ -1649,7 +1832,8 @@ public class World {
             if (touchesAxe() && !bridgeCollapsing) {
                 // asm:4023 CastleBridgeObj：碰到斧头 → 斧头消失、桥开始逐块塌。
                 // 原版随后让 Bowser 掉下去（BridgeCollapse 里查 Bowser 的状态），
-                // 本移植没有 Bowser 实体，因此只做桥面本身的塌陷——
+                // 库里现在有 Bowser 实体（$2d），但库巴被打倒与桥塌各自独立触发：
+                // 库巴死亡只发出音效/计分（Bowser.kill），桥仍由 axe 这里开始逐块塌。
                 // 这一段是原版 asm:10096 RemoveBridge 的真实行为，不是自创分支。
                 bridgeCollapsing = true;
                 bridgeCollapseOffset = 0;
@@ -2017,6 +2201,31 @@ public class World {
         }
         player.y = Fixed.of(Math.min(y + SLIDE_SPEED, SLIDE_END_Y), 0);
         player.vy = 0;
+        stepPoleFlag();
+    }
+
+    /**
+     * 三角旗跟着玩家下滑，照 asm:6592-6603 {@code FlagpoleRoutine} 的移动段。
+     *
+     * <p>停止条件两条，任一成立即不再下移（原版都 `bcs GiveFPScr` 直接跳去结算）：
+     * <ul>
+     *   <li>旗子自己到 {@link #POLE_FLAG_Y_END}（{@code $aa}，asm:6593）；</li>
+     *   <li>玩家滑到 {@link #POLE_FLAG_PLAYER_STOP_Y}（{@code $a2}，asm:6596）。</li>
+     * </ul>
+     * 每帧 1 像素，与玩家同速（asm:6601-6603 {@code adc #$01}）。
+     *
+     * <p>原版还要求 {@code Player_State == 爬杆}（asm:6589-6591）；本方法只在
+     * {@link ExitPhase#SLIDE} 里被调用，进入该阶段时 {@link #snapToPole} 已把
+     * 状态置为 {@code STATE_CLIMB}，条件恒成立，故不再重复判。
+     */
+    private void stepPoleFlag() {
+        if (poleFlagY >= POLE_FLAG_Y_END) {
+            return;
+        }
+        if (Fixed.px(player.y) >= POLE_FLAG_PLAYER_STOP_Y) {
+            return;
+        }
+        poleFlagY++;
     }
 
     /**
@@ -2437,6 +2646,34 @@ public class World {
         return flagpoleColumn;
     }
 
+    /**
+     * 旗杆列的公开访问器，供渲染层定位三角旗。
+     *
+     * @return 旗杆所在列；{@code -1} 表示本关没有旗杆（如城堡关）
+     */
+    public int poleColumn() {
+        return flagpoleColumn();
+    }
+
+    /**
+     * 城堡对象列的公开访问器，供渲染层定位星旗。
+     *
+     * <p>星旗的横坐标在原点原版取自城堡（asm:3750 {@code GetAreaObjXPosition}
+     * 在 {@code CastleObject} 流程里），不是旗杆。本作的城堡列只能经由
+     * {@link #castleStopColumn()} 反推：挡砖 {@code $52} 画在
+     * {@code o.column + CASTLE_STOP_BRICK_COL}（AreaDecoder#renderCastle），故
+     * 城堡列 = 挡砖列 − 该偏移。
+     *
+     * @return 城堡左列；{@code -1} 表示本关没有城堡
+     */
+    public int castleColumn() {
+        int stop = castleStopColumn();
+        if (stop < 0) {
+            return -1;
+        }
+        return stop - AreaDecoder.CASTLE_STOP_BRICK_COL;
+    }
+
     protected void stepEvents() {
         // 事件由各步骤直接 events.add(...)，此处留作集中处理（如需排序/去重）
     }
@@ -2541,10 +2778,15 @@ public class World {
     public void respawn() {
         player.resetForRespawn();
         placePlayerAtStart(level.playerEntrance());
+        applyAreaFlags();
 
-        camera = new Camera(level.scrollLockType());
+        camera = new Camera(level.scrollLockType(), level.scrollLockColumns());
         enemySpawner = new EnemySpawner(enemyData(level), level.world());
         enemies.clear();
+        // 已吐出的库巴火同样属于「上一轮关卡状态」，复活时必须清掉，
+        // 否则玩家会在出生点被残留火焰直接烧死（且这些火没有归属关卡数据可依赖）。
+        bowserFlames.clear();
+        hammers.clear();
         // 食人花不来自敌人对象流（见 spawnPiranhaPlants 的说明），上面那句 clear()
         // 会把它们一起清掉；重载关卡时必须照构造器的做法重新按管位种回去，
         // 否则有竖管的关卡死一次后整关的花就永久消失了。

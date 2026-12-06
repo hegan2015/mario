@@ -30,6 +30,14 @@ public final class ChrSheet {
     /** 一个图块的字节数（2bpp × 8 行）。 */
     public static final int TILE_BYTES = 16;
 
+    /**
+     * 完整 8KB 转储里的背景 pattern table 基址（tile 号）。
+     *
+     * <p>出处 asm:678-679：{@code lda #%00010000 / sta PPU_CTRL_REG1}，bit4=1 表示
+     * 背景 pattern table 在 $1000。$1000 / 16 字节每 tile = 256。
+     */
+    public static final int BG_TILE_BASE_FULL = 256;
+
     /** 每行 8 像素的调色板索引缓存，避免每次绘制重复解码。 */
     private final int[][] paletteIndices;
 
@@ -43,6 +51,15 @@ public final class ChrSheet {
     private final int[][][] quadIndices = new int[4][][];
 
     /**
+     * 精灵层专用缓存（PT0，<b>不加背景基址</b>）。
+     *
+     * <p>必须与 {@link #quadIndices} 分开：背景与精灵是两张 pattern table，
+     * 同一个「表内相对号」在两个表里是完全不同的图。若共用缓存，先按背景解出的
+     * 图案会被精灵当成自己的，反之亦然——画面会随绘制顺序随机错块。
+     */
+    private final int[][] spriteIndices;
+
+    /**
      * 关卡子调色板表（8 组 × 4 色），决定 tile 里 4 个调色板索引各自的 RGB。
      *
      * <p>数据来自 smbdis.asm 的 {@code GroundPaletteData} 等（见 {@link NesPalette}），
@@ -52,6 +69,24 @@ public final class ChrSheet {
 
     /** 是否已加载真实 CHR 数据。false 时绘制占位棋盘格，便于肉眼分辨「没有图块」。 */
     private final boolean loaded;
+
+    /**
+     * 背景 pattern table 在 CHR 里的起始 tile 号（默认 0 = 不偏移）。
+     *
+     * <p><b>为什么需要它</b>：SMB1 初始化时把 PPU 控制字写成 {@code %00010000}
+     * （asm:678-679 {@code lda #%00010000 / sta PPU_CTRL_REG1}），bit4=1 即
+     * 「背景 pattern table = $1000、精灵 = $0000」。所以 {@code smbdis.asm} 里
+     * 全部背景 tile 号（{@link MetatileGraphics} 四张表、{@link GlyphTiles} 的
+     * 状态栏文案字节）都是<b>相对 PT1</b> 的，在 8KB CHR 里要 +256 才是真实下标。
+     *
+     * <p>不设这个偏移时，每个背景图块都会错位 256 块：实测 tile {@code $24}
+     * （原版注释「空白」）在偏移 0 下非零 59/64、在 +256 下全 0；{@code $27}
+     * （纯黑实心）在 +256 下才是全 3。整屏背景因此糊成乱码。
+     *
+     * <p>默认 0 而不是 256：只有确知手里是「背景表在后半」的完整 8KB 转储才该启用，
+     * 用 {@link #withBgTileBase} 显式设置，避免对单表 CHR 转储做二次偏移。
+     */
+    private int bgTileBase = 0;
 
     /**
      * 原始 CHR 字节，未加载真图块时为 null。
@@ -66,6 +101,7 @@ public final class ChrSheet {
         for (int q = 0; q < 4; q++) {
             this.quadIndices[q] = new int[tileCount][];
         }
+        this.spriteIndices = new int[tileCount][];
         this.loaded = loaded;
         this.chr = chr;
     }
@@ -84,6 +120,37 @@ public final class ChrSheet {
     /** 当前使用的关卡子调色板表，供渲染器统一取色（如精灵配色）。 */
     public int[][] paletteTable() {
         return paletteTable;
+    }
+
+    /**
+     * 设置背景 pattern table 在 CHR 里的起始 tile 号，并让已解码缓存失效。
+     *
+     * <p>等价于声明「本表里的背景 tile 号是相对 PT1 的」，见 {@link #bgTileBase} 的说明。
+     * 只有确知数据是完整 8KB（背景 + 精灵两张表）时才应传 256。
+     *
+     * @param base 起始 tile 号，常见值 0（不偏移）或 256（PT1）
+     * @throws IllegalArgumentException base 为负，或偏移后最小合法 tile 已越界
+     */
+    public ChrSheet withBgTileBase(int base) {
+        if (base < 0) {
+            throw new IllegalArgumentException("背景表基址不能为负：" + base);
+        }
+        if (base >= tileCount()) {
+            throw new IllegalArgumentException("背景表基址 " + base
+                    + " 超出 CHR 容量（共 " + tileCount() + " 块）");
+        }
+        this.bgTileBase = base;
+        // 已按旧基址解码的点阵必须丢弃，否则换基址后仍画旧图
+        for (int q = 0; q < 4; q++) {
+            java.util.Arrays.fill(quadIndices[q], null);
+        }
+        java.util.Arrays.fill(paletteIndices, null);
+        return this;
+    }
+
+    /** 当前背景 pattern table 的起始 tile 号（0 = 不偏移）。 */
+    public int bgTileBase() {
+        return bgTileBase;
     }
 
     /**
@@ -235,17 +302,49 @@ public final class ChrSheet {
         return tileIndices(index, 0);
     }
 
-    /** 取一个图块在指定象限的点阵，quad 0=左上 1=左下 2=右上 3=右下。 */
+    /**
+     * 取一个图块在指定象限的点阵，quad 0=左上 1=左下 2=右上 3=右下。
+     */
     public int[] tileIndices(int index, int quad) {
         int[] cached = quadIndices[quad][index];
         if (cached != null) {
             return cached;
         }
-        int[] px = (chr != null) ? decodeTile(index) : TileArt.pattern(index, quad);
+        // 真实 CHR 下 tile 号是「背景 pattern table 内的相对号」，要加基址才是 CHR 下标；
+        // 占位表（TileArt）按 tile 号自身分类，不能加，否则查不到手绘图案。
+        int[] px = (chr != null)
+                ? decodeTile(index + bgTileBase)
+                : TileArt.pattern(index, quad);
         quadIndices[quad][index] = px;
         if (quad == 0) {
             paletteIndices[index] = px;          // 兼容「只取一块图案」的旧调用
         }
+        return px;
+    }
+
+    /**
+     * 取精灵层一个图块的点阵：<b>不加背景基址</b>。
+     *
+     * <p>原位是 PPU 控制字的 bit3=0（asm:678-679 的 {@code %00010000}），
+     * 精灵 pattern table = $0000，因此 asm 里精灵图块号（{@code PlayerGraphicsTable}、
+     * {@code EnemyGraphicsTable}）就是 CHR 下标，不需要任何偏移。
+     *
+     * <p>未加载真实 CHR 时返回 null，调用方据此回退到手绘 {@link SpriteArt}/{@link EnemyArt}。
+     * 返回 null 而不是抛异常：占位模式下「没有真实精灵点阵」是正常状态，不是错误。
+     *
+     * @param index 精灵 pattern table 内的图块号（0..255）
+     * @return 64 个调色板索引（行优先）；占位模式下为 null
+     */
+    public int[] spriteIndices(int index) {
+        if (chr == null) {
+            return null;                          // 占位表：由调用方走手绘
+        }
+        int[] cached = spriteIndices[index];
+        if (cached != null) {
+            return cached;
+        }
+        int[] px = decodeTile(index);
+        spriteIndices[index] = px;
         return px;
     }
 
@@ -302,8 +401,66 @@ public final class ChrSheet {
             throw new IllegalArgumentException(
                     "瓦片边长必须是 " + TILE_SIZE + " 的正整数倍，实际=" + size);
         }
+        blitIndices(dst, tileIndices(index, quad), dx, dy, size, subPalette);
+    }
+
+    /**
+     * 把精灵层的一个 CHR 图块画到目标图像（PT0，不加背景基址）。
+     *
+     * <p>精灵恒为 8×8 不缩放（原版 OAM 就是这样），所以本方法固定 size = {@link #TILE_SIZE}。
+     *
+     * @param subPalette 精灵子调色板号（OAM 属性的低 2 位，见 asm:15019 {@code Sprite_Attributes}）
+     * @return true 表示画了真实 CHR 图块；false 表示占位模式下无点阵，调用方应回退手绘
+     */
+    public boolean drawSpriteTile(BufferedImage dst, int index, int dx, int dy, int subPalette) {
+        return drawSpriteTile(dst, index, dx, dy, subPalette, false);
+    }
+
+    /**
+     * 同上，但支持水平镜像。
+     *
+     * <p>原版精灵转向不是「换另一套图块」，而是同一组图块靠 OAM 的 {@code $40} 位
+     * 硬件镜像：{@code DrawSpriteObject}（asm:15001-15022）在翻转时既交换左右两格的
+     * 图块号，又给两个精灵都置上 {@code $40}。所以渲染必须能按格镜像。
+     *
+     * @param hflip 是否水平镜像（对应 asm 属性字节的 {@code %01000000}）
+     */
+    public boolean drawSpriteTile(BufferedImage dst, int index, int dx, int dy,
+                                  int subPalette, boolean hflip) {
+        int[] px = spriteIndices(index);
+        if (px == null) {
+            return false;                         // 占位表：交给 SpriteArt/EnemyArt
+        }
+        if (!hflip) {
+            blitIndices(dst, px, dx, dy, TILE_SIZE, subPalette);
+            return true;
+        }
+        for (int y = 0; y < TILE_SIZE; y++) {
+            for (int x = 0; x < TILE_SIZE; x++) {
+                int tx = dx + x;
+                int ty = dy + y;
+                if (tx < 0 || ty < 0 || tx >= dst.getWidth() || ty >= dst.getHeight()) {
+                    continue;
+                }
+                int srcIndex = px[y * TILE_SIZE + (TILE_SIZE - 1 - x)];
+                if (srcIndex == 0) {
+                    continue;                     // 颜色 0 让底色透出，与正向路径同口径
+                }
+                dst.setRGB(tx, ty, color(subPalette, srcIndex));
+            }
+        }
+        return true;
+    }
+
+    /**
+     * 把 64 个调色板索引按 size 倍最近邻放大后画到目标图像。
+     *
+     * <p>抽出来是为了让背景路径（{@link #drawTileAt}）与精灵路径
+     * （{@link #drawSpriteTile}）共用同一套裁剪与透明处理，
+     * 避免两条路径在边界/透明口径上出现细微分歧。
+     */
+    private void blitIndices(BufferedImage dst, int[] px, int dx, int dy, int size, int subPalette) {
         int scale = size / TILE_SIZE;
-        int[] px = tileIndices(index, quad);
         for (int y = 0; y < size; y++) {
             for (int x = 0; x < size; x++) {
                 int tx = dx + x;

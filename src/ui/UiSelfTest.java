@@ -7,6 +7,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
+import model.AreaDecoder;
 import model.Camera;
 import model.Fixed;
 import model.Firework;
@@ -15,10 +16,13 @@ import model.FrameClock;
 import model.Goomba;
 import model.Item;
 import model.Input;
+import model.HammerBro;
+import model.Lakitu;
 import model.Level;
 import model.Levels;
 import model.Player;
 import model.PlayerSprite;
+import model.Spiny;
 import model.TileMap;
 import model.Tuning;
 import model.World;
@@ -55,7 +59,7 @@ public final class UiSelfTest {
         fontAbstraction();
         metatileGraphics();
         floateyNumsDrawn();
-        fireworksAreBig();
+        fireworksUseChrTable();
         victoryMessageDrawn();
         gameOverOverlayDrawn();
         restartAfterGameOver();
@@ -64,11 +68,16 @@ public final class UiSelfTest {
         nextAreaLoaded();
         statusBarIsBlack();
         enemiesAndItemsDrawn();
+        specialEnemyGfxRows();
+        itemSpritesUseChrTable();
         sceneryDrawn();
         fireballsDrawn();
+        fireballSpritesUseChrTable();
+        flagSprites();
         chrLoadDecoding();
         chrBytesParsing();
         realChrChangesScreen();
+        areaPalettes();
         walkAnimationAdvances();
 
         System.out.println();
@@ -186,11 +195,112 @@ public final class UiSelfTest {
             }
         }
         check("placeholder 图块仍有差异（手绘路径未失效）", differs, "点阵相同说明接入出错");
+
+        bgTileBase();
     }
 
     /**
-     * {@link ChrSheet#fromBytes} 的镜像解析：iNES 头、PRG 跳过、trainer、异常路径。
+     * 背景 pattern table 基址：SMB1 的 PPUCTRL 是 {@code %00010000}（asm:678-679），
+     * 背景表在 $1000、精灵表在 $0000。
      *
+     * <p>回归背景：接入真实 ROM 后整屏背景乱码，根因就是没加这 256 的偏移，
+     * asm 里的背景 tile 号被直接当成 CHR 下标，每个图块都错位 256 块。
+     *
+     * <p>为什么必须进 {@code --test}：真实 ROM 不在仓库里，只有用「前 256 块与
+     * 后 256 块图案不同」的合成 CHR 才能离线证明偏移真的生效。
+     */
+    private static void bgTileBase() {
+        System.out.println("[UI] 背景 pattern table 基址");
+
+        // 造 512 块：前 256 块填 0x00（全透明），后 256 块填 0xFF（色号 3）
+        byte[][] halves = new byte[2][256 * ChrSheet.TILE_BYTES];
+        java.util.Arrays.fill(halves[1], (byte) 0xFF);
+        byte[] both = new byte[512 * ChrSheet.TILE_BYTES];
+        System.arraycopy(halves[0], 0, both, 0, halves[0].length);
+        System.arraycopy(halves[1], 0, both, halves[0].length, halves[1].length);
+
+        ChrSheet chr = ChrSheet.load(both);
+        check("默认不偏移", chr.bgTileBase() == 0, "base=" + chr.bgTileBase());
+        check("偏移 0 时 tile $24 落在精灵表（全透明）",
+                chr.tileIndices(0x24)[0] == 0, "px=" + chr.tileIndices(0x24)[0]);
+
+        chr.withBgTileBase(ChrSheet.BG_TILE_BASE_FULL);
+        check("启用后基址=256", chr.bgTileBase() == 256, "base=" + chr.bgTileBase());
+        // 换基址必须让已解码缓存失效，否则仍画旧图
+        check("换基址后缓存失效，tile $24 改读背景表（色号 3）",
+                chr.tileIndices(0x24)[0] == 3, "px=" + chr.tileIndices(0x24)[0]);
+        check("换基址后 tile $b4 同样读背景表",
+                chr.tileIndices(0xb4)[0] == 3, "px=" + chr.tileIndices(0xb4)[0]);
+
+        // 占位表不读 CHR，偏移只影响查表，不该把 TileArt 的手绘图案查丢
+        ChrSheet ph = ChrSheet.placeholder(256);
+        int[] before = ph.tileIndices(0x24);
+        ph.withBgTileBase(128);
+        int[] after = ph.tileIndices(0x24);
+        boolean sameArt = true;
+        for (int i = 0; i < 64; i++) {
+            if (before[i] != after[i]) {
+                sameArt = false;
+            }
+        }
+        check("占位表的手绘图案不受基址影响", sameArt, "TileArt 被基址改写");
+
+        check("负数基址抛异常", throwsAny(() -> ChrSheet.load(both).withBgTileBase(-1)),
+                "负基址应拒绝");
+        check("基址越界抛异常",
+                throwsAny(() -> ChrSheet.load(both).withBgTileBase(512)),
+                "基址应小于 tile 数");
+
+        // 精灵表恒在 PT0（$0000），绝不能叠加背景的 +256，否则精灵会错位到背景段。
+        // 用同一张 512 块（前 256 全 0、后 256 全 3）验证：spriteIndices 读的永远是前半。
+        check("精灵表不受背景基址影响，恒读 PT0（前 256 块，色号 0）",
+                chr.spriteIndices(0x24)[0] == 0, "px=" + chr.spriteIndices(0x24)[0]);
+        check("精灵表与背景表是两份独立缓存（同号不同结果）",
+                chr.spriteIndices(0x24)[0] != chr.tileIndices(0x24)[0],
+                "sprite=" + chr.spriteIndices(0x24)[0] + " bg=" + chr.tileIndices(0x24)[0]);
+        // 占位表没有真实 CHR，drawSpriteTile 必须返回 false，让调用方回退到手绘点阵
+        check("占位表 drawSpriteTile 返回 false（交回手绘）",
+                !ChrSheet.placeholder(256).drawSpriteTile(
+                        new java.awt.image.BufferedImage(8, 8, java.awt.image.BufferedImage.TYPE_INT_RGB),
+                        0x24, 0, 0, 4),
+                "占位表不应声称画出了 CHR 精灵");
+    }
+
+    /**
+     * 关卡子调色板表：四张 32 字节表逐字节对齐 asm，且换表确实改变取色。
+     *
+     * <p>数据若抄错，地下/水面/城堡关会用地面关的配色画——屏幕上看不出「这是错的」，
+     * 只会觉得「颜色好像不太对」。所以这里锁死几个有辨识度的字节：
+     * 水面关第 5 组首色是 {@code $22}（蓝，水里的马里奥），其余三张该位置都是 {@code $0f}。
+     */
+    private static void areaPalettes() {
+        System.out.println("[UI] 关卡子调色板");
+        check("地面关 8 组 × 4 色", NesPalette.GROUND.length == 8 && NesPalette.GROUND[0].length == 4,
+                "尺寸不对");
+        check("地下关 8 组 × 4 色", NesPalette.UNDERGROUND.length == 8, "尺寸不对");
+        check("城堡关 8 组 × 4 色", NesPalette.CASTLE.length == 8, "尺寸不对");
+        check("水面关 8 组 × 4 色", NesPalette.WATER.length == 8, "尺寸不对");
+
+        // 有辨识度的锚点：水面关精灵子调色板 4 首色是 $22；地面/地下/城堡都是 $0f
+        check("水面关精灵 4 首色 $22（水里泛蓝）", NesPalette.WATER[4][0] == 0x22,
+                "WATER[4][0]=" + Integer.toHexString(NesPalette.WATER[4][0]));
+        check("地面关精灵 4 首色 $0f", NesPalette.GROUND[4][0] == 0x0f, "GROUND[4][0] 不对");
+        check("城堡关背景 1 是 $30", NesPalette.CASTLE[0][1] == 0x30, "CASTLE[0][1] 不对");
+        check("地下关背景 3 是 $09", NesPalette.UNDERGROUND[0][3] == 0x09, "UNDERGROUND[0][3] 不对");
+
+        // 换表必须真的改变取色（否则 withPalette 只是存了个引用没用上）。
+        // 取子调色板 0 的颜色 1：地面关 $29、水面关 $15，两张表在这里不同。
+        ChrSheet chr = ChrSheet.load(new byte[512 * ChrSheet.TILE_BYTES]);
+        chr.withPalette(NesPalette.GROUND);
+        int ground = chr.color(0, 1);
+        chr.withPalette(NesPalette.WATER);
+        int water = chr.color(0, 1);
+        check("换调色板后同子调色板同色位取到不同颜色", ground != water,
+                "ground=" + Integer.toHexString(ground) + " water=" + Integer.toHexString(water));
+    }
+
+
+    /**
      * <p>用纯函数而不是读文件，是为了让这段逻辑进 {@code --test}：真实 CHR 不在仓库里，
      * 只有字节级用例才能保证改坏时立刻失败，而不是等用户拿自己的 dump 来踩。
      */
@@ -330,13 +440,56 @@ public final class UiSelfTest {
         int diff = countDiff(hand, real, Renderer.STATUS_BAR_H);   // 只数游戏区
         check("换上真 CHR 后游戏区画面确实改变", diff > 0,
                 "差异像素=" + diff + "，说明渲染没走 CHR 路径");
-        // 状态栏带：HUD 在 drawTiles 之后画、且背景先铺黑底，因此图块表换成
-        // 什么都不画时状态栏外观不变（这里 placeholder 与合成 CHR 都只影响瓦片）。
+        // 状态栏带：HUD 字形来源随图块表切换，两种来源都必须有字迹。
+        // - 占位表（未加载 CHR）→ BitmapFont 内置字形
+        // - 真实/合成 CHR 已加载 → ChrFont，字形逐像素取自 CHR（与内置字模不同）
+        // 因此占位与真实两张图的状态栏带必须不同，否则说明 HUD 没接到 ChrFont。
         int hudDiff = countBandDiff(hand, real, 0, Renderer.STATUS_BAR_H);   // 只数状态栏带
-        check("状态栏不受瓦片影响（HUD 走内置字模）", hudDiff == 0,
-                "状态栏差异=" + hudDiff);
-        check("状态栏仍有 HUD 字迹", hasInkInBand(real, 0, Renderer.STATUS_BAR_H),
-                "换图块表后 HUD 消失说明绘制顺序被改坏");
+        check("状态栏随字体来源改变（占位→内置字模，CHR→真实字形）", hudDiff > 0,
+                "状态栏差异=" + hudDiff + "，说明 HUD 没切到 ChrFont");
+        check("占位表下状态栏有内置字模字迹", hasInkInBand(hand, 0, Renderer.STATUS_BAR_H),
+                "内置字模没画出来");
+        check("真实 CHR 下状态栏画出多种颜色（CHR 字形）", hasMultipleColorsInBand(real, 0, Renderer.STATUS_BAR_H),
+                "CHR 字形没画出来，说明 HUD 绘制顺序或字形取用被改坏");
+
+        // 过关文案也走 hudFont()：早先这几处写死 Hud.defaultFont()，接了 ROM 后
+        // 状态栏是原版字形、过关文案仍是手绘点阵，两套字一眼可见。
+        //
+        // 判据要点：不能「比两种来源的像素差多少」——占位表与 CHR 的背景图块本身
+        // 不同（且白字与背景同色的像素会被漏计），差异归因不到字形。这里换成
+        // filledLevel + opaqueChr：背景每像素同色、ChrFont 又忽略 ink 直接按调色板
+        // 取图块（ChrFont.java:37），于是走 ChrFont 的文案与背景<b>完全同色</b>，
+        // 有无文案必然零差异；而写死 BitmapFont 会画出一整行白字 → 差异 > 0。
+        // 该判据与调色板具体颜色无关，不需要知道白是不是调色板色。
+        World msgSolid = new World(filledLevel());
+        ChrSheet msgOpaque = ChrSheet.fromBytes(opaqueChr(512), "opaque");
+        Renderer msgRenderer = new Renderer(msgOpaque);
+        int solidMsgDiff = countDiff(msgRenderer.render(msgSolid, 12),
+                msgRenderer.render(msgSolid, -1), Renderer.STATUS_BAR_H);
+        check("CHR 下过关文案取自 CHR 图块（与同色背景融合，零差异）", solidMsgDiff == 0,
+                "差异像素=" + solidMsgDiff + "，说明文案仍写死 Hud.defaultFont() 画白字");
+
+        // 存在性：合成 CHR 的斜线字形与占位表的手绘点阵下，文案都得真的画出东西，
+        // 否则「零差异」可能只是文案压根没画。
+        BufferedImage handOn = new Renderer(ChrSheet.placeholder(256)).render(w, 12);
+        BufferedImage handOff = new Renderer(ChrSheet.placeholder(256)).render(w, -1);
+        Renderer rr = new Renderer(chr);
+        BufferedImage realOn = rr.render(w, 12);
+        BufferedImage realOff = rr.render(w, -1);
+        int maskHand = 0;
+        int maskChr = 0;
+        for (int yy = 0; yy < handOn.getHeight(); yy++) {
+            for (int xx = 0; xx < handOn.getWidth(); xx++) {
+                if (handOn.getRGB(xx, yy) != handOff.getRGB(xx, yy)) {
+                    maskHand++;
+                }
+                if (realOn.getRGB(xx, yy) != realOff.getRGB(xx, yy)) {
+                    maskChr++;
+                }
+            }
+        }
+        check("占位表下过关文案画出字迹", maskHand > 0, "文案像素=" + maskHand);
+        check("合成 CHR 下过关文案画出字迹", maskChr > 0, "文案像素=" + maskChr);
 
         // 「换 CHR 画面变了」不能靠像素差异比例判定：1-1 开头大半是天空（两种图块表
         // 下同色），且合成图块多数像素与手绘重合，比例随画面内容浮动、不是性质。
@@ -439,7 +592,23 @@ public final class UiSelfTest {
         return false;
     }
 
-    /** 统计 y 在 [fromY, toY) 带内的差异像素。 */
+    /**
+     * 统计 y 在 [fromY, toY) 带内的差异像素。
+     */
+    private static boolean hasMultipleColorsInBand(BufferedImage img, int fromY, int toY) {
+        java.util.Set<Integer> seen = new java.util.HashSet<>();
+        for (int y = fromY; y < toY; y++) {
+            for (int x = 0; x < img.getWidth(); x++) {
+                seen.add(img.getRGB(x, y));
+                if (seen.size() > 1) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+
     private static int countBandDiff(BufferedImage a, BufferedImage b, int fromY, int toY) {
         int n = 0;
         for (int y = fromY; y < toY; y++) {
@@ -502,86 +671,149 @@ public final class UiSelfTest {
     }
 
     /**
-     * 烟花点阵必须够大够明显。
+     * 烟花必须与火球爆炸共用同一套 {@code ExplosionTiles}，且是原版 16×16。
      *
-     * <p>早先直接复用火球的 16×16 爆炸图（{@link FireballArt#explosion}），有效图案
-     * 只占中间约 12px，整屏看只是个小黄点。改成专用 {@link FireworkArt} 的 32×32
-     * 之后，这条测试锁住「不能再退化回小图」：包围盒必须 ≥ 28，渲染出的像素数要
-     * 明显多于旧版（旧版约 100 像素）。
+     * <p>原版 {@code DrawExplosion_Fireworks}（asm:14268）与
+     * {@code DrawExplosion_Fireball}（asm:14259）取同一张表
+     * {@code ExplosionTiles = $68,$67,$66}（asm:14256），并且都用 {@code DumpFourSpr}
+     * 把<b>同一个</b> tile 填进 4 个精灵槽、靠属性翻转（不翻/竖翻/横翻/双翻）拼成
+     * 16×16。所以烟花与火球爆炸必须走同一条渲染路径。
      *
-     * <p>顺便断言爆炸中心不因放大而偏移：{@code Firework.x/y} 原指 16×16 的左上角，
-     * 点阵改成 32×32 后要按 {@link FireworkArt#DRAW_OFFSET} 往左上回退。
+     * <p>锁两件「画出来有像素也检不出」的错法：
+     * <ol>
+     *   <li><b>尺寸</b>：早先为「看得明显」放大成 32×32 手绘点阵，属有意偏离；
+     *       用户已要求回到原版，故断言占地恰好 16×16——放大或缩小都会失败；</li>
+     *   <li><b>四格必须是同一个 tile 的翻转</b>，不是四张不同的图。用「只在左上角
+     *       留一个亮点」的合成 CHR 反推：正确翻转下四象限亮点必须分别落在
+     *       (0,0)/(7,0)/(0,7)/(7,7)，且该象限其余像素不得被画。
+     *       这条不受「对角翻转自重合」影响——四个亮点位置两两不同，
+     *       漏掉任一翻转、或把 tile 拆成四张不同图，都会立刻错位。</li>
+     * </ol>
      */
-    private static void fireworksAreBig() {
-        System.out.println("[Renderer] 烟花够大");
-        check("点阵边长 32", FireworkArt.SIZE == 32, "SIZE=" + FireworkArt.SIZE);
+    private static void fireworksUseChrTable() {
+        System.out.println("[Renderer] 烟花与火球爆炸同源（16×16 原版）");
 
-        int[] prev = null;
-        for (int f = 0; f < FireworkArt.FRAMES; f++) {
-            int[] pat = FireworkArt.frame(f);
-            int n = 0;
-            int minX = Integer.MAX_VALUE, maxX = -1, minY = Integer.MAX_VALUE, maxY = -1;
-            for (int y = 0; y < FireworkArt.SIZE; y++) {
-                for (int x = 0; x < FireworkArt.SIZE; x++) {
-                    if (pat[y * FireworkArt.SIZE + x] == 0) {
-                        continue;
-                    }
-                    n++;
-                    minX = Math.min(minX, x);
-                    maxX = Math.max(maxX, x);
-                    minY = Math.min(minY, y);
-                    maxY = Math.max(maxY, y);
-                }
-            }
-            check("第 " + f + " 帧非空", n > 0, "n=" + n);
-            int gw = maxX - minX + 1;
-            int gh = maxY - minY + 1;
-            // 起爆帧故意比全开帧小（形成「小→大」的扩张感），所以门槛分档：
-            // 第 0 帧 ≥ 20，后两帧 ≥ 28。旧版三帧都只有约 12。
-            int need = f == 0 ? 20 : 28;
-            check("第 " + f + " 帧包围盒 ≥ " + need + "（旧版约 12）", gw >= need && gh >= need,
-                    gw + "x" + gh);
-            if (prev != null) {
-                check("第 " + f + " 帧与上一帧不同", !java.util.Arrays.equals(prev, pat),
-                        "两帧点阵完全一样，等于没有动画");
-            }
-            prev = pat;
+        // ① 必须与火球爆炸同表：火球那边已接真实 CHR，烟花要跟同一条路。
+        check("烟花帧数 = ExplosionTiles 表长",
+                Firework.GFX_FRAMES == FireballGfx.explosionFrameCount(),
+                "烟花 " + Firework.GFX_FRAMES + " 帧 vs 爆炸 "
+                        + FireballGfx.explosionFrameCount() + " 帧");
+        for (int f = 0; f < Firework.GFX_FRAMES; f++) {
+            check("第 " + f + " 帧取 ExplosionTiles 第 " + f + " 项",
+                    FireballGfx.explosionTile(f) == 0x68 - f,
+                    "实际 $" + Integer.toHexString(FireballGfx.explosionTile(f)));
         }
 
-        Renderer r = new Renderer(ChrSheet.placeholder(256));
-        World w = new World(level(Level.Background.OVERWORLD));
-        BufferedImage blank = r.render(w);
-
-        Firework fw = new Firework(120, 90);
-        for (int i = 0; i < Firework.FRAMES_PER_GFX + 1; i++) {
-            fw.step();                        // 推到第 1 帧（全开，最大）
+        // ② 几何：合成 CHR 让每个爆炸 tile 只在左上角留一个亮点（颜色 1），
+        //    于是「象限亮点落在哪」唯一反应该格是否翻转。
+        byte[] dots = new byte[512 * ChrSheet.TILE_BYTES];
+        for (int f = 0; f < Firework.GFX_FRAMES; f++) {
+            dots[FireballGfx.explosionTile(f) * ChrSheet.TILE_BYTES] = (byte) 0x80;
         }
-        w.fireworks.add(fw);
-        BufferedImage img = r.render(w);
+        BufferedImage[] geo = shootFirework(ChrSheet.fromBytes(dots, "fireworks"));
+        BufferedImage gimg = geo[0];
+        BufferedImage gblank = geo[1];
 
-        int cnt = 0;
+        int lit = 0;
         int minX = Integer.MAX_VALUE, maxX = -1, minY = Integer.MAX_VALUE, maxY = -1;
-        for (int y = 0; y < img.getHeight(); y++) {
-            for (int x = 0; x < img.getWidth(); x++) {
-                if (blank.getRGB(x, y) == img.getRGB(x, y)) {
+        for (int y = 0; y < gimg.getHeight(); y++) {
+            for (int x = 0; x < gimg.getWidth(); x++) {
+                if (gimg.getRGB(x, y) == gblank.getRGB(x, y)) {
                     continue;
                 }
-                cnt++;
+                lit++;
                 minX = Math.min(minX, x);
                 maxX = Math.max(maxX, x);
                 minY = Math.min(minY, y);
                 maxY = Math.max(maxY, y);
             }
         }
-        check("烟花真的画出来了", cnt > 200, "改变像素=" + cnt + "（旧版约 100）");
-        int dw = maxX - minX + 1;
-        int dh = maxY - minY + 1;
-        check("画面上占地 ≥ 28×28（旧版 12×12）", dw >= 28 && dh >= 28, dw + "x" + dh);
+        check("烟花画出 4 个亮点（同一 tile 拼成 2×2）", lit == 4, "亮点数=" + lit);
+        check("占地恰好 16×16，左上角落在 Firework.x/y",
+                minX == 120 && minY == 90 && maxX == 120 + 15 && maxY == 90 + 15,
+                "box=(" + minX + "," + minY + ")-(" + maxX + "," + maxY + ")");
+        check("左上格不翻：亮点在 (0,0)", litOnly(gimg, gblank, 120, 90, 0, 0),
+                "左上格亮点位置不符");
+        check("右上格横翻：亮点在 (7,0)", litOnly(gimg, gblank, 128, 90, 7, 0),
+                "右上格亮点位置不符");
+        check("左下格竖翻：亮点在 (0,7)", litOnly(gimg, gblank, 120, 98, 0, 7),
+                "左下格亮点位置不符");
+        check("右下格双翻：亮点在 (7,7)", litOnly(gimg, gblank, 128, 98, 7, 7),
+                "右下格亮点位置不符");
 
-        double cx = (minX + maxX) / 2.0;
-        double cy = (minY + maxY) / 2.0;
-        check("爆炸中心未被放大带偏", Math.abs(cx - 128) <= 1.5 && Math.abs(cy - 98) <= 1.5,
-                "中心=(" + cx + "," + cy + ") 期望≈(128,98)");
+        // ③ 占位 CHR 无点阵时要退回手绘，且不能什么都不画。
+        BufferedImage[] ph = shootFirework(ChrSheet.placeholder(256));
+        check("占位 CHR 下烟花仍有手绘回退", differs(ph[0], ph[1]),
+                "占位模式一个像素都没画");
+
+        // ④ 调色板：原版 asm:14293-14294 属性 $02 → 精灵子调色板 4+2=6。
+        //
+        // 判据不能只看某一个颜色：GROUND[4]={0f,16,27,18}、GROUND[6]={0f,16,30,27}
+        // 在 slot1 上相同（都是 $16），只比 slot3 会漏掉「错用成 5」这类改法
+        // （GROUND[5]={0f,1a,30,27}，slot3 也是 $27）。所以让每个爆炸 tile 在同一行
+        // 带三个颜色索引 1/2/3 的亮点，再把画面上这三点反查回颜色，
+        // 用「三档全中 + 排他色不出现」唯一锁定调色板号。
+        //
+        // 三档期望值（子调色板 6）：slot1=$16 红、slot2=$30 白、slot3=$27 橙。
+        // 排他色：$18 只在子调色板 4 的 slot3 出现，$1a 只在子调色板 5 的 slot1 出现。
+        byte[] probe = new byte[512 * ChrSheet.TILE_BYTES];
+        for (int f = 0; f < Firework.GFX_FRAMES; f++) {
+            int b = FireballGfx.explosionTile(f) * ChrSheet.TILE_BYTES;
+            // 行 0 三个像素：x=0 索引 1、x=1 索引 2、x=2 索引 3。
+            // 位平面 0（低位）在 x=0 与 x=2 置位 → 0xA0；位平面 1（高位）在 x=1 与 x=2 置位 → 0x60。
+            probe[b] = (byte) 0xA0;
+            probe[b + ChrSheet.TILE_SIZE] = (byte) 0x60;
+        }
+        BufferedImage[] op = shootFirework(ChrSheet.fromBytes(probe, "palette-probe"));
+        java.util.Set<Integer> seen = new java.util.HashSet<>();
+        for (int y = 0; y < op[0].getHeight(); y++) {
+            for (int x = 0; x < op[0].getWidth(); x++) {
+                int rgb = op[0].getRGB(x, y);
+                if (rgb != op[1].getRGB(x, y)) {
+                    seen.add(rgb);              // 只看烟花画上去的像素
+                }
+            }
+        }
+        check("烟花三档颜色 = $16 红 / $30 白 / $27 橙（子调色板 6）",
+                seen.contains(NesPalette.argb(0x16))
+                        && seen.contains(NesPalette.argb(0x30))
+                        && seen.contains(NesPalette.argb(0x27)),
+                "实见颜色数=" + seen.size() + "，缺 $16/$30/$27 中的某个");
+        check("烟花不含子调色板 4/5 的排他色（$18 黄、$1a 绿）",
+                !seen.contains(NesPalette.argb(0x18))
+                        && !seen.contains(NesPalette.argb(0x1a)),
+                "画面出现了 $18 或 $1a");
+    }
+
+    /**
+     * 在固定位置 (120,90) 放一发烟花并渲染。
+     *
+     * @return {@code [有烟花, 无烟花对照]}，两张图除烟花外完全相同
+     */
+    private static BufferedImage[] shootFirework(ChrSheet chr) {
+        Renderer r = new Renderer(chr);
+        World w = new World(level(Level.Background.OVERWORLD));
+        BufferedImage blank = r.render(w);
+        Firework fw = new Firework(120, 90);
+        for (int i = 0; i < Firework.FRAMES_PER_GFX + 1; i++) {
+            fw.step();                            // 推到第 1 帧（全开，最大）
+        }
+        w.fireworks.add(fw);
+        return new BufferedImage[] {r.render(w), blank};
+    }
+
+    /** 该 8×8 格内是否「只有 (dx,dy) 一个像素被画」。 */
+    private static boolean litOnly(BufferedImage img, BufferedImage blank,
+                                   int ox, int oy, int dx, int dy) {
+        for (int y = 0; y < 8; y++) {
+            for (int x = 0; x < 8; x++) {
+                boolean changed = img.getRGB(ox + x, oy + y) != blank.getRGB(ox + x, oy + y);
+                if (changed != (x == dx && y == dy)) {
+                    return false;
+                }
+            }
+        }
+        return true;
     }
 
     /** 两张图是否有任一像素不同。 */
@@ -898,6 +1130,291 @@ public final class UiSelfTest {
         check("飞龟两个动画相位不同（翅膀要扇动）",
                 !java.util.Arrays.equals(EnemyArt.paratroopa(0), EnemyArt.paratroopa(1)),
                 "两帧相同，翅膀是静止的");
+
+        // 云龟（Lakitu $11）与刺猬（Spiny $17）是 4-1/8-1 这些关的标志性敌人。
+        // 二者的点阵此前根本没有 build 方法（只有字段声明），编译都过不去；
+        // 这里锁死「长度与 16×16 盒一致」+「有像素」+「两只长得不一样」，
+        // 避免以后只剩下一个空数组又被判成"画出来了"。
+        check("云龟点阵长度 16×16", EnemyArt.lakitu().length == EnemyArt.W * 16,
+                "len=" + EnemyArt.lakitu().length);
+        check("刺猬点阵长度 16×16", EnemyArt.spiny().length == EnemyArt.W * 16,
+                "len=" + EnemyArt.spiny().length);
+        check("云龟点阵非空", countNonZero(EnemyArt.lakitu()) > 40,
+                "像素=" + countNonZero(EnemyArt.lakitu()));
+        check("刺猬点阵非空", countNonZero(EnemyArt.spiny()) > 40,
+                "像素=" + countNonZero(EnemyArt.spiny()));
+        check("云龟与刺猬点阵不同",
+                !java.util.Arrays.equals(EnemyArt.lakitu(), EnemyArt.spiny()),
+                "点阵相同，玩家分不清会不会踩得死");
+        // 刺猬的背刺是它"踩不得"的唯一视觉线索，必须真的画出深色尖角。
+        check("刺猬顶部有背刺（颜色 3）",
+                countColor(EnemyArt.spiny(), 3, 0, 0, EnemyArt.W, 4) >= 5,
+                "顶部深色像素=" + countColor(EnemyArt.spiny(), 3, 0, 0, EnemyArt.W, 4));
+        check("云龟与乌贼点阵不同",
+                !java.util.Arrays.equals(EnemyArt.lakitu(), EnemyArt.blooper()),
+                "云龟与乌贼点阵相同");
+    }
+
+    /** 统计点阵中非 0（非透明）的像素数。 */
+    private static int countNonZero(int[] px) {
+        int n = 0;
+        for (int c : px) {
+            if (c != 0) {
+                n++;
+            }
+        }
+        return n;
+    }
+
+    /** 统计点阵在给定矩形内等于 {@code color} 的像素数。 */
+    private static int countColor(int[] px, int color, int x0, int y0, int rw, int rh) {
+        int n = 0;
+        int w = EnemyArt.W;
+        for (int y = y0; y < y0 + rh; y++) {
+            for (int x = x0; x < x0 + rw; x++) {
+                if (y * w + x < px.length && px[y * w + x] == color) {
+                    n++;
+                }
+            }
+        }
+        return n;
+    }
+
+    /**
+     * 云龟 / 刺猬 / 锤子兄弟必须各自走 {@code EnemyGfxTableOffsets} 里的真实偏移。
+     *
+     * <p>这三只的模型早就实现了（{@code Lakitu}/{@code Spiny}/{@code HammerBro}），
+     * 但 {@code Renderer.enemyOffset} 里一直没有它们的分支，于是返回 -1 →
+     * 真 CHR 模式下落回 {@code EnemyArt} 占位、甚至直接画成 Goomba。
+     * 这种错<b>不会有任何报错</b>，画面"有东西"所以骗得过所有像素计数断言，
+     * 只能直接断言「对象 → 偏移 / 调色板」这张映射表本身。
+     *
+     * <p>偏移依据 asm:13599-13604 {@code EnemyGfxTableOffsets}：
+     * {@code $05}→{@code $a8}、{@code $11}→{@code $90}、{@code $12}→{@code $24}。
+     * 调色板依据 asm:13603 {@code EnemyAttributeData}：{@code $05}→{@code $01}、
+     * {@code $11}→{@code $01}、{@code $12}→{@code $02}，子调色板 = 4 + 属性值。
+     */
+    private static void specialEnemyGfxRows() {
+        System.out.println("[Renderer] 云龟/刺猬/锤子兄弟走各自 CHR 偏移");
+
+        // 1. 表里那几帧的首字节必须与 asm:13566/13588/13592 一致。
+        check("刺猬帧起点 $24 是 fc fc 96 97 98 99",
+                EnemyGfx.tileAt(EnemyGfx.SPINY_F1, 0) == 0xfc
+                        && EnemyGfx.tileAt(EnemyGfx.SPINY_F1, 2) == 0x96
+                        && EnemyGfx.tileAt(EnemyGfx.SPINY_F1, 5) == 0x99, "帧内容不符");
+        check("云龟帧起点 $90 是 b9 b8 bb ba bc bc",
+                EnemyGfx.tileAt(EnemyGfx.LAKITU_F1, 0) == 0xb9
+                        && EnemyGfx.tileAt(EnemyGfx.LAKITU_F1, 3) == 0xba
+                        && EnemyGfx.tileAt(EnemyGfx.LAKITU_F1, 5) == 0xbc, "帧内容不符");
+        check("锤子兄弟帧起点 $a8 是 7d 7c d1 8c d3 d2",
+                EnemyGfx.tileAt(EnemyGfx.HAMMER_BRO_F1, 0) == 0x7d
+                        && EnemyGfx.tileAt(EnemyGfx.HAMMER_BRO_F1, 3) == 0x8c, "帧内容不符");
+
+        // 2. 对象 → 偏移的映射（这才是当初漏接的那一环）。
+        Lakitu lak = new Lakitu(120, 96);
+        Spiny sp = new Spiny(120, 96);
+        HammerBro hb = new HammerBro(120, 96);
+        Goomba goo = new Goomba(120, 96);
+        check("云龟偏移 = $90，第 2 帧 +6",
+                Renderer.enemyOffset(lak, 0) == EnemyGfx.LAKITU_F1
+                        && Renderer.enemyOffset(lak, 1) == EnemyGfx.LAKITU_F1 + 6, "偏移不符");
+        check("刺猬偏移 = $24，第 2 帧 +6",
+                Renderer.enemyOffset(sp, 0) == EnemyGfx.SPINY_F1
+                        && Renderer.enemyOffset(sp, 1) == EnemyGfx.SPINY_F1 + 6, "偏移不符");
+        check("锤子兄弟偏移 = $a8",
+                Renderer.enemyOffset(hb, 0) == EnemyGfx.HAMMER_BRO_F1, "偏移不符");
+        // 反向证据：不能"接了但接成 Goomba"。三者必须都与 Goomba 的 $54 不同且互不相同。
+        check("云龟/刺猬/锤子兄弟都不落在 Goomba 的 $54",
+                Renderer.enemyOffset(lak, 0) != EnemyGfx.GOOMBA
+                        && Renderer.enemyOffset(sp, 0) != EnemyGfx.GOOMBA
+                        && Renderer.enemyOffset(hb, 0) != EnemyGfx.GOOMBA, "与 Goomba 同帧");
+        check("云龟/刺猬/锤子兄弟三者偏移互不相同",
+                new java.util.HashSet<>(java.util.List.of(
+                        Renderer.enemyOffset(lak, 0),
+                        Renderer.enemyOffset(sp, 0),
+                        Renderer.enemyOffset(hb, 0))).size() == 3, "有重复偏移");
+        // 对照：Goomba 仍必须走 $54，别为了修这三个把默认路径改坏。
+        check("Goomba 仍走 $54（对照）", Renderer.enemyOffset(goo, 0) == EnemyGfx.GOOMBA,
+                "Goomba 偏移变了");
+
+        // 3. 调色板映射：asm EnemyAttributeData 的 $01/$02 → 组 5/6。
+        check("云龟调色板 = 5（属性 $01）",
+                Renderer.enemyPalette(lak) == 5 && EnemyArt.LAKITU_PALETTE == 5, "组号不符");
+        check("刺猬调色板 = 6（属性 $02）",
+                Renderer.enemyPalette(sp) == 6 && EnemyArt.SPINY_PALETTE == 6, "组号不符");
+        check("锤子兄弟调色板 = 5（属性 $01）",
+                Renderer.enemyPalette(hb) == 5 && EnemyArt.HAMMER_BRO_PALETTE == 5, "组号不符");
+        // 注意：不能对三者都断言「不等于 Goomba 的默认组 6」——
+        // asm:13604 里刺猬（$12）的属性就是 $02 → 组 6，与 Goomba 在项目里用的组号
+        // 天然相同。刺猬是否漏分支只能靠上面「偏移 = $24 ≠ $54」那条抓。
+        check("云龟/锤子兄弟调色板不是 Goomba 的默认值（不是漏分支回落）",
+                Renderer.enemyPalette(lak) != EnemyArt.GOOMBA_PALETTE
+                        && Renderer.enemyPalette(hb) != EnemyArt.GOOMBA_PALETTE,
+                "回落到了默认组号 " + EnemyArt.GOOMBA_PALETTE + "（两者应为 5）");
+
+        // 4. 真 CHR 下的纵向对齐：精灵固定 3 行 24px、底边贴盒底，
+        //    所以盒高 16 的云龟/刺猬要往盒顶上方溢出 8px。占位点阵做不到这一点，
+        //    这条能把「其实还在走占位」直接抓出来。
+        ChrSheet synth = ChrSheet.fromBytes(syntheticChr(512), "synth");
+        Renderer r = new Renderer(synth);
+        for (Object[] c : new Object[][]{{"云龟", lak}, {"刺猬", sp}}) {
+            String name = (String) c[0];
+            model.Enemy e = (model.Enemy) c[1];
+            World with = new World(level(Level.Background.OVERWORLD));
+            with.enemies.add(e);
+            World without = new World(level(Level.Background.OVERWORLD));
+            BufferedImage a = r.render(with);
+            BufferedImage b = r.render(without);
+            int ex = Fixed.px(e.x()) - with.camera.leftBound();
+            int ey = Fixed.px(e.y());
+            int above = 0;
+            for (int dy = -8; dy < 0; dy++) {
+                for (int dx = 0; dx < EnemyArt.W; dx++) {
+                    if (a.getRGB(ex + dx, ey + dy) != b.getRGB(ex + dx, ey + dy)) {
+                        above++;
+                    }
+                }
+            }
+            check(name + "的精灵顶越过盒顶 8px（3 行 24px 布局生效）", above > 0,
+                    "盒顶上方像素=" + above + "，说明还在画 16×16 占位点阵");
+        }
+    }
+
+    /**
+     * 道具精灵必须按原版 {@code PowerUpGfxTable} 的图块编排走真实 CHR，且右列镜像。
+     *
+     * <p>换到真实 CHR 后有<b>两处</b>会静默画错、且都"有像素"所以骗得过
+     * {@link #enemiesAndItemsDrawn}：
+     * <ol>
+     *   <li>表内偏移抄错（火焰花用了星星的行），画面上是另一件道具；</li>
+     *   <li>忘了右列镜像（asm:13531 {@code FlipPUpRightSide}）。火焰花与星星的
+     *       左右两格<b>是同一个 tile 号</b>，少了镜像就画成两个相同的左半边——
+     *       与玩家精灵 {@code $4f,$4f} 那个坑同源。</li>
+     * </ol>
+     *
+     * <p>后一条不能用"区域内有没有像素"检出，所以这里用合成 CHR 的<b>主对角线</b>
+     * 图块（左上到右下，镜像后变成反对角线）把镜像方向钉成断言：先渲染一份没有道具的
+     * 画面当底，再渲染有道具的画面，两次之差就是道具真正画上去的像素，然后要求这张
+     * 16×16 掩码<b>关于中线镜像对称</b>、且<b>不关于 8 列平移重复</b>。
+     * 少了镜像会同时破掉这两条（掩码变成左右重复）。
+     */
+    private static void itemSpritesUseChrTable() {
+        System.out.println("[Renderer] 道具精灵走 CHR 图块表");
+
+        check("PowerUpGfxTable 表长 16 字节", PowerUpGfx.tableLength() == 16,
+                "len=" + PowerUpGfx.tableLength());
+        check("蘑菇上排 $76 $77",
+                java.util.Arrays.equals(PowerUpGfx.rowTiles(PowerUpGfx.MUSHROOM, 0),
+                        new int[]{0x76, 0x77}), "编排不符");
+        check("蘑菇下排 $78 $79",
+                java.util.Arrays.equals(PowerUpGfx.rowTiles(PowerUpGfx.MUSHROOM, 1),
+                        new int[]{0x78, 0x79}), "编排不符");
+        // 火焰花和星星的左右两格必须是同号，否则镜像就是多余的——
+        // 这条同时也保证下面的对称性断言真的在测镜像。
+        check("火焰花上下排都是 $d6/$d9",
+                java.util.Arrays.equals(PowerUpGfx.rowTiles(PowerUpGfx.FLOWER, 0),
+                        new int[]{0xd6, 0xd6})
+                        && java.util.Arrays.equals(PowerUpGfx.rowTiles(PowerUpGfx.FLOWER, 1),
+                                new int[]{0xd9, 0xd9}), "编排不符");
+        check("星星上下排都是 $8d/$e4",
+                java.util.Arrays.equals(PowerUpGfx.rowTiles(PowerUpGfx.STAR, 0),
+                        new int[]{0x8d, 0x8d})
+                        && java.util.Arrays.equals(PowerUpGfx.rowTiles(PowerUpGfx.STAR, 1),
+                                new int[]{0xe4, 0xe4}), "编排不符");
+        check("1UP 与蘑菇同图块（原版只换配色）",
+                java.util.Arrays.equals(PowerUpGfx.rowTiles(PowerUpGfx.ONE_UP, 0),
+                        PowerUpGfx.rowTiles(PowerUpGfx.MUSHROOM, 0))
+                        && java.util.Arrays.equals(PowerUpGfx.rowTiles(PowerUpGfx.ONE_UP, 1),
+                        PowerUpGfx.rowTiles(PowerUpGfx.MUSHROOM, 1)), "1UP 图块号变了");
+        check("只有火焰花与星星镜像右列",
+                !PowerUpGfx.rightMirrored(PowerUpGfx.MUSHROOM)
+                        && PowerUpGfx.rightMirrored(PowerUpGfx.FLOWER)
+                        && PowerUpGfx.rightMirrored(PowerUpGfx.STAR)
+                        && !PowerUpGfx.rightMirrored(PowerUpGfx.ONE_UP), "镜像标志不符");
+
+        ChrSheet chr = ChrSheet.fromBytes(syntheticChr(512), "synth");
+        World w = new World(model.LevelLoader.load(1, 1));
+        Renderer r = new Renderer(chr);
+        BufferedImage none = r.render(w);              // 底：没有道具
+
+        Item flower = Item.spawnedFromBlock(Item.Type.FIRE_FLOWER, 120, 192);
+        w.items.add(flower);
+        BufferedImage withItem = r.render(w);
+
+        int x0 = flower.leftPx() - w.camera.leftBound();
+        int y0 = flower.topPx();
+        boolean[][] painted = new boolean[16][16];
+        int inked = 0;
+        for (int dy = 0; dy < 16; dy++) {
+            for (int dx = 0; dx < 16; dx++) {
+                painted[dy][dx] = withItem.getRGB(x0 + dx, y0 + dy)
+                        != none.getRGB(x0 + dx, y0 + dy);
+                if (painted[dy][dx]) {
+                    inked++;
+                }
+            }
+        }
+        check("真 CHR 下火焰花在 16×16 盒内画出像素", inked > 0,
+                "像素=" + inked + "，说明没走 CHR 图块表路径");
+
+        // 关于中线镜像对称：右半第 dx 列必须等于左半第 15-dx 列。
+        int asym = 0;
+        for (int dy = 0; dy < 16; dy++) {
+            for (int dx = 0; dx < 8; dx++) {
+                if (painted[dy][dx] != painted[dy][15 - dx]) {
+                    asym++;
+                }
+            }
+        }
+        check("火焰花左右两半互为镜像（asm:13531 FlipPUpRightSide）", asym == 0,
+                "不对称像素=" + asym + "，右列没镜像 → 画成两个相同的左半边");
+
+        // 反向证据：若右半只是把左半平移 8 列（未镜像的后果），
+        // 掩码会关于 8 列平移重复。正确镜像下（对角线 → 反对角线）必然不重复。
+        int repeats = 0;
+        for (int dy = 0; dy < 16; dy++) {
+            for (int dx = 0; dx < 8; dx++) {
+                if (painted[dy][dx] && painted[dy][dx + 8]) {
+                    repeats++;
+                }
+            }
+        }
+        check("火焰花右半不是左半的直接平移（镜像真的发生了）", repeats == 0,
+                "重叠像素=" + repeats + "，右半看起来是左半平移而非镜像");
+
+        // 蘑菇的右列<b>不是</b>镜像（$76 $77 本来就是两张图），
+        // 用它当对照，证明上面的对称性断言不是对任何图块都恒成立。
+        Item mushroom = Item.spawnedFromBlock(Item.Type.MUSHROOM, 152, 192);
+        w.items.add(mushroom);
+        BufferedImage withTwo = r.render(w);
+        int mx0 = mushroom.leftPx() - w.camera.leftBound();
+        int my0 = mushroom.topPx();
+        int mushInked = 0;
+        boolean mushAsym = false;
+        for (int dy = 0; dy < 16; dy++) {
+            for (int dx = 0; dx < 16; dx++) {
+                boolean on = withTwo.getRGB(mx0 + dx, my0 + dy)
+                        != withItem.getRGB(mx0 + dx, my0 + dy);
+                if (on) {
+                    mushInked++;
+                }
+            }
+        }
+        for (int dy = 0; dy < 16 && !mushAsym; dy++) {
+            for (int dx = 0; dx < 8; dx++) {
+                boolean l = withTwo.getRGB(mx0 + dx, my0 + dy)
+                        != withItem.getRGB(mx0 + dx, my0 + dy);
+                boolean rr = withTwo.getRGB(mx0 + 15 - dx, my0 + dy)
+                        != withItem.getRGB(mx0 + 15 - dx, my0 + dy);
+                if (l != rr) {
+                    mushAsym = true;
+                    break;
+                }
+            }
+        }
+        check("蘑菇在 16×16 盒内画出像素", mushInked > 0, "像素=" + mushInked);
+        check("蘑菇左右两半不镜像（$76/$77 是两张图）", mushAsym,
+                "蘑菇居然左右对称，说明对称性断言对该图块恒成立、检不出镜像缺失");
     }
 
     /**
@@ -980,6 +1497,233 @@ public final class UiSelfTest {
                         && !java.util.Arrays.equals(FireballArt.explosion(1),
                                 FireballArt.explosion(2)),
                 "有帧重复");
+    }
+
+    /**
+     * 火球与爆炸必须走原版图块号与翻转，且爆炸是<b>同一个 tile 拼成 2×2</b>。
+     *
+     * <p>为什么必须单测：这两处错法都「有像素」，{@link #fireballsDrawn} 检不出来。
+     * <ol>
+     *   <li>爆炸被当成 4 张不同的图去画 → 四个角各长各的，不再是原版那个对称爆团；</li>
+     *   <li>翻转位算错（火球是<b>横竖同时翻</b> = 180°，不是单方向镜像）→ 滚动方向不对；</li>
+     *   <li>调色板取 4 而不是 6（asm:14248 写 {@code $02}）→ 火球变成普通 Mario 的红/橙棕。</li>
+     * </ol>
+     *
+     * <p>爆炸的拼法用合成 CHR 的<b>主对角线</b>图块验证：四个象限必须逐一满足
+     * 「右下 = 左上旋转 180°」「右上 = 左上左右翻」「左下 = 左上上下翻」。
+     * 少了任何一个翻转位，这三条关系里对应那条立刻不成立。
+     */
+    private static void fireballSpritesUseChrTable() {
+        System.out.println("[Renderer] 火球精灵走 CHR 图块表");
+
+        check("火球两帧图块是 $64/$65（asm:14243 eor #$64）",
+                FireballGfx.fireballTile(0) == 0x64 && FireballGfx.fireballTile(1) == 0x65,
+                "tile=" + FireballGfx.fireballTile(0) + "/" + FireballGfx.fireballTile(1));
+        check("爆炸三帧图块是 $68/$67/$66（asm:14256 ExplosionTiles）",
+                FireballGfx.explosionTile(0) == 0x68
+                        && FireballGfx.explosionTile(1) == 0x67
+                        && FireballGfx.explosionTile(2) == 0x66
+                        && FireballGfx.explosionFrameCount() == 3,
+                "0=" + FireballGfx.explosionTile(0) + " 1=" + FireballGfx.explosionTile(1)
+                        + " 2=" + FireballGfx.explosionTile(2));
+        check("爆炸帧数与手绘表一致",
+                FireballGfx.explosionFrameCount() == FireballArt.EXPLODE_FRAMES,
+                "chr=" + FireballGfx.explosionFrameCount()
+                        + " art=" + FireballArt.EXPLODE_FRAMES);
+        // asm:14248 的 $02 是 OAM 属性低 2 位，按项目口径（4 + 低2位）是第 6 组；
+        // 早先 FireballArt.PALETTE 写 4 是误读，两条路径现在必须同值，否则换 CHR 就变色。
+        check("火球调色板 = 4 + 属性 $02 = 6（不是 4）",
+                FireballGfx.ATTR == 0x02 && FireballGfx.PALETTE == 6
+                        && FireballArt.PALETTE == FireballGfx.PALETTE,
+                "Gfx=" + FireballGfx.PALETTE + " Art=" + FireballArt.PALETTE);
+        // asm:14245-14251：先把 A 取 (FrameCounter>>2)，再两次 lsr 后判 carry → 实际是 bit3。
+        check("每 8 帧翻 180°（FrameCounter bit3）",
+                !FireballGfx.bothFlipped(0) && FireballGfx.bothFlipped(8)
+                        && !FireballGfx.bothFlipped(16) && FireballGfx.bothFlipped(24),
+                "翻转节拍不是 8 帧");
+
+        // 主对角线图块在 180° 旋转下与自身重合，检不出「右下忘了双翻」——
+        // 实测把四个翻转位全去掉，右下那条仍然 PASS。所以把火球/爆炸用到的 tile
+        // 全部换成「左上一个点」：这种图案在水平、垂直、180° 下都各不相同，
+        // 四个翻转位才各自可辨。
+        byte[] synth = syntheticChr(512);
+        int[] used = {FireballGfx.fireballTile(0), FireballGfx.fireballTile(1),
+                FireballGfx.explosionTile(0), FireballGfx.explosionTile(1),
+                FireballGfx.explosionTile(2)};
+        for (int t : used) {
+            int b = t * ChrSheet.TILE_BYTES;
+            java.util.Arrays.fill(synth, b, b + ChrSheet.TILE_BYTES, (byte) 0);
+            synth[b] = (byte) 0x80;                       // 位平面 0 第 0 行最高位 = 像素 (0,0)
+        }
+        ChrSheet chr = ChrSheet.fromBytes(synth, "synth");
+        World w = new World(model.LevelLoader.load(1, 1));
+        Renderer r = new Renderer(chr);
+        BufferedImage none = r.render(w);                 // frame 0，火球未激活
+
+        model.Fireball fb = w.fireballs[0];
+        fb.spawnFrom(w.player, 1);
+        fb.y = model.Fixed.of(96, 0);
+        int left = w.camera.leftBound();
+        int sx = model.Fixed.px(fb.x) + 5 - left;
+        int sy = fb.boxTop();
+
+        BufferedImage shot = r.render(w);
+        int fbx = 0;
+        for (int dy = 0; dy < 8; dy++) {
+            for (int dx = 0; dx < 8; dx++) {
+                if (shot.getRGB(sx + dx, sy + dy) != none.getRGB(sx + dx, sy + dy)) {
+                    fbx++;
+                }
+            }
+        }
+        check("真 CHR 下火球 8×8 内有像素", fbx > 0,
+                "像素=" + fbx + "，说明火球没走 CHR 图块");
+
+        // 爆炸：16×16，以火球精灵左上角为中心向四周各扩 4px（asm:14275-14299）。
+        fb.explode();
+        BufferedImage boom = r.render(w);
+        boolean[][] p = new boolean[16][16];
+        int boomPx = 0;
+        for (int dy = 0; dy < 16; dy++) {
+            for (int dx = 0; dx < 16; dx++) {
+                p[dy][dx] = boom.getRGB(sx - 4 + dx, sy - 4 + dy)
+                        != none.getRGB(sx - 4 + dx, sy - 4 + dy);
+                if (p[dy][dx]) {
+                    boomPx++;
+                }
+            }
+        }
+        check("真 CHR 下爆炸 16×16 内有像素", boomPx > 0, "像素=" + boomPx);
+
+        int badBR = 0;
+        int badTR = 0;
+        int badBL = 0;
+        for (int dy = 0; dy < 8; dy++) {
+            for (int dx = 0; dx < 8; dx++) {
+                // 右下 = 左上旋转 180°（横竖同翻，属性 $c2）
+                if (p[dy + 8][dx + 8] != p[7 - dy][7 - dx]) {
+                    badBR++;
+                }
+                // 右上 = 左上左右翻（属性 $42）
+                if (p[dy][dx + 8] != p[dy][7 - dx]) {
+                    badTR++;
+                }
+                // 左下 = 左上上下翻（属性 $82）
+                if (p[dy + 8][dx] != p[7 - dy][dx]) {
+                    badBL++;
+                }
+            }
+        }
+        check("爆炸右下是左上旋转 180°（属性 $c2）", badBR == 0, "不符像素=" + badBR);
+        check("爆炸右上是左上左右翻（属性 $42）", badTR == 0, "不符像素=" + badTR);
+        check("爆炸左下是左上上下翻（属性 $82）", badBL == 0, "不符像素=" + badBL);
+    }
+
+    /** 测试关卡里旗杆所在列（横坐标 160，在 256 宽的屏内）。 */
+    private static final int POLE_COL = 10;
+    /** 测试关卡里城堡挡砖 $52 所在列；城堡列 = 它减去 {@code CASTLE_STOP_BRICK_COL}。 */
+    private static final int CASTLE_STOP_COL = 14;
+
+    /**
+     * 两面旗帜的渲染：杆上的三角旗与城堡上的星旗。
+     *
+     * <p><b>它们不是一个东西</b>，原版也是分开的两个对象：
+     * <ul>
+     *   <li>三角旗 {@code FlagpoleFlagObject}：在杆上，初始 Y={@code $30}（asm:3984），
+     *       玩家挂杆下滑期间跟着下移到 {@code $aa}（asm:6592-6603），
+     *       3 个 sprite {@code $7e/$7f/$7e}，属性 {@code $01}；</li>
+     *   <li>星旗 {@code StarFlagObject}：在<b>城堡</b>上（X 取自 asm:3750
+     *       {@code GetAreaObjXPosition} 在城堡流程里），走进城堡才创建，
+     *       Y 从 {@code $90} 升到 {@code $72}（asm:10519-10523），
+     *       4 个 sprite {@code $54-$57}，属性 {@code $22}。</li>
+     * </ul>
+     *
+     * <p>判据用「同一世界只改这个字段，两张图必须不同」：没画时两张图逐像素相同，
+     * 断言立刻失败。这条判据只看几何、不看具体颜色，因此换成别的调色板也不会假通过。
+     * 但要先保证旗帜与背景<b>颜色不同</b>，否则画了也看不见——见 {@link #uniformSlotChr}。
+     */
+    private static void flagSprites() {
+        System.out.println("[UI] 旗帜渲染（三角旗 / 星旗）");
+        ChrSheet chr = ChrSheet.fromBytes(uniformSlotChr(512, 1), "flag");
+        Renderer r = new Renderer(chr);
+
+        // ---- 三角旗：位置跟着 poleFlagY ----
+        World w = new World(flagpoleLevel());
+        check("测试关卡能定位到旗杆", w.poleColumn() == POLE_COL,
+                "poleColumn=" + w.poleColumn());
+        w.poleFlagY = 0x30;
+        BufferedImage low = r.render(w);
+        w.poleFlagY = 0x70;
+        BufferedImage high = r.render(w);
+        int[] poleBox = diffBox(low, high);
+        check("三角旗画出来了（改 poleFlagY 画面要变）", poleBox != null,
+                "两张图逐像素相同 → 三角旗根本没画");
+        if (poleBox != null) {
+            check("三角旗顶边落在 poleFlagY=$30", poleBox[1] == 0x30,
+                    "diff 顶边=" + poleBox[1]);
+            check("三角旗横跨旗杆（X 起点 = 杆像素-8）", poleBox[0] == POLE_COL * 16 - 8,
+                    "diff 左边=" + poleBox[0] + "，期望 " + (POLE_COL * 16 - 8));
+        }
+
+        // ---- 星旗：只在升旗流程启动后画，且位置跟着 flagY ----
+        World s = new World(flagpoleLevel());
+        s.flagTask = World.FlagTask.IDLE;
+        s.flagY = 0x90;
+        BufferedImage idle = r.render(s);
+        s.flagTask = World.FlagTask.RAISE_FLAG;
+        BufferedImage raised = r.render(s);
+        int[] starBox = diffBox(idle, raised);
+        check("flagTask=IDLE 不画星旗，开始升旗才画", starBox != null,
+                "IDLE 与 RAISE_FLAG 两张图相同 → 星旗没画或无条件画");
+        if (starBox != null) {
+            check("星旗顶边落在 flagY=$90", starBox[1] == 0x90, "diff 顶边=" + starBox[1]);
+            check("星旗在城堡处而非旗杆处", starBox[0] == (CASTLE_STOP_COL - 3) * 16,
+                    "diff 左边=" + starBox[0] + "，期望 " + ((CASTLE_STOP_COL - 3) * 16));
+        }
+        s.flagY = 0x72;
+        check("星旗升到 $72 时位置跟着上移", diffBox(r.render(s), raised) != null,
+                "改 flagY 画面没变");
+    }
+
+    /**
+     * 所有图块每个像素都是同一个调色板槽位 {@code slot}（0..3）的合成 CHR。
+     *
+     * <p>与 {@link #opaqueChr} 的区别：那个全是最高的 slot 3，而 {@code GROUND}
+     * 调色板表里 slot 3 一律是 {@code $0f}（黑）——拿它测旗帜，旗子和背景同色，
+     * 画了也看不见，断言会假失败。取 slot 1 时地面调色板是 {@code $29}、
+     * 精灵调色板 1 是 {@code $36}、精灵调色板 2 是 {@code $30}，三者互不相同。
+     */
+    private static byte[] uniformSlotChr(int tiles, int slot) {
+        byte[] c = new byte[tiles * ChrSheet.TILE_BYTES];
+        int lo = ((slot & 1) != 0) ? 0xFF : 0x00;
+        int hi = ((slot & 2) != 0) ? 0xFF : 0x00;
+        for (int t = 0; t < tiles; t++) {
+            int base = t * ChrSheet.TILE_BYTES;
+            for (int y = 0; y < 8; y++) {
+                c[base + y] = (byte) lo;              // 位平面 0
+                c[base + 8 + y] = (byte) hi;          // 位平面 1
+            }
+        }
+        return c;
+    }
+
+    /**
+     * 带旗杆与城堡的小关卡，供旗帜渲染测试定位。
+     *
+     * <p>32×15，旗杆在 {@link #POLE_COL}（x=160）、城堡挡砖在
+     * {@link #CASTLE_STOP_COL}，两者都在 256 宽屏内，且摄像机左界为 0。
+     */
+    private static Level flagpoleLevel() {
+        TileMap map = new TileMap(32, 15);
+        map.setTile(POLE_COL, 0, 0x24, TileMap.Collision.PASSABLE);      // 杆顶球
+        for (int ty = 1; ty <= 9; ty++) {
+            map.setTile(POLE_COL, ty, 0x25, TileMap.Collision.PASSABLE); // 杆身 9 段
+        }
+        map.setTile(POLE_COL, 10, 0x61, TileMap.Collision.SOLID);        // 底座实心块
+        map.setTile(CASTLE_STOP_COL, AreaDecoder.CASTLE_STOP_BRICK_ROW,
+                AreaDecoder.CASTLE_STOP_BRICK_METATILE, TileMap.Collision.SOLID);
+        return new Level(1, 1, Level.Background.OVERWORLD, Camera.ScrollLock.NONE,
+                Level.Exit.FLAGPOLE, false, 400, java.util.List.<byte[]>of(), map);
     }
 
     /** 统计矩形内不是 want 颜色的像素数（背景已铺满，故等价于"这里被画了东西"）。 */

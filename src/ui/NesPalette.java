@@ -90,6 +90,23 @@ public final class NesPalette {
     };
 
     /**
+     * 水面关调色板，asm:2239 {@code WaterPaletteData} 的 32 字节，逐字节原样。
+     *
+     * <p>注意第 5 组（精灵子调色板 4）首色是 {@code $22} 蓝而不是 {@code $0f}，
+     * 这是水下关特有的：马里奥在水里整体泛蓝。照抄，不要顺手改成 {@code $0f}。
+     */
+    public static final int[][] WATER = {
+        {0x0f, 0x15, 0x12, 0x25},
+        {0x0f, 0x3a, 0x1a, 0x0f},
+        {0x0f, 0x30, 0x12, 0x0f},
+        {0x0f, 0x27, 0x12, 0x0f},
+        {0x22, 0x16, 0x27, 0x18},
+        {0x0f, 0x10, 0x30, 0x27},
+        {0x0f, 0x16, 0x30, 0x27},
+        {0x0f, 0x0f, 0x30, 0x10},
+    };
+
+    /**
      * 按「子调色板 + 颜色位」取 ARGB。
      *
      * <p>NES 硬件规定：任何子调色板的颜色 0 都显示为通用背景色

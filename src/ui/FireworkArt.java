@@ -41,8 +41,19 @@ public final class FireworkArt {
      */
     public static final int DRAW_OFFSET = (SIZE - 16) / 2;
 
-    /** 精灵子调色板号。同 {@link FireballArt#PALETTE}：三区域子调色板 4 都是黑/红/橙/浅橙。 */
-    public static final int PALETTE = 4;
+    /**
+     * 精灵子调色板号。
+     *
+     * <p>出处 asm:14293-14294 {@code lda #$02 / sta Sprite_Attributes,y}：属性字节
+     * {@code $02} 的低 2 位是 2，精灵子调色板 = {@code 4 + 2 = 6}
+     * （{@code NesPalette.GROUND[6]} = 黑/红/<b>白</b>/橙）。
+     *
+     * <p>早先这里写 {@code 4}，注释还声称「同 {@link FireballArt#PALETTE}」——但
+     * {@link FireballArt#PALETTE} 早已改为 {@link FireballGfx#PALETTE}（=6），
+     * 这处漏改，结果烟花最亮一层画成了黄（{@code $18}）而不是原版的白（{@code $30}）。
+     * 与「32×32 大点阵」的偏离无关，是独立的错值。
+     */
+    public static final int PALETTE = 4 + 2;
 
     /** 颜色位上限，生成时钳制用。 */
     private static final int MAX_COLOR_BIT = 3;

@@ -38,6 +38,9 @@ public final class SelfTest {
         injuryInvincibility();
         stompIgnoresVerticalOffset();
         stompChainScoring();
+        underwaterFlag();
+        blooper();
+        hammerBro();
         kickedShellScoring();
         flagpoleGrabFreezesTimer();
         deathLifecycle();
@@ -54,6 +57,7 @@ public final class SelfTest {
         paratroopaVariants();
         podoboo();
         piranhaPlants();
+        bowser();
         enemyCoverage();
 
         System.exit(Asserts.summary());
@@ -814,6 +818,39 @@ public final class SelfTest {
         p8.xScroll = 3;
         c8.update(p8, null, 0);
         Asserts.eq("越过 112px 用原位移全速", c8.leftBound(), 3);
+
+        // ---- 滚动锁翻转列（asm:3582-3585 ScrollLockObject）----
+        // 2-2 末端 41 号对象在列 199（页 12）：相机滚到「右缘页 == 12」就锁住。
+        Camera c9 = new Camera(Camera.ScrollLock.NONE, java.util.List.of(199));
+        Player p9 = smallPlayer(0, 100);
+        p9.xScroll = 3;
+        for (int i = 0; i < 5000; i++) {
+            p9.x = Fixed.of(c9.leftBound() + 150, 0);   // 玩家一直贴在屏幕右侧推
+            c9.update(p9, null, i);
+        }
+        Asserts.eq("滚动锁：右缘页停在锁点所在页", (c9.leftBound() + 255) >>> 8, 12);
+        int held = c9.leftBound();
+        p9.x = Fixed.of(held + 150, 0);
+        c9.update(p9, null, 0);
+        Asserts.eq("滚动锁：锁住后不再滚动", c9.leftBound(), held);
+
+        // 锁点在页 0 且尚未滚动时即锁死：翻转为「每经过一个翻一次」的奇偶语义，
+        // 不是「到点即停」，所以首个翻点之后状态为锁。
+        Camera c10 = new Camera(Camera.ScrollLock.NONE, java.util.List.of(8));
+        Player p10 = smallPlayer(100, 100);
+        p10.xScroll = 3;
+        c10.update(p10, null, 0);
+        Asserts.eq("滚动锁：首个翻点所在页立即锁死", c10.leftBound(), 0);
+
+        // 没有翻转列 = 永不锁（1-1 全程无 39/40/41 对象）
+        Camera c11 = new Camera(Camera.ScrollLock.NONE, java.util.List.of());
+        Player p11 = smallPlayer(0, 100);
+        p11.xScroll = 3;
+        for (int i = 0; i < 5000; i++) {
+            p11.x = Fixed.of(c11.leftBound() + 150, 0);
+            c11.update(p11, null, i);
+        }
+        Asserts.that("无滚动锁对象：一路滚到关卡尽头也不停", c11.leftBound() > 4096, "");
     }
 
     /** 造一个小 Mario，像素坐标由参数给。 */
@@ -1191,6 +1228,28 @@ public final class SelfTest {
                 LevelLoader.load(8, 4).background() == Level.Background.CASTLE, "");
         Asserts.that("2-2 是水下背景",
                 LevelLoader.load(2, 2).background() == Level.Background.UNDERWATER, "");
+
+        // ---- 滚动锁翻转列（对象 39/40/41，asm:3521-3523 / asm:3582-3585）----
+        // 2-2 末端一个 41 号对象在列 199；1-1 没有；1-2 有两个（41@178 + 39@198）。
+        Asserts.eq("1-1 没有滚动锁对象", w11.scrollLockColumns().size(), 0);
+        Asserts.eq("2-2 有一个滚动锁对象", LevelLoader.load(2, 2).scrollLockColumns().size(), 1);
+        Asserts.eq("2-2 滚动锁在列 199", LevelLoader.load(2, 2).scrollLockColumns().get(0), 199);
+        int lockOutOfRange = 0;
+        for (int w = 1; w <= 8; w++) {
+            for (int s = 1; s <= 4; s++) {
+                Level lv = LevelLoader.load(w, s);
+                for (int col : lv.scrollLockColumns()) {
+                    if (col < 0 || col >= lv.tileMap().width()) {
+                        lockOutOfRange++;
+                    }
+                }
+            }
+        }
+        Asserts.eq("32 关的滚动锁列都落在关卡宽度内", lockOutOfRange, 0);
+        Asserts.eq("1-2 有两个滚动锁对象（warp 变体 + 普通）",
+                w12.scrollLockColumns().size(), 2);
+        Asserts.eq("1-2 首个滚动锁在列 178", w12.scrollLockColumns().get(0), 178);
+        Asserts.eq("1-2 第二个滚动锁在列 198", w12.scrollLockColumns().get(1), 198);
     }
 
     /**
@@ -3062,9 +3121,9 @@ public final class SelfTest {
                             instanceof Podoboo,
                     "PODOBOO 应解出 Podoboo");
             Asserts.that("尚未实现的对象号仍返回 null（不静默造出错误的敌人）",
-                    // $05 = HammerBro，仍属待实现的低频批（docs/06）
-                    World.createEnemy(new EnemySpawner.Spawn(0x05, 0, 0)) == null,
-                    "$05 HammerBro 应尚未实现");
+                    // $17，仍属待实现（身份待核，见 docs/06）（docs/06）
+                    World.createEnemy(new EnemySpawner.Spawn(0x17, 0, 0)) == null,
+                    "$17 应尚未实现");
         }
 
         // 2. 铁头：抗火 + 矮判定盒
@@ -3431,12 +3490,18 @@ public final class SelfTest {
             }
         }
         java.util.Set<Integer> expectedImplemented =
-                new java.util.TreeSet<>(java.util.List.of(0x00, 0x02, 0x03, 0x06, 0x0c, 0x0e, 0x0f, 0x10));
+                new java.util.TreeSet<>(java.util.List.of(0x00, 0x02, 0x03, 0x05, 0x06, 0x07, 0x0c, 0x0e, 0x0f, 0x10, 0x11, 0x2d));
         Asserts.that("createEnemy 已实现的敌人号 = 对照表（新增敌人要记得同步）",
                 implemented.equals(expectedImplemented),
                 "expected=" + hex(expectedImplemented) + " actual=" + hex(implemented));
+        // 不走 createEnemy 的两类：$0d 食人花按管位种（spawnPiranhaPlants），
+        // $15 库巴火不是 Enemy（是 BowserFlame），由 spawnDueEnemies 单独投放。
+        java.util.Set<Integer> handledOutsideCreateEnemy = new java.util.TreeSet<>(
+                java.util.List.of(0x0d, 0x15));
         Asserts.that("$0d 食人花不由 createEnemy 产生（走画管流程）",
                 !implemented.contains(0x0d), "$0d 竟出现在 createEnemy 分派里");
+        Asserts.that("$15 库巴火不由 createEnemy 产生（不是 Enemy，走 spawnDueEnemies）",
+                !implemented.contains(0x15), "$15 竟出现在 createEnemy 分派里");
 
         // 2. 扫描 32 关对象流，统计出现次数
         java.util.Map<Integer, Integer> census = new java.util.TreeMap<>();
@@ -3464,30 +3529,44 @@ public final class SelfTest {
                 !census.containsKey(0x0d), "对象流里竟有 $0d");
 
         // 3. 出现但未实现 = 已知缺口清单，必须一字不差
+        //    「已实现」= createEnemy 能造出来的 + 由 spawnDueEnemies/spawnPiranhaPlants
+        //    单独处理的两类（$0d 食人花、$15 库巴火）。
+        java.util.Set<Integer> implementedAnywhere = new java.util.TreeSet<>(implemented);
+        implementedAnywhere.addAll(handledOutsideCreateEnemy);
         java.util.Set<Integer> missing = new java.util.TreeSet<>(census.keySet());
-        missing.removeAll(implemented);
+        missing.removeAll(implementedAnywhere);
         java.util.Set<Integer> knownMissing = new java.util.TreeSet<>(
-                java.util.List.of(0x05, 0x07, 0x11, 0x15, 0x17, 0x2d));
+                java.util.List.of(0x17));
         Asserts.that("32 关里出现的未实现敌人号 = 已知缺口清单（多一个少一个都要改这里）",
                 missing.equals(knownMissing),
                 "expected=" + hex(knownMissing) + " actual=" + hex(missing));
 
         // 4. 已实现的不许再挂在缺口清单里（$0c 那次就是栽在这一条）
         java.util.Set<Integer> stale = new java.util.TreeSet<>(knownMissing);
-        stale.retainAll(implemented);
+        stale.retainAll(implementedAnywhere);
         Asserts.that("缺口清单里没有「其实已实现」的过期项", stale.isEmpty(),
                 "过期项=" + hex(stale));
 
         // 5. 覆盖率数字（供 docs 记录）
+        //    口径必须与第 3 步一致：用 implementedAnywhere（含 $0d/$15 这两类
+        //    不走 createEnemy 的），否则 $15 的 8 个对象会被误算进「未实现」，
+        //    覆盖率被系统性低估。
         int total = 0;
         int lost = 0;
         for (java.util.Map.Entry<Integer, Integer> e : census.entrySet()) {
             total += e.getValue();
-            if (!implemented.contains(e.getKey())) {
+            if (!implementedAnywhere.contains(e.getKey())) {
                 lost += e.getValue();
             }
         }
         Asserts.that("对象流敌人总数 > 0（否则度量没生效）", total > 0, "total=" + total);
+        // 交叉校验：未实现数必须等于缺口清单里各号在对象流中的出现次数之和，
+        // 否则说明口径又分叉了（$15 那次就是这么发现的）。
+        int expectedLost = 0;
+        for (int id : knownMissing) {
+            expectedLost += census.getOrDefault(id, 0);
+        }
+        Asserts.eq("未实现对象数 = 缺口清单各号出现次数之和", lost, expectedLost);
         System.out.printf("  覆盖率：敌人对象 %d 个，已实现 %d，未实现 %d（%.1f%%）%n",
                 total, total - lost, lost, total == 0 ? 0 : 100.0 * lost / total);
     }
@@ -3669,6 +3748,136 @@ public final class SelfTest {
      * <p>{@code timeLimit} 必须给正数：给 0 会让计数一帧就归零、当场判死
      * （见 {@link #emptyLevel()} 只能用于不跑帧的用例）。
      */
+    /** 库巴（$2d）与库巴火（$15）的行为断言。 */
+    private static void bowser() {
+        System.out.println("[Enemy] 库巴（Bowser $2d）与库巴火（$15）");
+
+        // 1. 初值：5 点血、不可踩、盒 32×24
+        {
+            Bowser b = new Bowser(0x80 * Fixed.PIXEL, 200);
+            // 用字面量 5 而不是 Bowser.INIT_HIT_POINTS：后者是测试自己引用的常量，
+            // 改了常量测试仍会通过（同义反复）。这里把「5 点血」这个约定锁死。
+            Asserts.eq("初始血量 5 点（字面量锁定）", b.hitPoints(), 5);
+            Asserts.eq("INIT_HIT_POINTS 与约定一致", Bowser.INIT_HIT_POINTS, 5);
+            Asserts.that("不可踩（踩上去只会受伤）", !b.stompable(), "stompable=true");
+            Asserts.eq("判定盒宽 32", b.boxWidth(), Bowser.BOX_W);
+            Asserts.eq("判定盒高 24", b.boxHeight(), Bowser.BOX_H);
+        }
+
+        // 2. 五发火球才倒下，前四发只扣血
+        {
+            World w = bowserWorld(3);
+            Bowser b = new Bowser(0x80 * Fixed.PIXEL, 200);
+            w.enemies.add(b);
+            for (int i = 1; i <= Bowser.INIT_HIT_POINTS - 1; i++) {
+                b.kill(w);
+                Asserts.that("第 " + i + " 发后仍存活",
+                        b.alive() && b.hitPoints() == Bowser.INIT_HIT_POINTS - i,
+                        "alive=" + b.alive() + " hp=" + b.hitPoints());
+            }
+            b.kill(w);
+            Asserts.that("第 5 发后倒下", !b.alive(), "第 5 发仍存活");
+            Asserts.eq("倒下时血量为 0", b.hitPoints(), 0);
+            Asserts.that("倒下入队 SCORE 事件（bowser）",
+                    hasEvent(w, World.Event.Type.SCORE, "bowser"), "缺少 SCORE:bowser");
+            // 已倒下后再打不应再扣成负数
+            b.kill(w);
+            Asserts.eq("倒下后再命中不越界", b.hitPoints(), 0);
+        }
+
+        // 3. 世界 1-5 不吐火
+        {
+            World w = bowserWorld(3);
+            Bowser b = new Bowser(0x80 * Fixed.PIXEL, 200);
+            w.enemies.add(b);
+            for (int f = 0; f < 120; f++) {
+                w.step(Input.NONE);
+            }
+            Asserts.eq("世界 3 连跑 120 帧不产生库巴火", w.bowserFlames.size(), 0);
+        }
+
+        // 4. 世界 6 起吐火：火出现在库巴嘴侧且会水平飞行
+        {
+            World w = bowserWorld(6);
+            Bowser b = new Bowser(0x80 * Fixed.PIXEL, 200);
+            w.enemies.add(b);
+            int spawnedAt = -1;
+            for (int f = 0; f < 80 && spawnedAt < 0; f++) {
+                w.step(Input.NONE);
+                if (!w.bowserFlames.isEmpty()) {
+                    spawnedAt = f;
+                }
+            }
+            Asserts.that("世界 6 在 80 帧内吐出至少一团火", spawnedAt >= 0,
+                    "80 帧内无库巴火");
+            if (spawnedAt >= 0) {
+                BowserFlame fl = w.bowserFlames.get(0);
+                int beforeX = fl.x();
+                fl.step(w);
+                Asserts.that("库巴火会水平移动", fl.x() != beforeX,
+                        "x 未变化：" + beforeX);
+            }
+        }
+
+        // 5. 库巴火：到期消亡、撞实心地形消亡
+        {
+            World w = bowserWorld(3);
+            BowserFlame fl = new BowserFlame(0x80 * Fixed.PIXEL, 100, 1);
+            for (int f = 0; f < BowserFlame.LIFETIME_FRAMES; f++) {
+                fl.step(w);
+            }
+            Asserts.that("库巴火超过存活帧数后消亡", !fl.alive(), "仍存活");
+
+            // 朝右飞向世界右边界（世界外按实心处理）→ 必定消亡
+            BowserFlame fl2 = new BowserFlame((w.tileMap.width() - 1) * Fixed.PIXEL, 100, 1);
+            boolean died = false;
+            for (int f = 0; f < 40 && !died; f++) {
+                fl2.step(w);
+                died = !fl2.alive();
+            }
+            Asserts.that("库巴火撞到世界边界会消亡", died, "一直存活");
+
+            // 撞到脚下地面（y 落在地表实心行）应消亡
+            TileMap map = new TileMap(8, 13);
+            for (int c = 0; c < map.width(); c++) {
+                map.setTile(c, 12, 0x25, TileMap.Collision.SOLID);
+            }
+            Level lv = new Level(3, 4, Level.Background.CASTLE,
+                    model.Camera.ScrollLock.NONE, Level.Exit.AXE, false,
+                    400, java.util.List.<byte[]>of(), map);
+            World w2 = new World(lv);
+            BowserFlame fl3 = new BowserFlame(2 * Fixed.PIXEL, 12 * 16 + Tuning.STATUS_BAR_HEIGHT, 1);
+            boolean died2 = false;
+            for (int f = 0; f < 40 && !died2; f++) {
+                fl3.step(w2);
+                died2 = !fl3.alive();
+            }
+            Asserts.that("库巴火撞到实心地面会消亡", died2, "一直存活");
+        }
+    }
+
+    /** 造一个指定世界的城堡关 World（地形：底部一行实心），供库巴测试用。 */
+    private static World bowserWorld(int world) {
+        TileMap map = new TileMap(32, 13);
+        for (int c = 0; c < map.width(); c++) {
+            map.setTile(c, 12, 0x25, TileMap.Collision.SOLID);
+        }
+        Level lv = new Level(world, 4, Level.Background.CASTLE,
+                model.Camera.ScrollLock.NONE, Level.Exit.AXE, false,
+                400, java.util.List.<byte[]>of(), map);
+        return new World(lv);
+    }
+
+    /** 事件队列里是否有指定类型 + 明细的事件。 */
+    private static boolean hasEvent(World w, World.Event.Type type, String detail) {
+        for (World.Event e : w.events) {
+            if (e.type == type && e.detail.equals(detail)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private static World podobooWorld() {
         TileMap map = new TileMap(32, 13);
         for (int c = 0; c < map.width(); c++) {
@@ -3679,4 +3888,109 @@ public final class SelfTest {
                 400, java.util.List.<byte[]>of(), map);
         return new World(lv);
     }
+
+    /**
+     * 水域标志接线：水下关必须让 {@code Player.swimming} 为 true。
+     *
+     * <p>此前整套泳姿/泳池物理早已写好，但这个标志从没被置位，等于水下关跑陆地物理。
+     * 这里锁死三件事：水下关置 true、陆地关置 false、重生后不丢失。
+     */
+    private static void underwaterFlag() {
+        System.out.println("[Level] 水域标志（SwimmingFlag）接线");
+
+        World water = new World(LevelLoader.load(2, 2));
+        Asserts.that("2-2 是水下背景",
+                water.level.background() == Level.Background.UNDERWATER, "");
+        Asserts.that("水下关构造后 Player.swimming == true",
+                water.player.swimming, "swimming=false");
+
+        World land = new World(LevelLoader.load(1, 1));
+        Asserts.that("1-1 是陆地背景",
+                land.level.background() != Level.Background.UNDERWATER, "");
+        Asserts.that("陆地关构造后 Player.swimming == false",
+                !land.player.swimming, "swimming=true");
+
+        // 重生会走 resetForRespawn()（内含 swimming = false），必须被重新置回来。
+        water.respawn();
+        Asserts.that("水下关重生后 Player.swimming 仍为 true",
+                water.player.swimming, "重生后 swimming 被清掉了");
+    }
+
+    /**
+     * 乌贼 Blooper（{@code $07}）的行为特征。
+     *
+     * <p>锁住三件事：<b>不受重力</b>（长时间上下往复而不是一路掉下去）、
+     * <b>可被踩死</b>、<b>横向朝玩家漂</b>。数值常量本身不作为断言目标——
+     * 真正要守的是「行为形状」，这样日后换了精确常量测试也不会误红。
+     */
+    private static void blooper() {
+        System.out.println("[Enemy] 乌贼（Blooper $07）");
+
+        World w = podobooWorld();
+        Blooper b = new Blooper(96 * Fixed.PIXEL, 100);
+        Asserts.that("可被踩死", b.stompable(), "stompable=false");
+        Asserts.that("不免疫火球", !b.fireballProof(), "fireballProof=true");
+        Asserts.eq("碰撞盒宽 16", b.boxWidth(), 16);
+        Asserts.eq("碰撞盒高 16", b.boxHeight(), 16);
+
+        int startPy = Fixed.px(b.y());
+        int minPy = startPy;
+        int maxPy = startPy;
+        int upFrames = 0;
+        int downFrames = 0;
+        for (int f = 0; f < 200; f++) {
+            int prev = Fixed.px(b.y());
+            b.step(w);
+            int now = Fixed.px(b.y());
+            if (now < prev) {
+                upFrames++;
+            } else if (now > prev) {
+                downFrames++;
+            }
+            minPy = Math.min(minPy, now);
+            maxPy = Math.max(maxPy, now);
+        }
+
+        Asserts.that("有上升段（不受重力，不会被一直往下拉）", upFrames > 0,
+                "upFrames=0");
+        Asserts.that("有下降段（上下往复而非单向漂走）", downFrames > 0,
+                "downFrames=0");
+        Asserts.that("纵向振幅足够大（不是原地抖动）", maxPy - minPy >= 8,
+                "振幅=" + (maxPy - minPy));
+        Asserts.that("长期不沉底（对比真实重力下落 200 帧会掉出屏幕）",
+                maxPy - startPy < 200, "下沉了 " + (maxPy - startPy) + "px");
+
+        // 横向：把玩家放在右侧，漂移方向应朝右（vx > 0）。
+        w.player.x = b.x() + 40 * Fixed.PIXEL;
+        for (int f = 0; f < Blooper.PHASE_FRAMES + 2; f++) {
+            b.step(w);
+        }
+        Asserts.that("朝玩家方向横向漂移", b.vx() > 0, "vx=" + b.vx());
+
+        // 踩死即消失。
+        b.stomp(w);
+        Asserts.that("被踩后不再是存活态", !b.alive(), "alive=true");
+        Asserts.that("被踩后判定为已消灭", b.defeated(), "defeated=false");
+    }
+
+    /** 锤子兄弟（$05）：走动 + 定时扔锤子 + 隔次跳跃。 */
+    private static void hammerBro() {
+        System.out.println("[Enemy] 锤子兄弟（HammerBro $05）");
+        World w = podobooWorld();
+        HammerBro hb = new HammerBro(0x0c * Fixed.PIXEL, 200);
+        Asserts.that("锤子兄弟可被踩", hb.stompable(), "stompable=false");
+        w.enemies.add(hb);
+        int maxHammers = 0;
+        int minVy = 0;
+        for (int f = 0; f < 300; f++) {
+            w.step(Input.NONE);
+            maxHammers = Math.max(maxHammers, w.hammers.size());
+            minVy = Math.min(minVy, hb.vy());
+        }
+        Asserts.that("300 帧内至少扔出一把锤子", maxHammers > 0, "hammers=" + maxHammers);
+        Asserts.that("会出现向上速度（跳跃）", minVy < 0, "minVy=" + minVy);
+        hb.kill(w);
+        Asserts.that("被击杀后不再存活", !hb.alive(), "alive=true");
+    }
+
 }

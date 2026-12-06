@@ -184,6 +184,12 @@ public final class MarioGame extends JPanel {
      * <p>只读用户自己指定的路径（{@code -Dsmb.chr=<路径>}），仓库不含任何版权像素。
      * 读不到或读失败就退回手绘并<b>打印原因</b>——不静默降级，否则用户会以为
      * 已经用上了真图块。
+     *
+     * <p><b>背景表偏移必须在真实图块上启用</b>：SMB1 的 PPU 控制字是
+     * {@code %00010000}（asm:678-679），背景 pattern table = $1000、精灵 = $0000，
+     * 而 {@link MetatileGraphics} 与状态栏文案里的 tile 号都是相对背景表的。
+     * 8KB 完整转储（512 块）要 +256；若只有 4KB（单表 dump）说明用户 dump 的
+     * 就是背景表本身，不能再加偏移。
      */
     private static ChrSheet resolveChrSheet() {
         String path = System.getProperty("smb.chr");
@@ -193,7 +199,14 @@ public final class MarioGame extends JPanel {
         }
         try {
             ChrSheet chr = ChrSheet.fromFile(java.nio.file.Paths.get(path.trim()));
-            System.out.println("[CHR] 已加载自有 dump：" + chr.tileCount() + " 个图块");
+            if (chr.tileCount() >= ChrSheet.BG_TILE_BASE_FULL) {
+                chr.withBgTileBase(ChrSheet.BG_TILE_BASE_FULL);
+                System.out.println("[CHR] 已加载自有 dump：" + chr.tileCount()
+                        + " 个图块，背景表基址 +" + chr.bgTileBase());
+            } else {
+                System.out.println("[CHR] 已加载自有 dump：" + chr.tileCount()
+                        + " 个图块，不足两张 pattern table，按单表（背景表本身）使用，不偏移");
+            }
             return chr;
         } catch (Exception e) {
             System.out.println("[CHR] 读取失败，退回手绘占位图块：" + e.getMessage());

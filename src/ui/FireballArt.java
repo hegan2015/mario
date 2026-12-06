@@ -13,10 +13,15 @@ package ui;
  *   <li>{@code 3} = 3 号位（{@code $18} 浅橙）</li>
  * </ul>
  *
- * <h2>为什么是子调色板 4</h2>
- * {@link NesPalette#GROUND} 的子调色板 4 是 {@code $0f,$16,$27,$18}（黑/红/橙/浅橙），
- * 正是原版火球与爆炸用的那一组——{@code DrawExplosion_Fireball}（asm:14262）走的就是
- * 精灵调色板 4。地下关/城堡关的同号子调色板同样是红橙系，故一处取值即可跨区域通用。
+ * <h2>为什么是子调色板 6</h2>
+ * asm:14248 {@code DrawFirebar} 与 asm:14293 {@code DrawExplosion_Fireworks} 都往 OAM 属性
+ * 里写 {@code $02}，即属性低 2 位 = 2。本项目子调色板下标按「0-3 背景、4-7 精灵」
+ * （见 {@link NesPalette#GROUND}），故下标 = {@code 4 + 2 = 6} = {@code $0f,$16,$30,$27}
+ * （黑/红/白/橙），与火焰 Mario 同一组。
+ *
+ * <p>早先这里写的是 4（{@code $0f,$16,$27,$18}），依据是「这组是红橙配色，像火焰」——
+ * 但那是<b>普通</b> Mario 的组，不是 asm 指定的那组。取值统一到 {@link FireballGfx#PALETTE}，
+ * 免得手绘与此处的真 CHR 两条路径配色不一致。
  *
  * <h2>尺寸与坐标</h2>
  * 火球 8×8、画在判定盒上沿（{@code Fireball.boxTop()}）；爆炸 16×16——原版由 4 个
@@ -36,8 +41,8 @@ public final class FireballArt {
     /** 爆炸的动画帧数：asm:14264-14266 把 {@code (state>>1)&7} 截到 3 即熄灭，故取 3 帧。 */
     public static final int EXPLODE_FRAMES = 3;
 
-    /** 精灵子调色板号，见类注释。 */
-    public static final int PALETTE = 4;
+    /** 精灵子调色板号，见类注释；与真 CHR 路径共用同一取值。 */
+    public static final int PALETTE = FireballGfx.PALETTE;
 
     // ------------------------------------------------------------------
     // 火球：8×8，两帧交替做出「滚动」感

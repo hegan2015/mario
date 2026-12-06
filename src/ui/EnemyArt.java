@@ -85,6 +85,58 @@ public final class EnemyArt {
      */
     public static final int PODOBOO_PALETTE = 4;
 
+    /** 库巴占位点阵宽（像素）：原版前后两半各 16px，合起来 32px。 */
+    public static final int BOWSER_W = 32;
+
+    /** 库巴占位点阵高（像素）。 */
+    public static final int BOWSER_H = 24;
+
+    /** 库巴用子调色板 4（与岩浆泡/火焰同组，城堡关配色里最接近库巴的橙绿组合）。 */
+    public static final int BOWSER_PALETTE = 4;
+
+    /** 库巴火占位点阵边长（像素）。 */
+    public static final int FLAME_W = 8;
+
+    /** 库巴火用子调色板 4（与岩浆泡、火球同一组火焰配色）。 */
+    public static final int FLAME_PALETTE = 4;
+
+    /** 乌贼占位点阵（16×16，与碰撞盒同尺寸）。 */
+    public static final int BLOOPER_PALETTE = 4;
+
+    /** 锤子兄弟占位点阵（16×24，与碰撞盒同尺寸）。 */
+    public static final int HAMMER_BRO_H = 24;
+
+    /**
+     * 锤子兄弟用子调色板 5：asm:13603 {@code EnemyAttributeData} 第 {@code $05} 项是 {@code $01}，
+     * 精灵子调色板 = 4 + 1 = 5（{@code $0f,$1a,$30,$27} 黑/绿/白/棕）——绿壳头盔 + 白手套
+     * 正对应这组。早先写 4 是猜的，无 asm 依据。
+     */
+    public static final int HAMMER_BRO_PALETTE = 5;
+
+    /** 锤子投射物占位点阵（8×8）。 */
+    public static final int HAMMER_W = 8;
+
+    /** 锤子投射物同用子调色板 4。 */
+    public static final int HAMMER_PALETTE = 4;
+
+    /**
+     * 云龟占位点阵（16×16，与碰撞盒同尺寸）。
+     *
+     * <p>子调色板 5 有 asm 依据：{@code EnemyAttributeData} 第 {@code $11} 项 = {@code $01}
+     * （asm:13604），精灵子调色板 = 4 + 1 = 5，正是绿壳 + 白肚这组。
+     */
+    public static final int LAKITU_PALETTE = 5;
+
+    /**
+     * 刺猬（Spiny）占位点阵（16×16，与碰撞盒同尺寸）。
+     *
+     * <p>子调色板 6 有 asm 依据：{@code EnemyAttributeData} 第 {@code $12} 项 = {@code $02}
+     * （asm:13604），精灵子调色板 = 4 + 2 = 6（{@code $0f,$16,$30,$27}）——红壳刺猬正对该组。
+     * 早先写 5 是照抄云龟的猜值，无 asm 依据。
+     */
+    public static final int SPINY_PALETTE = 6;
+
+
     // ------------------------------------------------------------------
     // Goomba：16×16，两帧走路（脚一开一合）+ 一帧扁
     // ------------------------------------------------------------------
@@ -515,5 +567,213 @@ public final class EnemyArt {
             }
         }
         return out;
+    }
+
+    // ------------------------------------------------------------------
+    // 库巴（$2d）与库巴火（$15）的占位点阵
+    //
+    // 【为什么是占位，而不是像其它敌人那样走 EnemyGfx 的真实 CHR】
+    // EnemyGfx 的偏移必须逐字节来自原版 EnemyGraphicsTable。本工作区没有
+    // SMB 反汇编源码，无法核对库巴/库巴火在表中的偏移，硬填会画出完全错误的
+    // 图块（比占位更糟，且难以发现）。因此这里只提供能辨认的占位形状，
+    // 等拿到反汇编补 EnemyGfx.BOWSER / BOWSER_FLAME 后即可切换。
+    //
+    // 【为什么程序化构造，不用字符画】
+    // decode() 对宽高做严格校验，手写 24 行 × 32 列极易数错一格而抛异常；
+    // 用矩形填充生成形状没有这个风险，且形状一目了然。
+    // ------------------------------------------------------------------
+
+    /** 库巴占位点阵：绿色主体 + 角 + 眼睛 + 嘴 + 壳刺 + 双脚。 */
+    private static final int[] P_BOWSER = buildBowser();
+
+    /** 库巴火占位点阵：一个小火团。 */
+    private static final int[] P_FLAME = buildFlame();
+
+    /** 乌贼占位点阵：圆顶头 + 四根触手。 */
+    private static final int[] P_BLOOPER = buildBlooper();
+
+    /** 锤子兄弟占位点阵（16×24）：头盔 + 身体 + 腿。 */
+    private static final int[] P_HAMMER_BRO = buildHammerBro();
+
+    /** 锤子投射物占位点阵（8×8）。 */
+    private static final int[] P_HAMMER = buildHammer();
+
+    /** 云龟占位点阵（16×16）。 */
+    private static final int[] P_LAKITU = buildLakitu();
+
+    /** 刺猬占位点阵（16×16）。 */
+    private static final int[] P_SPINY = buildSpiny();
+
+
+    /** 库巴占位点阵（32×24）。 */
+    public static int[] bowser() {
+        return P_BOWSER;
+    }
+
+    /** 库巴火占位点阵（8×8）。 */
+    public static int[] flame() {
+        return P_FLAME;
+    }
+
+    /** 乌贼占位点阵（16×16）。 */
+    public static int[] blooper() {
+        return P_BLOOPER;
+    }
+
+    /** 锤子兄弟占位点阵（16×24）。 */
+    public static int[] hammerBro() {
+        return P_HAMMER_BRO;
+    }
+
+    /** 锤子投射物占位点阵（8×8）。 */
+    public static int[] hammer() {
+        return P_HAMMER;
+    }
+
+    /** 云龟占位点阵（16×16）。 */
+    public static int[] lakitu() {
+        return P_LAKITU;
+    }
+
+    /** 刺猬占位点阵（16×16）。 */
+    public static int[] spiny() {
+        return P_SPINY;
+    }
+
+    private static int[] buildHammerBro() {
+        int w = W;
+        int h = HAMMER_BRO_H;
+        int[] px = new int[w * h];
+        // 头盔（1=主色，2=亮面）
+        rect(px, w, 4, 0, 8, 6, 1);
+        rect(px, w, 5, 1, 6, 4, 2);
+        // 身体
+        rect(px, w, 3, 6, 10, 10, 1);
+        rect(px, w, 4, 8, 8, 6, 2);
+        // 腿
+        rect(px, w, 4, 16, 3, 8, 1);
+        rect(px, w, 9, 16, 3, 8, 1);
+        return px;
+    }
+
+    private static int[] buildHammer() {
+        int w = HAMMER_W;
+        int h = HAMMER_W;
+        int[] px = new int[w * h];
+        // 锤头
+        rect(px, w, 1, 1, 6, 4, 1);
+        rect(px, w, 2, 2, 4, 2, 2);
+        // 锤柄
+        rect(px, w, 3, 5, 2, 3, 1);
+        return px;
+    }
+
+    private static int[] buildLakitu() {
+        int w = W;
+        int h = 16;
+        int[] px = new int[w * h];
+        // 云朵（横向三瓣，1=主色白，2=亮面）
+        rect(px, w, 1, 5, 14, 5, 1);
+        rect(px, w, 3, 3, 4, 3, 1);
+        rect(px, w, 9, 3, 4, 3, 1);
+        rect(px, w, 2, 6, 12, 3, 2);
+        // 云龟本体（云下方的头和眼镜）
+        rect(px, w, 5, 10, 6, 5, 3);       // 头
+        rect(px, w, 6, 11, 1, 2, 2);       // 左眼
+        rect(px, w, 9, 11, 1, 2, 2);       // 右眼
+        rect(px, w, 4, 10, 1, 3, 3);       // 左臂
+        rect(px, w, 11, 10, 1, 3, 3);      // 右臂
+        return px;
+    }
+
+    private static int[] buildSpiny() {
+        int w = W;
+        int h = 16;
+        int[] px = new int[w * h];
+        // 背刺（3=深色，沿背部一排尖角）
+        rect(px, w, 2, 1, 1, 3, 3);
+        rect(px, w, 5, 0, 1, 4, 3);
+        rect(px, w, 8, 0, 1, 4, 3);
+        rect(px, w, 11, 0, 1, 4, 3);
+        rect(px, w, 14, 1, 1, 3, 3);
+        // 壳与身体
+        rect(px, w, 2, 4, 12, 7, 1);
+        rect(px, w, 3, 5, 10, 3, 2);
+        // 头
+        rect(px, w, 3, 11, 6, 3, 3);
+        rect(px, w, 4, 12, 1, 1, 2);       // 眼
+        // 脚
+        rect(px, w, 3, 14, 3, 2, 3);
+        rect(px, w, 10, 14, 3, 2, 3);
+        return px;
+    }
+
+    private static int[] buildBlooper() {
+        int w = W;
+        int h = 16;
+        int[] px = new int[w * h];
+
+        // 圆顶头部 + 两条长触手，整体是「蘑菇形」的乌贼剪影
+        rect(px, w, 4, 1, 8, 1, 1);        // 顶
+        rect(px, w, 2, 2, 12, 6, 1);       // 头
+        rect(px, w, 4, 4, 2, 2, 2);        // 左眼
+        rect(px, w, 10, 4, 2, 2, 2);       // 右眼
+        rect(px, w, 2, 8, 12, 2, 3);       // 头底
+        rect(px, w, 3, 10, 2, 5, 1);       // 左触手
+        rect(px, w, 7, 10, 2, 5, 1);       // 中左触手
+        rect(px, w, 11, 10, 2, 5, 1);      // 中右触手
+        rect(px, w, 13, 10, 1, 3, 1);      // 右侧短须
+        return px;
+    }
+
+    private static int[] buildBowser() {
+        int w = BOWSER_W;
+        int h = BOWSER_H;
+        int[] px = new int[w * h];
+
+        // 头部（0..13 行）与身体（14..23 行）合成一个整体轮廓
+        rect(px, w, 2, 3, 28, 11, 1);      // 头
+        rect(px, w, 4, 0, 4, 4, 3);        // 左角
+        rect(px, w, 24, 0, 4, 4, 3);       // 右角
+        rect(px, w, 6, 5, 5, 3, 2);        // 左眼
+        rect(px, w, 21, 5, 5, 3, 2);       // 右眼
+        rect(px, w, 4, 9, 24, 2, 3);       // 嘴缝
+        rect(px, w, 4, 11, 3, 2, 3);       // 左獠牙
+        rect(px, w, 25, 11, 3, 2, 3);      // 右獠牙
+
+        rect(px, w, 2, 14, 28, 8, 1);      // 躯干
+        rect(px, w, 2, 14, 3, 2, 3);       // 左肩刺
+        rect(px, w, 27, 14, 3, 2, 3);      // 右肩刺
+        rect(px, w, 8, 17, 5, 3, 2);       // 左腹纹
+        rect(px, w, 19, 17, 5, 3, 2);      // 右腹纹
+
+        rect(px, w, 5, 22, 5, 2, 3);       // 左脚
+        rect(px, w, 22, 22, 5, 2, 3);      // 右脚
+        return px;
+    }
+
+    private static int[] buildFlame() {
+        int w = FLAME_W;
+        int h = FLAME_W;
+        int[] px = new int[w * h];
+        rect(px, w, 2, 1, 4, 2, 2);        // 焰心
+        rect(px, w, 1, 3, 6, 3, 1);        // 焰身
+        rect(px, w, 2, 6, 4, 1, 3);        // 焰尾
+        return px;
+    }
+
+    /** 在点阵上填充一个矩形（坐标越界自动裁剪）。 */
+    private static void rect(int[] px, int w, int x0, int y0, int rw, int rh, int color) {
+        int h = px.length / w;
+        for (int y = y0; y < y0 + rh; y++) {
+            if (y < 0 || y >= h) {
+                continue;
+            }
+            for (int x = x0; x < x0 + rw; x++) {
+                if (x >= 0 && x < w) {
+                    px[y * w + x] = color;
+                }
+            }
+        }
     }
 }

@@ -69,7 +69,8 @@ public final class LevelLoader {
                 r.playerEntrance,
                 List.of(area, enemy),
                 r.tileMap,
-                r.pipes);
+                r.pipes,
+                r.scrollLockColumns);
     }
 
     /** 全部 32 关。 */

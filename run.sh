@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # 超级马里奥兄弟 · 帧级复刻
 #
-#   ./run.sh               编译并启动游戏（1-1 关卡数据与物理真实，图块为手绘占位）
+#   ./run.sh               编译并启动游戏（自动用上自备 ROM 的真实 CHR 图块）
 #   ./run.sh --test        跑全部无头自测（model + probe + ui + audio），退出码即结论
 #   ./run.sh --probe       跑差分比对器自测（probe 层）
 #   ./run.sh --diff A.csv B.csv   比对两份帧表（基准 vs 本作），分叉时退出码 1
@@ -13,6 +13,16 @@
 #   ./run.sh -Dsmb.chr=/path/to/self-dumped.nes
 #   ./run.sh -Dsmb.chr=/path/to/self-dumped.chr
 # 读不到会打印原因并退回手绘，不会静默冒充原版画面。
+#
+# 不想每次手打参数时，以下四种任一即可自动找到 ROM（优先级从高到低）：
+#   1) 命令行显式传 -Dsmb.chr=...   （最高，不会被自动探测覆盖）
+#   2) 环境变量 SMB_CHR=/path/to/xxx.nes  ./run.sh
+#   3) 环境变量 SMB_ROM_DIR=/某个目录  ./run.sh   （只在该目录里找）
+#   4) 按下列目录顺序自动探测，命中即用：
+#        tools/rom/  →  ~/游戏文件/小霸王rom/  →  ~/Downloads/
+#      文件名须含「马里奥/玛莉/Mario/SMB」（不区分 .nes/.NES/.chr/.CHR），
+#      因此同一个目录里放着的魂斗罗、俄罗斯方块、赛车不会被误认成马里奥。
+# 自动探测只在启动游戏时生效；--test/--probe 等无头子命令不读 ROM。
 #
 # 以 -D/-X 开头的参数原样透传给 JVM，其余参数按子命令解析。
 set -euo pipefail
@@ -60,9 +70,62 @@ done
 set -- "${REST[@]:-}"
 [ $# -gt 0 ] || set -- ""
 
+# 已经显式传了 -Dsmb.chr 就尊重用户的选择，不再探测。
+user_gave_chr() {
+  local a
+  for a in ${JVM_ARGS[@]+"${JVM_ARGS[@]}"}; do
+    case "$a" in -Dsmb.chr=*) return 0 ;; esac
+  done
+  return 1
+}
+
+# 自动找出用户自备的 ROM/CHR。找不到返回 1（由 Java 侧打印「未指定」并用手绘）。
+# 只认名字里带 SMB 关键词的文件，免得把同目录的魂斗罗、俄罗斯方块当成马里奥。
+#
+# 探测目录（按顺序，命中即止）：
+#   SMB_ROM_DIR 指定时只用它；否则 tools/rom → ~/游戏文件/小霸王rom → ~/Downloads。
+# 最后那个是用户的「小霸王rom」合集目录，里面混着 7 个游戏，靠文件名筛出马里奥。
+SMB_NAME_PATTERNS=('*马里奥*' '*玛莉*' '*Mario*' '*SMB*')
+
+discover_chr() {
+  local p dir pat
+  if [ -n "${SMB_CHR:-}" ]; then
+    if [ -f "$SMB_CHR" ]; then printf '%s\n' "$SMB_CHR"; return 0; fi
+    printf '[CHR] SMB_CHR 指向的文件不存在：%s\n' "$SMB_CHR" >&2
+    return 1
+  fi
+
+  local dirs=()
+  if [ -n "${SMB_ROM_DIR:-}" ]; then
+    if [ ! -d "$SMB_ROM_DIR" ]; then
+      printf '[CHR] SMB_ROM_DIR 不是目录：%s\n' "$SMB_ROM_DIR" >&2
+      return 1
+    fi
+    dirs+=("$SMB_ROM_DIR")
+  else
+    dirs+=("tools/rom")
+    dirs+=("$HOME/游戏文件/小霸王rom")
+    dirs+=("$HOME/Downloads")
+  fi
+
+  for dir in "${dirs[@]}"; do
+    [ -d "$dir" ] || continue
+    for pat in "${SMB_NAME_PATTERNS[@]}"; do
+      # $pat 故意不加引号：要让它按通配符展开。glob 结果不会被再次拆词，
+      # 所以即使 ROM 文件名里带空格也能整条取到。
+      for p in "$dir"/$pat.nes "$dir"/$pat.NES "$dir"/$pat.chr "$dir"/$pat.CHR; do
+        if [ -f "$p" ]; then printf '%s\n' "$p"; return 0; fi
+      done
+    done
+  done
+  return 1
+}
+
 case "$1" in
   --help | -h)
-    sed -n '2,17p' "$0"
+    # 打印文件头注释块（第 1 行 shebang 之后，到 set -euo 之前）。
+    # 用范围表达式而非写死行号，免得以后改注释又忘了同步这里。
+    awk 'NR == 1 { next } /^set -euo/ { exit } { print }' "$0"
     ;;
   --clean)
     rm -rf "$OUT"
@@ -97,6 +160,22 @@ case "$1" in
     ;;
   "")
     build
+    if ! user_gave_chr; then
+      if chr_path="$(discover_chr)"; then
+        JVM_ARGS+=("-Dsmb.chr=$chr_path")
+        echo "[CHR] 自动使用 ROM：$chr_path"
+        echo "[CHR] （如需换文件：SMB_CHR=/别的路径 ./run.sh；换目录：SMB_ROM_DIR=/某目录 ./run.sh）"
+      else
+        echo "[CHR] 未找到 ROM/CHR，将使用手绘占位图块（非原版像素）"
+        if [ -n "${SMB_ROM_DIR:-}" ] && [ -d "$SMB_ROM_DIR" ]; then
+          echo "[CHR] 你指定的目录里没有名字含「马里奥/玛莉/Mario/SMB」的 ROM：$SMB_ROM_DIR"
+        elif [ -z "${SMB_ROM_DIR:-}" ]; then
+          echo "[CHR] 自动探测的目录：tools/rom/、~/游戏文件/小霸王rom/、~/Downloads/"
+        fi
+        echo "[CHR] 指定方式：SMB_CHR=/path/to/xxx.nes ./run.sh"
+        echo "[CHR] 或把目录告诉脚本：SMB_ROM_DIR=/path/to/romdir ./run.sh"
+      fi
+    fi
     exec java ${JVM_ARGS[@]+"${JVM_ARGS[@]}"} -cp "$OUT" ui.MarioGame
     ;;
   *)

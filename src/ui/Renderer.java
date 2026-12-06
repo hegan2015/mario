@@ -4,19 +4,26 @@ import java.awt.image.BufferedImage;
 
 import model.Camera;
 import model.BrickChunk;
+import model.Bowser;
+import model.BowserFlame;
+import model.Blooper;
 import model.Enemy;
 import model.Fireball;
 import model.Firework;
 import model.Fixed;
 import model.FloateyNum;
 import model.Goomba;
+import model.Hammer;
+import model.HammerBro;
 import model.Item;
 import model.Koopa;
+import model.Lakitu;
 import model.Level;
 import model.Paratroopa;
 import model.Player;
 import model.PlayerSprite;
 import model.Podoboo;
+import model.Spiny;
 import model.Tuning;
 import model.World;
 
@@ -41,6 +48,9 @@ public final class Renderer {
 
     private final ChrSheet chr;
 
+    /** 状态栏字体缓存：只在有真实 CHR 时创建，避免每帧 new。 */
+    private Font chrFont;
+
     public Renderer(ChrSheet chr) {
         this.chr = chr;
     }
@@ -64,6 +74,11 @@ public final class Renderer {
      *                   {@link #VICTORY_LINES}，出处 asm:2307-2375。
      */
     public BufferedImage render(World world, int victoryMsg) {
+        // 关卡子调色板随背景变化：地面/地下/水面/城堡各自的 32 字节配色表不同，
+        // 同一 tile 号在不同关里颜色不同（asm:2239-2287）。渲染前统一设一次。
+        if (chr.isLoaded()) {
+            chr.withPalette(paletteFor(world.level.background()));
+        }
         BufferedImage img = new BufferedImage(SCREEN_W, SCREEN_H, BufferedImage.TYPE_INT_ARGB);
         drawBackground(img, world.level);
         drawTiles(img, world);
@@ -72,11 +87,18 @@ public final class Renderer {
         drawItems(img, world);
         drawBrickChunks(img, world);
         drawEnemies(img, world);
+        // 三角旗在玩家之下：玩家挂杆时是「抱着杆」，原版 OAM 里旗子槽（$05）排在
+        // 玩家（$00-$07 之前的部分）之后，画在玩家前面就会被玩家盖住。
+        drawPoleFlag(img, world);
         drawFireballs(img, world);
+        drawHammers(img, world);
+        drawBowserFlames(img, world);
         drawPlayer(img, world);
         // 过关烟花：原版是敌人缓冲里的独立对象（asm:10410 RunFireworks），
         // 这里画在最上层——爆炸 16×16 覆盖旗杆/城堡，盖住玩家也不影响观察。
         drawFireworks(img, world);
+        // 星旗也来自敌人缓冲（asm:3748 FindEmptyEnemySlot），同样画在场景之上。
+        drawStarFlag(img, world);
         drawFloateyNums(img, world);
         drawHud(img, world);
         drawVictoryMessage(img, victoryMsg);
@@ -106,15 +128,18 @@ public final class Renderer {
     /**
      * 画通关文案。
      *
-     * <p>用 {@link Hud#defaultFont()}，与状态栏同一条退路：字形来源换成 CHR 时这行不用改。
      * 字色取 NES 白，与 {@code Hud.INK} 相同（那边是 private，这里不复制常量语义，只复制值）。
+     *
+     * <p>字形走 {@link #hudFont()}（CHR 已加载时是 {@link ChrFont}），与状态栏同一个来源。
+     * 早先这里写死 {@code Hud.defaultFont()}，结果接了 ROM 也还是手绘点阵——
+     * 状态栏已是原版字形，过关文案却不是，一眼就能看出两套字。
      */
     private void drawVictoryMessage(BufferedImage img, int victoryMsg) {
         String[] lines = VICTORY_LINES.get(victoryMsg);
         if (lines == null) {
             return;
         }
-        Font font = Hud.defaultFont();
+        Font font = hudFont();
         int cols = SCREEN_W / GLYPH_W;
         for (int i = 0; i < lines.length; i++) {
             String s = lines[i];
@@ -149,9 +174,13 @@ public final class Renderer {
         drawCenteredText(img, "PRESS ENTER", VICTORY_TOP_ROW + 6);
     }
 
-    /** 在游戏区第 {@code row} 行居中画一行字（列宽按 8px 固定字距算）。 */
+    /**
+     * 在游戏区第 {@code row} 行居中画一行字（列宽按 8px 固定字距算）。
+     *
+     * <p>字形同 {@link #hudFont()}，GAME OVER / PRESS ENTER 也走原版字形。
+     */
     private void drawCenteredText(BufferedImage img, String s, int row) {
-        Font font = Hud.defaultFont();
+        Font font = hudFont();
         int cols = SCREEN_W / GLYPH_W;
         int col = Math.max(0, (cols - s.length()) / 2);
         int py = PLAYFIELD_TOP + row * GLYPH_W;
@@ -163,11 +192,12 @@ public final class Renderer {
     /**
      * 踩敌浮空数字，照 asm:1340-1357 {@code FloateyNumbersRoutine} 的绘制部分。
      *
-     * <p>原版用 {@code FloateyNumTileData} 里的固定 tile 对，这里先用默认字体画字符——
-     * 与状态栏同一条退路：字形来源换成 CHR 时，这行代码不用改。
+     * <p>原版用 {@code FloateyNumTileData} 里的固定 tile 对，这里按字符画，
+     * 字形同 {@link #hudFont()}：{@link Font#draw} 会经 {@link GlyphTiles} 换成 tile 号，
+     * 所以接上 CHR 后数字自动变成原版字形。
      */
     private void drawFloateyNums(BufferedImage img, World world) {
-        Font font = Hud.defaultFont();
+        Font font = hudFont();
         // leftBound() 已经是像素，不要再过 Fixed.px()——那是定点数转换，会再除 16。
         int left = world.camera.leftBound();
         for (FloateyNum f : world.floateyNums) {
@@ -278,28 +308,52 @@ public final class Renderer {
         // 真查表：帧的组合关系由 model 的 PlayerGraphicsTable 决定（asm:14400-14431），
         // 渲染层只问「这个图块号长什么样」。gfxOffset 由 Player.resolveGraphics
         // 按 asm:14586-14688 逐帧算出，所以走路/跳跃/滑行/蹲下/爬杆会真的换帧。
+        //
+        // 翻转照 asm:15001-15022 DrawSpriteObject：$03（PlayerFacingDir）的 bit1
+        // 决定翻转——不动就得交换左右两格并给两格都置 $40 镜像位。
+        // PlayerFacingDir 是 1=右 / 2=左 / 3=左右同按，bit1 恰好只在朝左时为 1。
+        boolean flip = (p.facingDir & 0b10) != 0;
+        boolean killed = p.life == Player.Life.DYING;
         for (int row = 0; row < 4; row++) {
             int[] tiles = PlayerSprite.rowTiles(p.gfxOffset, row);
+            // asm:14729-14757 ChkForPlayerAttrib：这些行左右两格是同一个 tile，
+            // 必须「左格不翻、右格镜像」，且该规则覆盖上面的朝向翻转。
+            boolean forceMirror = PlayerSprite.forceRightMirrorRow(p.gfxOffset, killed, row);
             for (int col = 0; col < 2; col++) {
-                int tile = tiles[col];
+                int tile;
+                boolean hflip;
+                if (forceMirror) {
+                    tile = tiles[col];
+                    hflip = col == 1;                 // 左不翻、右镜像
+                } else {
+                    // DrawSpriteObject 翻转时把 $00/$01 交换位置，两格都镜像
+                    tile = flip ? tiles[1 - col] : tiles[col];
+                    hflip = flip;
+                }
                 // $fc 是空位：原版 CHR 里该图块本身就是全透明（asm:15001-15037
                 // 的 DrawOneSpriteRow 不做跳过判断），占位点阵必须显式跳过。
                 if (PlayerSprite.isEmpty(tile)) {
+                    continue;
+                }
+                int baseX = px + col * SpriteArt.TILE;
+                int baseY = py + row * SpriteArt.TILE;
+                // 有真实 CHR 时按原版图块号取 PT0 的真实像素；否则回退到手绘占位。
+                // 两者共用同一套图块号（PlayerGraphicsTable），换过去不会错帧。
+                if (chr.drawSpriteTile(img, tile, baseX, baseY, spritePalette, hflip)) {
                     continue;
                 }
                 int[] pat = SpriteArt.pattern(tile);
                 if (pat == null) {
                     continue;                // 未登记的点阵：跳过而不是画黑块
                 }
-                int baseX = px + col * SpriteArt.TILE;
-                int baseY = py + row * SpriteArt.TILE;
                 for (int y = 0; y < SpriteArt.TILE; y++) {
                     int ty = baseY + y;
                     if (ty < 0 || ty >= SCREEN_H) {
                         continue;
                     }
                     for (int x = 0; x < SpriteArt.TILE; x++) {
-                        int idx = pat[y * SpriteArt.TILE + x];
+                        int sx = hflip ? SpriteArt.TILE - 1 - x : x;
+                        int idx = pat[y * SpriteArt.TILE + sx];
                         if (idx == 0) {
                             continue;        // 透明像素
                         }
@@ -333,6 +387,11 @@ public final class Renderer {
             }
             int ex = Fixed.px(e.x()) - left;
             int ey = Fixed.px(e.y());
+            // 真 CHR 优先：按原版 EnemyGraphicsTable 画 3 行 × 2 列精灵。
+            // 占位表（无点阵）时返回 false，落回下面的 EnemyArt 手绘。
+            if (drawEnemyChr(img, e, phase, ex, ey)) {
+                continue;
+            }
             if (e instanceof Goomba g && g.flattened()) {
                 // 踩扁的 Goomba 只有 8 高，贴在 16 高判定盒的底边
                 blit(img, EnemyArt.goombaFlat(), EnemyArt.W, EnemyArt.GOOMBA_FLAT_H,
@@ -362,9 +421,169 @@ public final class Renderer {
                 // 原版在 Enemy_Y_Speed >= 0（即不再上升）时置 VerticalFlipFlag。
                 blit(img, EnemyArt.podoboo(p.vy() >= 0), EnemyArt.W, EnemyArt.PODOBOO_H,
                         ex, ey, EnemyArt.PODOBOO_PALETTE);
+            } else if (e instanceof Bowser) {
+                // 库巴：EnemyGfx 暂无 $2d 的真实偏移（无反汇编可核对），
+                // drawEnemyChr 会返回 false，这里画 32×24 占位点阵。
+                blit(img, EnemyArt.bowser(), EnemyArt.BOWSER_W, EnemyArt.BOWSER_H,
+                        ex, ey, EnemyArt.BOWSER_PALETTE);
+            } else if (e instanceof Blooper) {
+                // 乌贼：EnemyGfx 暂无 $07 的真实偏移，画 16×16 占位点阵。
+                blit(img, EnemyArt.blooper(), EnemyArt.W, 16, ex, ey,
+                        EnemyArt.BLOOPER_PALETTE);
+            } else if (e instanceof HammerBro) {
+                // 锤子兄弟：走真实 CHR（$a8 起的 4 帧）；无 CHR 时画 16×24 占位点阵。
+                blit(img, EnemyArt.hammerBro(), EnemyArt.W, EnemyArt.HAMMER_BRO_H,
+                        ex, ey, EnemyArt.HAMMER_BRO_PALETTE);
+            } else if (e instanceof Lakitu) {
+                // 云龟：走真实 CHR（$90/$96 两帧）。
+                blit(img, EnemyArt.lakitu(), EnemyArt.W, 16, ex, ey,
+                        EnemyArt.LAKITU_PALETTE);
+            } else if (e instanceof Spiny) {
+                // 刺猬：走真实 CHR（$24/$2a 两帧）。
+                blit(img, EnemyArt.spiny(), EnemyArt.W, 16, ex, ey,
+                        EnemyArt.SPINY_PALETTE);
             } else {
                 blit(img, EnemyArt.goomba(phase), EnemyArt.W, EnemyArt.GOOMBA_H,
                         ex, ey, EnemyArt.GOOMBA_PALETTE);
+            }
+        }
+    }
+
+    /**
+     * 用真实 CHR 画一只敌人，点阵组织照原版 {@code EnemyGraphicsTable}（asm:13552）：
+     * 每帧 6 个图块，按 2 列 × 3 行排布；本方法负责选帧、对齐与翻转。
+     *
+     * <p><b>纵向对齐</b>：原版精灵固定画 3 行共 24px，而敌人判定盒只有 16 或 24 高。
+     * 精灵底边贴判定盒底边，所以精灵顶 = 盒底 - 24：
+     * Goomba/壳/岩浆泡（盒高 16）比盒顶高 8px，Koopa/飞龟（盒高 24）正好贴盒顶。
+     *
+     * <p><b>翻转</b>：水平翻转取 {@code vx()<0}（原版 {@code Enemy_MovingDir}）；
+     * 垂直翻转只给岩浆泡用，照原版在 {@code vy>=0}（不再上升）时置 {@code VerticalFlipFlag}。
+     *
+     * @return true 表示已用 CHR 画好；false 表示占位表或无对应帧，调用方应回退 {@link EnemyArt}
+     */
+    private boolean drawEnemyChr(BufferedImage img, Enemy e, int phase, int ex, int ey) {
+        if (!chr.isLoaded()) {
+            return false;
+        }
+        int off = enemyOffset(e, phase);
+        if (off < 0) {
+            return false;
+        }
+        boolean hflip = e.vx() < 0;
+        boolean vflip = e instanceof Podoboo p && p.vy() >= 0;
+        int pal = enemyPalette(e);
+        int top = ey + e.boxHeight() - 24;
+        for (int row = 0; row < 3; row++) {
+            int srcRow = vflip ? 2 - row : row;
+            for (int col = 0; col < 2; col++) {
+                int srcCol = hflip ? 1 - col : col;
+                int tile = EnemyGfx.tileAt(off, srcRow * 2 + srcCol);
+                blitSprite(img, tile, ex + col * 8, top + row * 8, pal, hflip, vflip);
+            }
+        }
+        return true;
+    }
+
+    /**
+     * 敌人 -> EnemyGraphicsTable 偏移；不覆盖的类型返回 -1。
+     *
+     * <p>包内可见是为了让 {@link UiSelfTest} 直接断言「对象 → 帧偏移」的映射本身：
+     * 合成 CHR 里每块图块长得一样，黑盒渲染分不出「偏移接错了」与「根本没接」，
+     * 早先云龟/刺猬/锤子兄弟就是因为这里缺分支而被静默画成 Goomba。
+     */
+    static int enemyOffset(Enemy e, int phase) {
+        if (e instanceof Goomba g) {
+            return g.flattened() ? EnemyGfx.GOOMBA_FLAT : EnemyGfx.GOOMBA;
+        }
+        if (e instanceof Koopa k) {
+            boolean buzzy = k.kind() == Koopa.Kind.BUZZY;
+            if (k.state() != Koopa.State.WALKING) {
+                return (buzzy ? EnemyGfx.BUZZY_SHELL_UP_F1 : EnemyGfx.SHELL_UP_F1) + phase * 6;
+            }
+            return (buzzy ? EnemyGfx.BUZZY_F1 : EnemyGfx.KOOPA_F1) + phase * 6;
+        }
+        if (e instanceof Paratroopa) {
+            return EnemyGfx.PARA_F1 + phase * 6;
+        }
+        if (e instanceof Podoboo) {
+            return EnemyGfx.PODOBOO;
+        }
+        // 刺猬 / 云龟 / 锤子兄弟：三者都有真实帧偏移（asm:13552 的 $24/$90/$a8），
+        // 早先漏接导致真 CHR 模式下它们全被画成 Goomba（$54）。
+        if (e instanceof Spiny) {
+            return EnemyGfx.SPINY_F1 + phase * 6;
+        }
+        if (e instanceof Lakitu) {
+            return EnemyGfx.LAKITU_F1 + phase * 6;
+        }
+        if (e instanceof HammerBro) {
+            return EnemyGfx.HAMMER_BRO_F1 + phase * 6;
+        }
+        return -1;
+    }
+
+    /**
+     * 敌人精灵子调色板，沿用 {@link EnemyArt} 已按 asm EnemyAttributeData 定好的组号。
+     *
+     * <p>包内可见供 {@link UiSelfTest} 断言映射——它默认返回 Goomba 的组号，
+     * 漏写分支不会报错，只会静默换个配色（云龟曾因此用上 Goomba 的红系）。
+     */
+    static int enemyPalette(Enemy e) {
+        if (e instanceof Goomba) {
+            return EnemyArt.GOOMBA_PALETTE;
+        }
+        if (e instanceof Koopa k) {
+            if (k.kind() == Koopa.Kind.BUZZY) {
+                return EnemyArt.BUZZY_PALETTE;
+            }
+            return koopaPalette(k);
+        }
+        if (e instanceof Paratroopa p) {
+            return p.kind() == Paratroopa.Kind.RED_FLY
+                    ? EnemyArt.KOOPA_RED_PALETTE : EnemyArt.KOOPA_PALETTE;
+        }
+        if (e instanceof Podoboo) {
+            return EnemyArt.PODOBOO_PALETTE;
+        }
+        // 下面三项按 asm:13603 EnemyAttributeData 取：Lakitu($11)=$01、Spiny($12)=$02、
+        // HammerBro($05)=$01。子调色板 = 4 + 属性值。
+        if (e instanceof Lakitu) {
+            return EnemyArt.LAKITU_PALETTE;
+        }
+        if (e instanceof Spiny) {
+            return EnemyArt.SPINY_PALETTE;
+        }
+        if (e instanceof HammerBro) {
+            return EnemyArt.HAMMER_BRO_PALETTE;
+        }
+        return EnemyArt.GOOMBA_PALETTE;
+    }
+
+    /** 画一个 8x8 精灵图块，带水平/垂直镜像；颜色 0 跳过，让底色透出。 */
+    private void blitSprite(BufferedImage img, int tile, int dx, int dy,
+                            int subPalette, boolean hflip, boolean vflip) {
+        int[] px = chr.spriteIndices(tile);
+        if (px == null) {
+            return;
+        }
+        for (int y = 0; y < 8; y++) {
+            int ty = dy + y;
+            if (ty < 0 || ty >= img.getHeight()) {
+                continue;
+            }
+            int sy = vflip ? 7 - y : y;
+            for (int x = 0; x < 8; x++) {
+                int tx = dx + x;
+                if (tx < 0 || tx >= img.getWidth()) {
+                    continue;
+                }
+                int sx = hflip ? 7 - x : x;
+                int idx = px[sy * 8 + sx];
+                if (idx == 0) {
+                    continue;
+                }
+                img.setRGB(tx, ty, NesPalette.color(chr.paletteTable(), subPalette, idx));
             }
         }
     }
@@ -379,25 +598,32 @@ public final class Renderer {
     /**
      * 画过关烟花爆炸，时序照 asm:10410 {@code RunFireworks}。
      *
-     * <p><b>点阵已不再与火球爆炸共用</b>：原版 {@code DrawExplosion_Fireworks} 与
-     * {@code DrawExplosion_Fireball} 取同一套 {@code ExplosionTiles}（asm:14256），
-     * 所以早先直接复用了 {@link FireballArt#explosion}。但那只有 16×16、有效图案
-     * 占中间 12px，整屏看只是个小黄点。现改用 {@link FireworkArt} 的 32×32 专用点阵，
-     * 属<b>有意偏离原版</b>（登记在 docs/06 §6）。时序、发数、计分仍照原版机制。
+     * <p><b>与火球爆炸共用同一套图块</b>：原版 {@code DrawExplosion_Fireworks}
+     * （asm:14268）和 {@code DrawExplosion_Fireball}（asm:14259）取同一张
+     * {@code ExplosionTiles = $68,$67,$66}（asm:14256），而且都是用
+     * {@code DumpFourSpr} 把<b>同一个</b> tile 填进 4 个精灵槽、靠属性翻转拼成 16×16。
+     * 所以这里直接复用 {@link #drawExplosionChr}，与 {@link #drawFireballs} 同一条路径。
      *
-     * <p>坐标口径：{@code Firework.x} 已是世界像素（旗杆世界坐标 − 0x30 + 表偏移），
-     * 故横坐标减摄像机左界；{@code y} 是屏幕像素（原版 Enemy_Y_HighPos = 1），直接可用。
-     * 点阵放大到 32×32 后要按 {@link FireworkArt#DRAW_OFFSET} 往左上回退，
-     * 否则爆炸中心会比原来右下偏 8px。
+     * <p>早先为「看得明显」改成 32×32 手绘点阵（{@code FireworkArt}），属有意偏离原版；
+     * 现已按用户要求改回原版尺寸与像素，那套大点阵不再使用。
+     *
+     * <p>坐标口径：{@code Firework.x/y} 指 16×16 爆炸区的<b>左上角</b>
+     * （{@code x} 是世界像素、要减摄像机左界；{@code y} 已是屏幕像素，原版
+     * {@code Enemy_Y_HighPos}=1）。{@link #drawExplosionChr} 收的是「精灵左上角」并
+     * 自己往左上扩 4px，故传入时 +4 抵消，最终正好落回 {@code (x, y)}。
      */
     private void drawFireworks(BufferedImage img, World world) {
         int left = world.camera.leftBound();
         for (Firework fw : world.fireworks) {
-            int sx = fw.x - left - FireworkArt.DRAW_OFFSET;
-            int sy = fw.y - FireworkArt.DRAW_OFFSET;
-            blit(img, FireworkArt.frame(fw.gfxIndex()),
-                    FireworkArt.SIZE, FireworkArt.SIZE,
-                    sx, sy, FireworkArt.PALETTE);
+            int sx = fw.x - left;
+            int sy = fw.y;
+            if (drawExplosionChr(img, fw.gfxIndex(), sx + 4, sy + 4)) {
+                continue;
+            }
+            // 占位 CHR 无点阵：退回手绘爆炸图，与真 CHR 同为 16×16 且左上角对齐
+            blit(img, FireballArt.explosion(fw.gfxIndex()),
+                    FireballArt.EXPLODE_W, FireballArt.EXPLODE_W,
+                    sx, sy, FireballGfx.PALETTE);
         }
     }
 
@@ -413,9 +639,43 @@ public final class Renderer {
      * {@code DrawExplosion_Fireball} 画 Y 时先减 4 再逐片加（asm:14275-14281）。
      * 所以爆炸左上角 = 火球精灵左上角 - (4, 4)。
      */
+    /** 画锤子兄弟投出的锤子（抛物线投射物）。 */
+    private void drawHammers(BufferedImage img, World world) {
+        for (Hammer h : world.hammers) {
+            if (!h.alive()) {
+                continue;
+            }
+            int sx = Fixed.px(h.x()) - world.camera.leftBound();
+            if (sx < -EnemyArt.HAMMER_W || sx > 256) {
+                continue;
+            }
+            int sy = Fixed.px(h.y());
+            blit(img, EnemyArt.hammer(), EnemyArt.HAMMER_W, EnemyArt.HAMMER_W,
+                    sx, sy, EnemyArt.HAMMER_PALETTE);
+        }
+    }
+
+    /**
+     * 画库巴火（{@code $15}）。
+     *
+     * <p>同样没有可核对的 CHR 偏移，走 {@link EnemyArt#flame()} 占位点阵。
+     * 位置取判定盒左上角，盒 8×8 与点阵同尺寸，直接对齐。
+     */
+    private void drawBowserFlames(BufferedImage img, World world) {
+        int left = world.camera.leftBound();
+        for (BowserFlame f : world.bowserFlames) {
+            int fx = Fixed.px(f.x()) - left;
+            int fy = Fixed.px(f.y());
+            blit(img, EnemyArt.flame(), EnemyArt.FLAME_W, EnemyArt.FLAME_W,
+                    fx, fy, EnemyArt.FLAME_PALETTE);
+        }
+    }
+
     private void drawFireballs(BufferedImage img, World world) {
         int left = world.camera.leftBound();
-        int phase = (world.frame() >> 2) & 1;      // 火球两帧交替，约每 4 帧换一次
+        int frame = world.frame();
+        int phase = (frame >> 2) & 1;                   // asm:14239-14243：$64/$65 每 4 帧换
+        boolean flip = FireballGfx.bothFlipped(frame);   // asm:14247-14251：每 8 帧翻 180°
         for (Fireball fb : world.fireballs) {
             if (!fb.active()) {
                 continue;
@@ -423,17 +683,74 @@ public final class Renderer {
             int sx = Fixed.px(fb.x) + 5 - left;
             int sy = fb.boxTop();
             if (fb.exploding()) {
-                // 爆炸每 2 帧换一帧：asm:14264 用 (state>>1)&7 选帧，state 每帧 +1
-                int frame = Math.min(fb.explodeTimer / 2, FireballArt.EXPLODE_FRAMES - 1);
-                blit(img, FireballArt.explosion(frame),
+                // 爆炸每 2 帧换一帧：asm:14261-14266 用 (state>>1)&7 选帧，state 每帧 +1
+                int f = Math.min(fb.explodeTimer / 2, FireballGfx.explosionFrameCount() - 1);
+                if (drawExplosionChr(img, f, sx, sy)) {
+                    continue;
+                }
+                blit(img, FireballArt.explosion(f),
                         FireballArt.EXPLODE_W, FireballArt.EXPLODE_W,
-                        sx - 4, sy - 4, FireballArt.PALETTE);
+                        sx - 4, sy - 4, FireballGfx.PALETTE);
             } else {
+                if (drawFireballChr(img, phase, flip, sx, sy)) {
+                    continue;
+                }
                 blit(img, FireballArt.fireball(phase),
                         FireballArt.W, FireballArt.W,
-                        sx, sy, FireballArt.PALETTE);
+                        sx, sy, FireballGfx.PALETTE);
             }
         }
+    }
+
+    /**
+     * 用真实 CHR 画火球：单个 8×8，图块与翻转照 asm:14237-14252。
+     *
+     * <p>{@code flip} 是<b>横竖同时翻</b>（属性 {@code $02} / {@code $c2} 交替），
+     * 即整块转 180°，不是单方向镜像——只翻一边画出来会和原版的滚动方向不一致。
+     *
+     * @return true 表示画了真实 CHR；false 表示占位 CHR 无点阵，调用方回退手绘
+     */
+    private boolean drawFireballChr(BufferedImage img, int phase, boolean flip, int x, int y) {
+        return drawSpriteOrNull(img, FireballGfx.fireballTile(phase), x, y,
+                FireballGfx.PALETTE, flip, flip);
+    }
+
+    /**
+     * 用真实 CHR 画火球爆炸：<b>同一个 tile</b> 平铺成 2×2，靠翻转拼成 16×16。
+     *
+     * <p>照 asm:14268-14300 {@code DrawExplosion_Fireworks} 的四个槽位：
+     * 左上不翻、右下双翻、左下竖翻、右上横翻。这不是「四张不同的图」，
+     * 当成 2×2 独立图块画会让四个角各长各的。
+     *
+     * @param x 火球精灵左上角（爆炸以它为中心向四周各扩 4 像素）
+     * @return true 表示画了真实 CHR；false 表示占位 CHR 无点阵，调用方回退手绘
+     */
+    private boolean drawExplosionChr(BufferedImage img, int frame, int x, int y) {
+        int tile = FireballGfx.explosionTile(frame);
+        if (chr.spriteIndices(tile) == null) {
+            return false;                            // 先探一次，避免只画出四分之一
+        }
+        int pal = FireballGfx.PALETTE;
+        blitSprite(img, tile, x - 4, y - 4, pal, false, false);
+        blitSprite(img, tile, x - 4, y + 4, pal, false, true);
+        blitSprite(img, tile, x + 4, y - 4, pal, true, false);
+        blitSprite(img, tile, x + 4, y + 4, pal, true, true);
+        return true;
+    }
+
+    /**
+     * 画一个 8×8 精灵图块；占位 CHR（无点阵）时返回 false 让调用方回退手绘。
+     *
+     * <p>{@link #blitSprite} 本身是 void 且遇缺图静默跳过，调用方无从判断，
+     * 所以这里先探一次点阵再画。
+     */
+    private boolean drawSpriteOrNull(BufferedImage img, int tile, int x, int y,
+                                     int subPalette, boolean hflip, boolean vflip) {
+        if (chr.spriteIndices(tile) == null) {
+            return false;
+        }
+        blitSprite(img, tile, x, y, subPalette, hflip, vflip);
+        return true;
     }
 
     /**
@@ -486,30 +803,72 @@ public final class Renderer {
             }
             int[] pat;
             int palette;
+            int gfxOffset;
             switch (it.type) {
                 case MUSHROOM -> {
                     pat = ItemArt.mushroom();
                     palette = ItemArt.PALETTE_MUSHROOM;
+                    gfxOffset = PowerUpGfx.MUSHROOM;
                 }
                 case FIRE_FLOWER -> {
                     pat = ItemArt.flower();
                     palette = ItemArt.PALETTE_FLOWER;
+                    gfxOffset = PowerUpGfx.FLOWER;
                 }
                 case STAR -> {
                     pat = ItemArt.star();
                     palette = ItemArt.PALETTE_STAR;
+                    gfxOffset = PowerUpGfx.STAR;
                 }
                 case ONE_UP -> {
                     pat = ItemArt.oneUp();
                     palette = ItemArt.PALETTE_ONE_UP;
+                    gfxOffset = PowerUpGfx.ONE_UP;
                 }
                 default -> {
                     continue;
                 }
             }
-            blit(img, pat, ItemArt.SIZE, ItemArt.SIZE,
-                    it.leftPx() - left, it.topPx(), palette);
+            int x = it.leftPx() - left;
+            // 精灵顶与判定盒顶同高。原版 asm:13486-13489 DrawPowerUp 的 sprite Y 是
+            // Enemy_Rel_YPos + 8，那是因为原版判定盒（Enemy_BoundBoxCtrl = $03 →
+            // BoundBoxCtrlData[3] 的 y 偏移 $09、高 $15）比精灵更低更长；本项目把判定盒
+            // 简化成 16×16，且落地时按「盒底贴块顶」夹停（Item.stepWalking），
+            // 再照抄 +8 会让蘑菇/星星半埋进块里。
+            int y = it.topPx();
+            if (!drawItemChr(img, gfxOffset, x, y, palette)) {
+                blit(img, pat, ItemArt.SIZE, ItemArt.SIZE,
+                        it.leftPx() - left, it.topPx(), palette);
+            }
         }
+    }
+
+    /**
+     * 用真实 CHR 画一件道具：2 行 × 2 列 8×8 精灵。
+     *
+     * <p>图块号与编排来自 {@link PowerUpGfx}（逐字节照抄 asm:13476 PowerUpGfxTable）。
+     * 火焰花和星星的<b>右列是同一图块的水平镜像</b>（asm:13531 FlipPUpRightSide 给
+     * 右上/右下两格置 OAM 的 {@code $40}），不能当成另一张图。
+     *
+     * @return true 表示画了真实 CHR；false 表示占位 CHR 没有点阵，调用方应回退手绘
+     */
+    private boolean drawItemChr(BufferedImage img, int gfxOffset, int x, int y, int palette) {
+        if (!chr.isLoaded()) {
+            return false;
+        }
+        boolean mirrorRight = PowerUpGfx.rightMirrored(gfxOffset);
+        for (int row = 0; row < 2; row++) {
+            int[] tiles = PowerUpGfx.rowTiles(gfxOffset, row);
+            int dy = y + row * ChrSheet.TILE_SIZE;
+            if (!chr.drawSpriteTile(img, tiles[0], x, dy, palette)) {
+                return false;                       // 占位表：交给 ItemArt 手绘
+            }
+            if (!chr.drawSpriteTile(img, tiles[1], x + ChrSheet.TILE_SIZE, dy,
+                    palette, mirrorRight)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**
@@ -539,8 +898,117 @@ public final class Renderer {
         }
     }
 
+    /**
+     * 画旗杆上的三角旗（{@code FlagpoleFlagObject}）。
+     *
+     * <p>3 个 8×8 sprite，照 asm:13260-13287 {@code FlagpoleGfxHandler}：
+     * <pre>
+     * (x,   y  ) tile $7e   ← 旗帜左半
+     * (x+8, y  ) tile $7f   ← 旗帜右半（骷髅面）
+     * (x+8, y+8) tile $7e   ← 右下补块
+     * </pre>
+     * 三个 sprite 属性字节都是 {@code $01}（asm:13280-13282），即精灵子调色板 1、
+     * 不翻转、无背景优先。
+     *
+     * <p>横坐标取「旗杆像素 − 8」：原版 asm:3976-3979 在建造旗杆时就把旗子 X 存成
+     * {@code GetAreaObjXPosition - 8}，旗子因此横跨杆两侧、视觉上骑在杆上。
+     *
+     * <p>纵坐标直接读 {@link World#poleFlagY}：初始 {@code $30}（杆上部），玩家挂杆
+     * 下滑期间跟着下移到 {@code $aa} 停住。
+     */
+    private void drawPoleFlag(BufferedImage img, World world) {
+        if (!chr.isLoaded()) {
+            return;                     // 占位表没有 sprite 点阵，手绘也不冒充
+        }
+        int col = world.poleColumn();
+        if (col < 0) {
+            return;                     // 无形之旗杆（城堡关）不画
+        }
+        int x = col * 16 - 8 - world.camera.leftBound();
+        int y = world.poleFlagY;
+        blitSprite(img, POLE_FLAG_TILE_LEFT, x, y, POLE_FLAG_PALETTE, false, false);
+        blitSprite(img, POLE_FLAG_TILE_RIGHT, x + 8, y, POLE_FLAG_PALETTE, false, false);
+        blitSprite(img, POLE_FLAG_TILE_LEFT, x + 8, y + 8, POLE_FLAG_PALETTE, false, false);
+    }
+
+    /**
+     * 画通关后升起的星旗（{@code StarFlagObject}）。
+     *
+     * <p>4 个 8×8 sprite 拼成 2×2，照 asm:10531-10552 {@code DrawStarFlag}：
+     * tile 依次 {@code $54,$55,$56,$57}，X 偏移 {@code 0,8,0,8}，Y 偏移
+     * {@code 0,0,8,8}（asm:10447-10451 的 {@code StarFlagXPosAdder} /
+     * {@code StarFlagYPosAdder} / {@code StarFlagTileData}）。属性字节
+     * {@code $22}（asm:10541），即精灵子调色板 2、无翻转、背景优先。
+     *
+     * <p><b>它不在旗杆上</b>：横坐标取自城堡（asm:3750 {@code GetAreaObjXPosition}
+     * 在城堡流程里），纵坐标从 {@link World#FLAG_Y_START}（{@code $90}）每帧升 1
+     * 像素到 {@link World#FLAG_Y_TOP}（{@code $72}）。杆上那面随玩家下滑的是
+     * {@link #drawPoleFlag}。
+     *
+     * <p>只在升旗流程走到过之后才画：{@code flagTask} 还停在 {@link World.FlagTask#IDLE}
+     * 时原版那个对象槽压根没建（asm:3748-3764 要等走进城堡才创建）。
+     */
+    private void drawStarFlag(BufferedImage img, World world) {
+        if (!chr.isLoaded()) {
+            return;
+        }
+        if (world.flagTask == World.FlagTask.IDLE) {
+            return;                     // 还没走进城堡，星旗对象尚不存在
+        }
+        int col = world.castleColumn();
+        if (col < 0) {
+            return;
+        }
+        int x = col * 16 - world.camera.leftBound();
+        int y = world.flagY;
+        for (int i = 0; i < 4; i++) {
+            blitSprite(img, STAR_FLAG_TILES[i], x + STAR_FLAG_X_ADD[i], y + STAR_FLAG_Y_ADD[i],
+                    STAR_FLAG_PALETTE, false, false);
+        }
+    }
+
+    /** 三角旗两块 tile：左半与右半，asm:13283-13287。 */
+    private static final int POLE_FLAG_TILE_LEFT = 0x7e;
+    private static final int POLE_FLAG_TILE_RIGHT = 0x7f;
+    /** 三角旗属性字节 {@code $01} → 精灵子调色板 1。asm:13280-13282。 */
+    private static final int POLE_FLAG_PALETTE = 1;
+
+    /** 星旗四块 tile，asm:10451 {@code StarFlagTileData}。 */
+    private static final int[] STAR_FLAG_TILES = {0x54, 0x55, 0x56, 0x57};
+    /** 星旗 X 偏移，asm:10448 {@code StarFlagXPosAdder}。 */
+    private static final int[] STAR_FLAG_X_ADD = {0, 8, 0, 8};
+    /** 星旗 Y 偏移，asm:10445 {@code StarFlagYPosAdder}。 */
+    private static final int[] STAR_FLAG_Y_ADD = {0, 0, 8, 8};
+    /** 星旗属性字节 {@code $22} → 精灵子调色板 2。asm:10541。 */
+    private static final int STAR_FLAG_PALETTE = 2;
+
     private void drawHud(BufferedImage img, World world) {
         // 布局照 asm:1638 TopStatusBarLine / asm:2520 StatusBarData，见 {@link Hud}。
-        Hud.draw(img, world);
+        // 字形来源：有真实 CHR 就用 ChrFont（逐像素还原原版字形），
+        // 否则用 BitmapFont 的手绘占位。HUD 的 tile 号全部来自背景表，走 +256 偏移。
+        Hud.draw(img, world, hudFont());
+    }
+
+    /** 状态栏字体：CHR 已加载时用真实字形，否则用手绘占位。 */
+    private Font hudFont() {
+        if (!chr.isLoaded()) {
+            return Hud.defaultFont();
+        }
+        if (chrFont == null) {
+            chrFont = new ChrFont(chr);
+        }
+        return chrFont;
+    }
+
+    /** 关卡背景 → 对应的 NES 子调色板表（asm:2239 {@code WaterPaletteData}、
+     *  asm:2251 {@code GroundPaletteData}、asm:2263 {@code UndergroundPaletteData}、
+     *  asm:2275 {@code CastlePaletteData}）。 */
+    private static int[][] paletteFor(Level.Background bg) {
+        return switch (bg) {
+            case OVERWORLD -> NesPalette.GROUND;
+            case UNDERGROUND -> NesPalette.UNDERGROUND;
+            case UNDERWATER -> NesPalette.WATER;
+            case CASTLE -> NesPalette.CASTLE;
+        };
     }
 }

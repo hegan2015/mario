@@ -75,6 +75,8 @@ public final class AreaDecoder {
     /** 滚动锁三项（含 warp 版）：只写 ScrollLock 状态，不画瓦片。asm:3521-3525 */
     private static final int IDX_SCROLL_LOCK_WARP = 39;
     private static final int IDX_SCROLL_LOCK = 40;
+    /** 第三项与 {@link #IDX_SCROLL_LOCK} 同码（asm:3523 两个 dc.w 都指 ScrollLockObject）。 */
+    private static final int IDX_SCROLL_LOCK_LAST = 41;
     /** 疯狂模式三项（飞鱼 / 大炮弹 / 停止）：只写 EnemyFrenzyQueue，不画瓦片。asm:3526-3528 */
     private static final int IDX_AREA_FRENZY = 42;
     /** 循环命令终点：解析到此即回卷，不画瓦片。asm:3529 */
@@ -169,7 +171,7 @@ public final class AreaDecoder {
     /** 城堡最末行 + 1：原版 $06 载入 $0b（asm:3722），画到第 10 行即止（asm:3735）。 */
     private static final int CASTLE_ROW_LIMIT = 11;
     /** 原版在城堡倒数第二列的第 10 行补一块砖挡住玩家（asm:3765-3766）。 */
-    private static final int CASTLE_STOP_BRICK_COL = 3;
+    public static final int CASTLE_STOP_BRICK_COL = 3;
     /** 挡砖所在行；World 的通关演出也按它定位城堡门口。 */
     public static final int CASTLE_STOP_BRICK_ROW = 10;
     /** 挡砖 metatile 值；World 的通关演出按它扫出城堡门口那一列。 */
@@ -363,9 +365,22 @@ public final class AreaDecoder {
         /** 可进入竖管的位置，供食人花生成用（asm:3844 {@code VerticalPipe}）。 */
         public final List<PipeSpot> pipes;
 
+        /**
+         * 滚动锁翻转列（对象索引 39/40/41 的列号，按对象流顺序）。
+         *
+         * <p>原版 {@code ScrollLockObject}（asm:3582-3585）只做
+         * {@code ScrollLock = ScrollLock eor #%00000001}，即每遇到一个就翻转一次；
+         * 39/40/41 三个跳转表槽都指向它（asm:3521-3523），其中 39 兼做传输区入口
+         * （asm:3567-3580，另设 {@code WarpZoneControl}，本工程未实现）。
+         * 触发时机见 asm:3343-3347 {@code CheckRear}：对象的页号到达渲染器当前页才执行，
+         * 因此相机按「右缘页 &gt;= 该列所在页」判定，见 {@link Camera#update}。
+         */
+        public final List<Integer> scrollLockColumns;
+
         Result(TileMap tileMap, int widthTiles, int timerSetting, int playerEntrance,
                int terrainControl, int backgroundScenery, int foregroundScenery,
-               int areaStyle, int flagpoleColumn, List<PipeSpot> pipes) {
+               int areaStyle, int flagpoleColumn, List<PipeSpot> pipes,
+               List<Integer> scrollLockColumns) {
             this.tileMap = tileMap;
             this.widthTiles = widthTiles;
             this.timerSetting = timerSetting;
@@ -376,6 +391,7 @@ public final class AreaDecoder {
             this.areaStyle = areaStyle;
             this.flagpoleColumn = flagpoleColumn;
             this.pipes = pipes;
+            this.scrollLockColumns = scrollLockColumns;
         }
     }
 
@@ -475,9 +491,17 @@ public final class AreaDecoder {
                 pipes.add(new PipeSpot(o.column, o.row));
             }
         }
+        // 滚动锁翻转列：39/40/41 共用 ScrollLockObject，每处各翻转一次（asm:3582-3585）。
+        // 顺序必须照对象流原序——翻转是累积的，顺序错了开关就对调。
+        List<Integer> scrollLocks = new ArrayList<>();
+        for (Obj o : objects) {
+            if (o.index >= IDX_SCROLL_LOCK_WARP && o.index <= IDX_SCROLL_LOCK_LAST) {
+                scrollLocks.add(o.column);
+            }
+        }
         return new Result(map, width, timerSetting, playerEntrance,
                 terrainControl, backgroundScenery, foregroundScenery, areaStyle, flagpole,
-                List.copyOf(pipes));
+                List.copyOf(pipes), List.copyOf(scrollLocks));
     }
 
     /**

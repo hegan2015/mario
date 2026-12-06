@@ -39,12 +39,29 @@ public final class EnemySpawner {
     public static final int RED_KOOPA = 0x03;
     /** Podoboo 岩浆泡（asm:608 {@code Podoboo = $0c}）。 */
     public static final int PODOBOO = 0x0c;
+    /**
+     * Blooper 乌贼（{@code $07}）：水下关（2-2、7-2）主力，见 {@link Blooper}。
+     *
+     * <p>本工作区无 SMB 反汇编源，此对象号沿用既有缺口清单的记录，未再核对 asm 标签。
+     */
+    public static final int BLOOPER = 0x07;
+
+    /** 锤子兄弟 {@code $05}：见 {@link HammerBro}。对象号沿用既有缺口清单记录，未核对 asm 标签。 */
+    public static final int HAMMER_BRO = 0x05;
+
+    /** 云龟 Lakitu（对象号 $11）：空中飞行，投放 Spiny。 */
+    public static final int LAKITU = 0x11;
+
     /** 跳绿龟 {@code $0e}：走 asm:9372 {@code MoveJumpingEnemy}，落地弹起。 */
     public static final int GREEN_PARATROOPA_JUMP = 0x0e;
     /** 红飞龟 {@code $0f}：走 asm:9378 {@code ProcMoveRedPTroopa}，原地上下摆。 */
     public static final int RED_PARATROOPA = 0x0f;
     /** 飞绿龟 {@code $10}：走 asm:9403 {@code MoveFlyGreenPTroopa}，左右往返。 */
     public static final int GREEN_PARATROOPA_FLY = 0x10;
+    /** 库巴火 {@code $15}：库巴吐出的火焰，见 {@link BowserFlame}。 */
+    public static final int BOWSER_FLAME = 0x15;
+    /** 库巴 {@code $2d}：城堡关 BOSS，见 {@link Bowser}。 */
+    public static final int BOWSER = 0x2d;
 
     /** 成组敌人的组码下界（asm:7984 {@code cmp #$37}）。 */
     private static final int GROUP_ID_MIN = 0x37;
