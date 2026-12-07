@@ -213,6 +213,50 @@ public class World {
     /** 扣命重进，asm:5470 表下标 $06 {@code PlayerLoseLife}（asm:5654 写入）。 */
     public static final int SUB_PLAYER_LOSE_LIFE = 0x06;
 
+    /** 侧面横管进入，asm:5481 跳转表 {@code dc.w SideExitPipeEntry}。 */
+    public static final int SUB_SIDE_PIPE_ENTRY = 0x02;
+
+    /** 竖管下钻 / 换区，asm:5482 {@code dc.w VerticalPipeEntry}。 */
+    public static final int SUB_VERTICAL_PIPE_ENTRY = 0x03;
+
+    /** 换区后的入场过场（从管里升出来），asm:5486 {@code dc.w PlayerEntrance}。 */
+    public static final int SUB_PLAYER_ENTRANCE = 0x07;
+
+    /** 下钻管的换区计时器初值，asm:12280 {@code sta ChangeAreaTimer}。 */
+    static final int PIPE_ENTRY_TIMER = 0x30;
+
+    /**
+     * 横管换区计时器初值，asm:12118 {@code AreaChangeTimerData: dc.b $a0, $34}。
+     * 下标 0 用于相机停在首屏（{@code ScreenLeft_PageLoc == 0}），1 用于其余情况。
+     */
+    static final int[] AREA_CHANGE_TIMER_DATA = {0xa0, 0x34};
+
+    /** 从管里升起的高度上限，asm:5519-5522（{@code cmp #$91 / bcc PlayerRdy}）。 */
+    static final int PLAYER_ENTRANCE_RISE_LIMIT = 0x91;
+
+    /**
+     * 传输区管道按玩家 X 选目标世界，asm:1683 {@code WarpZoneNumbers}。
+     *
+     * <p>三项各占 4 字节：左管 / 中管 / 右管 / 填充。值要减一才是 0 基世界号。
+     * 第一行（世界 1）是 {@code $04,$03,$02}，即 1-2 的左管去 4、中管去 3、右管去 2。
+     */
+    static final int[] WARP_ZONE_NUMBERS = {
+        0x04, 0x03, 0x02, 0x00,
+        0x24, 0x05, 0x24, 0x00,
+        0x08, 0x07, 0x06, 0x00,
+    };
+
+    /** asm:2820 {@code AltYPosOffset: dc.b $08, $00}：进入方式 ≥2 时的 Y 表下标。 */
+    static final int[] ALT_Y_POS_OFFSET = {0x08, 0x00};
+
+    /** 竖管管口（可进入）的左半 / 右半 metatile，asm:12277-12278 的 {@code $10/$11}。 */
+    static final int PIPE_METATILE_LEFT = 0x10;
+    static final int PIPE_METATILE_RIGHT = 0x11;
+
+    /** 横管下口 metatile（水下 / 陆地），asm:12110-12113 的 {@code $6c/$1f}。 */
+    static final int SIDE_PIPE_BOTTOM = 0x6c;
+    static final int SIDE_PIPE_BOTTOM_WATER = 0x1f;
+
     /**
      * 死亡初速，asm:11432-11433 {@code lda #$fc / sta Player_Y_Speed}。
      *
@@ -285,6 +329,83 @@ public class World {
 
     /** 当前子程序号，初值即常规控制。 */
     public int gameEngineSubroutine = SUB_PLAYER_CTRL;
+
+    /**
+     * 替代进入方式（原版 {@code AltEntranceControl}，$0752）：
+     * 0 = 常规 / 0 号起点，1 = 竖管，2 = 从横管或藤升起，3 = 从藤上下来。
+     *
+     * <p>两处语义都靠它：asm:2851-2860 用它选起始坐标（X 用它的值作 {@code PlayerStarting_X_Pos}
+     * 下标，≥2 时 Y 的下标改取 {@code AltYPosOffset}），asm:2669-2673 用它决定换区后
+     * 起始屏是 {@code EntrancePage}（非 0）还是 {@code HalfwayPage}（0）。
+     */
+    public int altEntranceControl;
+
+    /**
+     * 进入页（原版 {@code EntrancePage}）：换区后从哪一屏开始。
+     *
+     * <p>它不是只读常量：对象流的行 $0e 每读到一次就改写一次（asm:8022-8040），
+     * 所以「从奖励区出来回到主区第 10 屏」不是特例代码，而是奖励区自己的流里写着
+     * 回主区的 {@code AreaPointer} 与 {@code EntrancePage}。
+     */
+    public int entrancePage;
+
+    /** 换区计时器（原版 {@code ChangeAreaTimer}，$06de）。归零即换区。 */
+    public int changeAreaTimer;
+
+    /** 传输区下钻时选定的目标（asm:12318-12326 写好后等计时器归零才生效）。 */
+    private AreaChange warpTarget;
+
+    /**
+     * 当前区编号（原版 {@code AreaPointer}，$06d5）。初值取 {@link Level#areaPointer()}，
+     * 之后每帧与 {@link EnemySpawner} 解析行 $0e 的结果同步（asm:8022-8040）。
+     */
+    public int areaPointer;
+
+    /**
+     * 挂起的换区请求；非空即表示「本区已结束，请按这个目标重建 World」。
+     *
+     * <p>与 {@link #areaComplete} 同一套分工：{@code World} 刻意不做自我重建
+     * （要连带处理事件游标、配乐线程），只把目标算好，由 UI 层换对象。
+     */
+    public AreaChange pendingAreaChange;
+
+    /**
+     * 换区目标：换到哪个区、以什么方式进入。
+     *
+     * <p>对应原版 asm:5711-5717 {@code ChgAreaPipe/ChgAreaMode} 定下的三个变量
+     * （{@code AltEntranceControl} + {@code AreaPointer} + {@code EntrancePage}）。
+     */
+    public static final class AreaChange {
+        /** 目标世界，1 基。 */
+        public final int world;
+        /** 目标关卡号，1 基（奖励区沿用来源关的 stage）。 */
+        public final int stage;
+        /** 目标区编号（原版 {@code AreaPointer}）。 */
+        public final int areaPointer;
+        /** 进入页（原版 {@code EntrancePage}）。 */
+        public final int entrancePage;
+        /** 进入方式（原版 {@code AltEntranceControl}）。 */
+        public final int altEntranceControl;
+        /** 新区的 {@code Hidden1UpFlag}：传输区跳关会强制置位（asm:12322）。 */
+        public final boolean hidden1UpFlag;
+
+        public AreaChange(int world, int stage, int areaPointer, int entrancePage,
+                          int altEntranceControl, boolean hidden1UpFlag) {
+            this.world = world;
+            this.stage = stage;
+            this.areaPointer = areaPointer;
+            this.entrancePage = entrancePage & 0x1f;
+            this.altEntranceControl = altEntranceControl & 0x03;
+            this.hidden1UpFlag = hidden1UpFlag;
+        }
+
+        @Override
+        public String toString() {
+            return "AreaChange{" + world + "-" + stage + " ptr=$"
+                    + Integer.toHexString(areaPointer) + " page=" + entrancePage
+                    + " alt=" + altEntranceControl + "}";
+        }
+    }
 
     /**
      * 通关演出阶段，照 asm:5811 {@code FlagpoleSlide} / asm:5826 {@code PlayerEndLevel}。
@@ -570,7 +691,8 @@ public class World {
      * 由对象索引 39 的 {@code ScrollLockObject_Warp} 设定（asm:3567-3577），
      * 之后 {@code VerticalPipeEntry}（asm:5689）靠它把竖管走成「传输管」而非普通进管。
      */
-    private int warpZoneControl;
+    /** 原版 {@code WarpZoneControl}（$06d6）。包内可见：{@link SelfTest} 直接置位验管道分支。 */
+    int warpZoneControl;
 
     /** 已触发过的传输区入口前缀计数（{@link Level#warpZoneColumns()} 按对象流原序），每处只触发一次。 */
     private int warpZonesTriggered;
@@ -637,8 +759,8 @@ public class World {
 
     /**
      * 玩家出生横坐标表，asm:2816-2818 {@code PlayerStarting_X_Pos}。
-     * 原版按 {@code AltEntranceControl} 取下标（asm:2851-2857）；本项目尚未实现
-     * 管道/垂直进入等替代入口，恒取 0 → $28（40px）。
+     * 下标就是 {@code AltEntranceControl}（asm:2851-2857）：常规进入取 0 → $28，
+     * 竖管换区取 1 → $18，横管/藤取 2 → $38。
      */
     private static final int[] PLAYER_START_X = {0x28, 0x18, 0x38, 0x28};
 
@@ -659,13 +781,39 @@ public class World {
      *                         落了块，标志即视为已被吃掉，{@link #hidden1UpFlag} 归零。
      */
     public World(Level level, boolean pendingHidden1Up) {
+        this(level, pendingHidden1Up, 0, 0);
+    }
+
+    /**
+     * 带「替代进入」的构造：管道换区后按 {@code AltEntranceControl} 摆位并从管里升出来。
+     *
+     * @param altEntranceControl 原版 {@code AltEntranceControl}（$0752），0 = 常规进入
+     * @param entrancePage       原版 {@code EntrancePage}，换区后从这一屏开始
+     */
+    public World(Level level, boolean pendingHidden1Up, int altEntranceControl, int entrancePage) {
         this.level = level;
         this.tileMap = level.tileMap();
         this.camera = new Camera(level.scrollLockType(), level.scrollLockColumns());
         this.player = new Player();
         this.hidden1UpFlag = pendingHidden1Up && !level.hasHidden1UpBlock();
+        this.altEntranceControl = altEntranceControl & 0x03;
+        this.entrancePage = entrancePage & 0x1f;
+        this.areaPointer = level.areaPointer() >= 0
+                ? level.areaPointer()
+                : LevelLoader.areaPointer(level.world(), level.stage());
         placePlayerAtStart(level.playerEntrance());
-        this.enemySpawner = new EnemySpawner(enemyData(level), level.world());
+        if (this.altEntranceControl != 0) {
+            // asm:2669-2673 InitializeArea：AltEntranceControl 非零时用 EntrancePage 当起始屏，
+            // 为零时用 HalfwayPage（关卡刚开始时为 0，故不必单独处理）。
+            camera.setLeftBound(this.entrancePage << 8);
+            // asm:5494 PlayerEntrance：换区后先进场过场（从管里升出来），再交还常规控制。
+            gameEngineSubroutine = SUB_PLAYER_ENTRANCE;
+        }
+        // worldNumber 要 0 基：asm:8030-8033 拿它与行 $0e 第三字节的高 3 位比，
+        // 原版那个比较对着的是 WorldNumber（1-1 时为 0）。此前传的是 1 基的
+        // level.world()，于是世界 1 永远采纳不到本世界的行 $0e——奖励区「从哪来回哪去」
+        // 的指针因此对不上，管道换区会把玩家原地重载（$25 → $25）。
+        this.enemySpawner = new EnemySpawner(enemyData(level), level.world() - 1);
         this.frenzy = new Frenzy(level.frenzySchedule());
         this.timeLeft = level.timeLimit();
         spawnPiranhaPlants(level);
@@ -697,12 +845,20 @@ public class World {
      * 并且卡在天空里落不下来——这一条是「画面完全不像原版」的直接原因之一。
      */
     private void placePlayerAtStart(int entranceCtrl) {
-        int col = PLAYER_START_X[0];
-        int row = (entranceCtrl >= 0 && entranceCtrl < PLAYER_START_Y.length)
-                ? PLAYER_START_Y[entranceCtrl]
-                : PLAYER_START_Y[0];
-        player.x = Fixed.of(col, 0);
+        int alt = altEntranceControl & 0x03;
+        // asm:2851-2855：X 的下标恒取 AltEntranceControl；进入方式为 0/1 时 Y 的下标取
+        // PlayerEntranceCtrl，否则改用 AltYPosOffset-2,y（2 → $08 从管里升起，3 → $00 从藤上下来）。
+        int row = (alt == 0 || alt == 1)
+                ? PLAYER_START_Y[clampIndex(entranceCtrl, PLAYER_START_Y.length)]
+                : PLAYER_START_Y[ALT_Y_POS_OFFSET[alt - 2]];
+        // asm:2669-2673：起始屏只对替代进入有效（常规进入恒为 HalfwayPage）。
+        int page = (alt == 0) ? 0 : entrancePage;
+        player.x = Fixed.of((page << 8) + PLAYER_START_X[alt], 0);
         player.y = Fixed.of(row, 0);
+    }
+
+    private static int clampIndex(int idx, int len) {
+        return (idx >= 0 && idx < len) ? idx : 0;
     }
 
     /** 每个可进入竖管上的食人花；1-1 不长（asm:3851-3853）。 */
@@ -786,6 +942,9 @@ public class World {
         }
         // 2. 玩家状态机推进（物理积分 → 碰撞解算 → 状态转移）
         stepPlayer();
+        // 2.5 管道进入与换区（asm:12271 HandlePipeEntry / asm:5684 VerticalPipeEntry /
+        //     asm:5706 SideExitPipeEntry / asm:5494 PlayerEntrance）
+        stepPipeEntry();
         // 1.7 asm:5625 PlayerHole：掉出屏幕下沿即判死（否则会无限下落）
         checkHoleDeath();
         // 3. 摄像机跟随与锁屏
@@ -974,6 +1133,14 @@ public class World {
     }
 
     protected void stepPlayer() {
+        if (gameEngineSubroutine == SUB_VERTICAL_PIPE_ENTRY
+                || gameEngineSubroutine == SUB_SIDE_PIPE_ENTRY
+                || gameEngineSubroutine == SUB_PLAYER_ENTRANCE) {
+            // 管道过场期间不跑常规物理：原版这几种状态下压根不进 PlayerCtrlRoutine
+            // （asm:5479 的跳转表直接指向 VerticalPipeEntry / SideExitPipeEntry / PlayerEntrance），
+            // 位置由 stepPipeEntry 每帧挪一点，写成「物理照跑」会被重力抢先拉下去。
+            return;
+        }
         if (exitPhase == ExitPhase.SLIDE) {
             // 滑杆期间位置由 stepLevelExit 逐帧驱动（asm:5811 FlagpoleSlide），
             // 这一帧不跑常规物理，否则下坠与重力会互相打断。
@@ -3273,7 +3440,213 @@ public class World {
     }
 
     /** asm:5625 PlayerHole：掉出屏幕下沿直接进死亡流程（身体已在下落，不再上弹）。 */
+    /**
+     * 管道进入与换区，照 asm:12271 {@code HandlePipeEntry} / asm:5684 {@code VerticalPipeEntry}
+     * / asm:5706 {@code SideExitPipeEntry} / asm:5494 {@code PlayerEntrance}。
+     *
+     * <p>四个子程序号各管一段：
+     * <ul>
+     *   <li>{@link #SUB_PLAYER_CTRL} 帧才做「能不能进管」的检测（按下键 / 撞到横管口）；</li>
+     *   <li>{@link #SUB_VERTICAL_PIPE_ENTRY} 下钻 1px/帧，{@code ChangeAreaTimer} 尽即换区；</li>
+     *   <li>{@link #SUB_SIDE_PIPE_ENTRY} 横移进管口，计时更长的 {@code ChangeAreaTimer} 尽即换区；</li>
+     *   <li>{@link #SUB_PLAYER_ENTRANCE} 换区后的过场：从管里升上来再交还控制。</li>
+     * </ul>
+     *
+     * <p>换区不在本类内完成：只把目标算进 {@link #pendingAreaChange}，由 UI 层重建 World。
+     * 这与 {@link #areaComplete} 的分工一致，理由见 {@code stepNextArea} 注释。
+     */
+    protected void stepPipeEntry() {
+        if (pendingAreaChange != null) {
+            return;      // 已挂换区请求：本世界不再跑管道逻辑，等 UI 层换对象
+        }
+        syncAreaPointer();
+        switch (gameEngineSubroutine) {
+            case SUB_VERTICAL_PIPE_ENTRY -> stepVerticalPipeEntry();
+            case SUB_SIDE_PIPE_ENTRY -> stepSidePipeEntry();
+            case SUB_PLAYER_ENTRANCE -> stepPlayerEntrance();
+            default -> {
+                if (gameEngineSubroutine == SUB_PLAYER_CTRL) {
+                    checkPipeEntry();
+                    checkSidePipeEntry();
+                }
+            }
+        }
+    }
+
+    /**
+     * 把行 $0e 写下的 {@code AreaPointer} / {@code EntrancePage} 同步进来，照 asm:8022-8040。
+     *
+     * <p>奖励区「从哪来回哪去」全靠这一步：原版 {@code ParseRow0e} 直接改写两个全局变量，
+     * 奖励区自己的敌人流里就写着回主区的指针与页号，换区代码不需要知道「这是奖励区」。
+     */
+    private void syncAreaPointer() {
+        int ptr = enemySpawner.areaPointer();
+        if (ptr >= 0) {
+            areaPointer = ptr;
+        }
+        int page = enemySpawner.entrancePage();
+        if (page >= 0) {
+            entrancePage = page & 0x1f;
+        }
+    }
+
+    /**
+     * 竖管入口检测，照 asm:12271-12283 {@code HandlePipeEntry}。
+     *
+     * <p>原版判的是「按下键 + 双脚所在 metatile 右边 {@code $11}、左边 {@code $10}」，
+     * 这两个值只出现在<b>可进入</b>的竖管管口（{@code VerticalPipe} 的 {@code IDX_PIPE_WARP} 档），
+     * 所以装饰管踩上去按 ↓ 不会有反应。
+     */
+    private void checkPipeEntry() {
+        if (!currentInput.down || player.playerState != Player.STATE_GROUND) {
+            return;
+        }
+        if (player.footRightTile != PIPE_METATILE_RIGHT || player.footLeftTile != PIPE_METATILE_LEFT) {
+            return;
+        }
+        changeAreaTimer = PIPE_ENTRY_TIMER;
+        gameEngineSubroutine = SUB_VERTICAL_PIPE_ENTRY;
+        emit(Event.Type.SOUND, "pipedown");            // asm:12283 Sfx_PipeDown_Injury
+        if (warpZoneControl != 0) {
+            // asm:12285-12327 WarpZoneObject：传输区的管按玩家 X 选目标世界，直接跳关。
+            applyWarpZone();
+        }
+    }
+
+    /**
+     * 传输区选关，照 asm:12285-12327 {@code WarpZoneObject}。
+     *
+     * <p>{@code WarpZoneControl} 低 2 位 ×4 得表内行偏移，再看玩家 X：
+     * {@code <$60} 左管、{@code $60-$9f} 中管、{@code ≥$a0} 右管。
+     * 世界 1 那一行是 {@code $04,$03,$02}，减一即 4 / 3 / 2 → 1-2 的左管去 4-1。
+     *
+     * <p><b>已知偏离</b>：{@code $24} 是「minus world」（表里的数据残留），
+     * 本工程世界号只有 1-8，取到表外的值就当这根管不通（原版会跳到 $24 世界）。
+     */
+    private void applyWarpZone() {
+        int idx = ((warpZoneControl & 0x03) << 2);     // asm:12289-12292 asl asl
+        int px = Fixed.px(player.x);
+        if (px >= 0x60) {
+            idx++;                                     // asm:12300-12306
+        }
+        if (px >= 0xa0) {
+            idx++;
+        }
+        int world = WARP_ZONE_NUMBERS[idx];            // asm:12310-12311
+        if (world < 1 || world > 8) {
+            return;
+        }
+        // asm:12312-12317：目标世界的第一个区 = FindAreaPointer(world, 0)。
+        int ptr = LevelLoader.areaPointer(world, 1);
+        warpTarget = new AreaChange(world, 1, ptr, 0, 0, true);   // asm:12318-12326
+    }
+
+    /**
+     * 横管入口检测：消费 {@link Player#sidePipeTx}（由侧面碰撞写入），照 asm:12088-12124。
+     *
+     * <p>计时器有两个档：相机停在首屏时 {@code $a0}，否则 {@code $34}；
+     * 玩家 X 低半字节为 0 时<b>不改</b>计时器（asm:12121-12123），原版靠这一条让人停在管口正中间。
+     */
+    private void checkSidePipeEntry() {
+        if (player.sidePipeTy < 0) {
+            return;
+        }
+        player.sidePipeTx = -1;
+        player.sidePipeTy = -1;
+        if ((Fixed.px(player.x) & 0x0f) != 0) {
+            int idx = (camera.leftBound() >>> 8) == 0 ? 0 : 1;
+            changeAreaTimer = AREA_CHANGE_TIMER_DATA[idx];
+        }
+        gameEngineSubroutine = SUB_SIDE_PIPE_ENTRY;    // asm:12125-12132
+        emit(Event.Type.SOUND, "pipedown");
+    }
+
+    /** 竖管下钻，照 asm:5684-5706 {@code VerticalPipeEntry}。 */
+    private void stepVerticalPipeEntry() {
+        player.y += Fixed.PIXEL;                       // asm:5685-5686 MovePlayerYAxis(1)：向下 1px/帧
+        changeAreaTimer--;                             // asm:5709
+        if (changeAreaTimer == 0) {
+            // asm:5688-5696：默认 0（传输区），非传输区先给 1，城堡关再给 2。
+            int mode = 0;
+            if (warpZoneControl == 0) {
+                mode = (level.areaType() == AreaAddress.TYPE_CASTLE) ? 2 : 1;
+            }
+            changeArea(mode);
+        }
+    }
+
+    /** 横管进入，照 asm:5706-5730 {@code SideExitPipeEntry} + {@code EnterSidePipe}。 */
+    private void stepSidePipeEntry() {
+        if ((Fixed.px(player.x) & 0x0f) != 0) {
+            // asm:5718-5721：Player_X_Speed = $08，速度单位是 1/16 像素，即 0.5 像素/帧。
+            player.x += 8;
+        }
+        player.vx = 0;
+        player.facingDir = 1;                          // 朝右
+        changeAreaTimer--;                             // asm:5709-5711
+        if (changeAreaTimer == 0) {
+            changeArea(2);                             // asm:5711-5712
+        }
+    }
+
+    /**
+     * 换区后的入场过场，照 asm:5494-5523 {@code PlayerEntrance} 的 {@code EntrMode2}。
+     *
+     * <p>只有 {@code AltEntranceControl == 2}（从横管出来）才有升起的动画：
+     * 起点 Y 是 {@code PlayerStarting_Y_Pos[$08] = $f0}，每帧上移 1px，
+     * 升到 Y &lt; {@code $91} 才交还常规控制。其余进入方式当帧就交还。
+     */
+    private void stepPlayerEntrance() {
+        if (altEntranceControl != 2) {
+            gameEngineSubroutine = SUB_PLAYER_CTRL;    // asm:5497-5505：其余模式直接进常规范畴
+            return;
+        }
+        player.y -= Fixed.PIXEL;                       // asm:5519 MovePlayerYAxis($ff)：向上 1px/帧
+        if (Fixed.px(player.y) < PLAYER_ENTRANCE_RISE_LIMIT) {
+            gameEngineSubroutine = SUB_PLAYER_CTRL;    // asm:5520-5522 PlayerRdy
+        }
+    }
+
+    /**
+     * 挂上换区请求，照 asm:5709-5717 {@code ChgAreaPipe/ChgAreaMode}。
+     *
+     * @param mode 原版写入 {@code AltEntranceControl} 的值：0 传输区、1 竖管、2 横管教/藤
+     */
+    private void changeArea(int mode) {
+        int targetWorld;
+        int targetStage;
+        int targetPointer;
+        int targetPage;
+        boolean targetFlag;
+        if (mode == 0) {
+            if (warpTarget == null) {
+                // 表里取到的世界号不在 1-8（minus world），当作这根管不通。
+                gameEngineSubroutine = SUB_PLAYER_CTRL;
+                return;
+            }
+            targetWorld = warpTarget.world;
+            targetStage = warpTarget.stage;
+            targetPointer = warpTarget.areaPointer;
+            targetPage = 0;
+            targetFlag = true;                         // asm:12322 inc Hidden1UpFlag
+        } else {
+            targetWorld = level.world();
+            targetStage = level.stage();
+            targetPointer = areaPointer;               // 行 $0e 最后写入的值
+            targetPage = entrancePage;
+            targetFlag = hidden1UpFlag;
+        }
+        pendingAreaChange = new AreaChange(targetWorld, targetStage, targetPointer,
+                targetPage, mode, targetFlag);
+    }
+
     private void checkHoleDeath() {
+        if (gameEngineSubroutine == SUB_PLAYER_ENTRANCE) {
+            // 原版掉坑判定 PlayerHole（asm:5625）只在 PlayerCtrlRoutine 尾部可达
+            // （asm:5610-5625 的几条 bcc/beq 都在那个例程里），子程序 $07 根本走不到；
+            // 本移植的 checkHoleDeath 在 step() 里无条件调用，所以在换区过场期间显式跳过。
+            return;
+        }
         if (player.life != Player.Life.ALIVE || !playerBelowScreen()) {
             return;
         }
@@ -3381,7 +3754,7 @@ public class World {
 
         camera = new Camera(level.scrollLockType(), level.scrollLockColumns());
         camera.setLeftBound(startPage << 8);
-        enemySpawner = new EnemySpawner(enemyData(level), level.world());
+        enemySpawner = new EnemySpawner(enemyData(level), level.world() - 1);
         // 疯狂子系统带状态（队列/计时器/纵向去重位），复活必须整体重建，
         // 否则上一轮残留的队列会在出生点立刻吐一条敌人。
         frenzy = new Frenzy(level.frenzySchedule());
@@ -3427,6 +3800,10 @@ public class World {
      * <p>这条比较是<b>必需</b>的：没越过半程点就死，必须从头来，否则玩家可以靠自杀跳过前半段。
      */
     private int halfwayStartPage() {
+        if (altEntranceControl != 0) {
+            // asm:2669-2673：换区进来的区没有半程点，重来就用换区时的 EntrancePage。
+            return entrancePage;
+        }
         int half = LevelLoader.halfwayPage(level.world(), level.stage());
         if (half == 0) {
             return 0;                                  // 世界 8、城堡关：无半程点

@@ -102,13 +102,31 @@ public final class LevelLoader {
      *                  对象整块不落下（asm:4173-4177），玩家既看不见也撞不到。
      */
     public static Level load(int world, int stage, boolean hidden1Up) {
-        int ptr = areaPointer(world, stage);
-        int type = AreaAddress.areaType(ptr);
-        byte[] area = LevelData.LEVELS[AreaAddress.levelIndex(ptr)].clone();
-        byte[] enemy = LevelData.ENEMY[AreaAddress.enemyIndex(ptr)].clone();
+        return loadByPointer(world - 1, areaPointer(world, stage), stage, hidden1Up);
+    }
+
+    /**
+     * 按原版 {@code AreaPointer} 加载一个区，供管道换区使用。
+     *
+     * <p>出处 asm:5711-5717 {@code ChgAreaMode}：换区时只是把
+     * {@code AltEntranceControl} 置成进入方式、然后让主循环按<b>当前</b>
+     * {@code AreaPointer} 重新解压关卡——那一字节由对象流的行 $0e 改写（asm:8022-8040）。
+     * 所以奖励区「从哪来回哪去」不是特例代码，而是奖励区自己的对象流里写着回主区的指针。
+     *
+     * @param worldNumber 0 基世界号（原版 {@code WorldNumber}）
+     * @param areaPointer 目标区编号：d6-d5 区域类型，低 5 位区序号
+     * @param stage       这个 Level 记成第几关：奖励区沿用来源关的 stage，
+     *                    这样半程点表、命数显示、区域配乐都与原版同源
+     * @param hidden1Up   原版 {@code Hidden1UpFlag} 是否非零
+     */
+    public static Level loadByPointer(int worldNumber, int areaPointer, int stage,
+                                      boolean hidden1Up) {
+        int type = AreaAddress.areaType(areaPointer);
+        byte[] area = LevelData.LEVELS[AreaAddress.levelIndex(areaPointer)].clone();
+        byte[] enemy = LevelData.ENEMY[AreaAddress.enemyIndex(areaPointer)].clone();
 
         AreaDecoder.Result r = AreaDecoder.decode(area, type, hidden1Up);
-        return new Level(world, stage, backgroundOf(type),
+        return new Level(worldNumber + 1, stage, backgroundOf(type),
                 Camera.ScrollLock.NONE,
                 type == 3 ? Level.Exit.AXE : Level.Exit.FLAGPOLE,
                 false,
@@ -123,7 +141,8 @@ public final class LevelLoader {
                 r.frenzySchedule,
                 r.warpZoneColumns,
                 r.loopColumns,
-                type);
+                type,
+                areaPointer);
     }
 
     /** 全部 32 关。 */

@@ -50,6 +50,7 @@ public final class SelfTest {
         frenzy();
         vine();
         warpZone();
+        pipeAreaChange();
         loopCommand();
         firebar();
         hammerBro();
@@ -942,14 +943,19 @@ public final class SelfTest {
         Asserts.eq("x64 隐藏 1-up", m.tileAt(64, 6), 0x60);
 
         // ---- 管道：宽 2 列，高度 2/3/4/4/2/2 ----
-        Asserts.eq("x28 管道顶（装饰管）", m.tileAt(28, 9), 0x12);
-        Asserts.eq("x28 管道身", m.tileAt(28, 10), 0x14);
+        // 两列的 metatile 必须不同：左列是「左半」、右列是「右半」（asm:3857 用
+        // AreaObjectLength 作 VerticalPipeData 的下标，第一列 1、第二列 0）。
+        Asserts.eq("x28 管道顶（装饰管左半）", m.tileAt(28, 9), 0x12);
+        Asserts.eq("x28 管道身（左半）", m.tileAt(28, 10), 0x14);
         Asserts.eq("x28 管道上沿为空", m.tileAt(28, 8), 0);
-        Asserts.eq("x29 管道第二列", m.tileAt(29, 9), 0x12);
+        Asserts.eq("x29 管道第二列（装饰管右半）", m.tileAt(29, 9), 0x13);
+        Asserts.eq("x29 管道身（右半）", m.tileAt(29, 10), 0x15);
         Asserts.eq("x30 管道只有两列宽", m.tileAt(30, 9), 0);
         Asserts.eq("x38 管道 3 格高", m.tileAt(38, 8), 0x12);
         Asserts.eq("x46 管道 4 格高", m.tileAt(46, 7), 0x12);
-        Asserts.eq("x57 可进入管道顶", m.tileAt(57, 7), 0x10);
+        Asserts.eq("x57 可进入管道顶（左半 $10）", m.tileAt(57, 7), 0x10);
+        Asserts.eq("x58 可进入管道顶（右半 $11）", m.tileAt(58, 7), 0x11);
+        Asserts.eq("x58 可进入管管身（右半 $15）", m.tileAt(58, 8), 0x15);
         Asserts.eq("x179 末段管道 2 格高", m.tileAt(179, 9), 0x12);
 
         // ---- 金字塔与楼梯（ColumnOfSolidBlocks / StaircaseObject）----
@@ -5750,6 +5756,177 @@ public final class SelfTest {
         wo.stepWarpZones();
         return wo.warpZoneControl();
     }
+
+    /**
+     * 管道换区（A13）：竖管下钻 → 奖励区 → 横管出管 → 回到主区，以及传输区竖管跳关。
+     *
+     * <p><b>这条链完全由关卡数据驱动，不是本工程编的</b>：
+     * <ol>
+     *   <li>1-1 的敌人/对象流（{@code E_GroundArea6}，asm:4612）首三字节
+     *       {@code 1e c2 00} 是一条行 $0e，把 {@code AreaPointer} 改成 {@code $c2}、
+     *       {@code EntrancePage} 改成 0（asm:8013-8035 ParseRow0e）；</li>
+     *   <li>{@code $c2} 落到 {@code L_UndergroundArea3}（asm:5228，表头注释原文
+     *       "underground bonus rooms area used in many levels"），它自己的流首三字节是
+     *       {@code 1e a5 0a} → 世界 1 的出管指针 {@code $a5}、页号 10；</li>
+     *   <li>{@code $a5} 与 1-1 自己的 {@code $25} 只差 d7/d5，落到的都是
+     *       {@code AreaDataHOffsets[1] + 5 = 8}——「从哪进来，回哪去」靠的就是这个别名。</li>
+     * </ol>
+     */
+    private static void pipeAreaChange() {
+        System.out.println("[World] 管道换区：竖管下钻 / 奖励区 / 横管出管 / 传输区");
+
+        // ① 指针别名：$c2 → 地下第 3 区；$a5 与 $25 同指一份关卡数据
+        Asserts.eq("$c2 落到地下第 3 区（levelIndex 27）", AreaAddress.levelIndex(0xc2), 27);
+        Asserts.eq("回程 $a5 与 1-1 的 $25 同区",
+                AreaAddress.levelIndex(0xa5), AreaAddress.levelIndex(0x25));
+
+        // ② 1-1 载入后行 $0e 生效（世界号必须是 0 基，否则 $1e 这条永远匹配不上）
+        World w11 = new World(LevelLoader.load(1, 1, false), false);
+        for (int i = 0; i < 3; i++) {
+            w11.step(Input.NONE);
+        }
+        Asserts.eq("1-1 行 $0e 把 AreaPointer 改成 $c2", w11.areaPointer, 0xc2);
+        Asserts.eq("1-1 行 $0e 把 EntrancePage 改成 0", w11.entrancePage, 0);
+
+        // ③ 站到 col 57 的管口上按 ↓（双脚 metatile 必须正好是 $10/$11）
+        World down = new World(LevelLoader.load(1, 1, false), false);
+        down.player.x = Fixed.of(916, 0);                 // 左脚落 col 57、右脚落 col 58
+        down.player.y = Fixed.of(60, 0);
+        for (int i = 0; i < 40; i++) {
+            down.step(Input.NONE);
+        }
+        Asserts.eq("管口左脚 metatile $10", down.player.footLeftTile, 0x10);
+        Asserts.eq("管口右脚 metatile $11", down.player.footRightTile, 0x11);
+        int yBefore = Fixed.px(down.player.y);
+        down.step(DOWN);
+        Asserts.eq("按 ↓ 进竖管子程序 $03", down.gameEngineSubroutine,
+                World.SUB_VERTICAL_PIPE_ENTRY);
+        Asserts.eq("竖管计时器 $30", down.changeAreaTimer, 0x30);
+        // asm:12100 EnterVerticalPipe 只置计时器与子程序，本帧的位移已经走完；
+        // 下沉从下一帧的 VerticalPipeEntry（asm:5684）开始，每帧 1px。
+        Asserts.eq("进管当帧不移动", Fixed.px(down.player.y), yBefore);
+        down.step(DOWN);
+        Asserts.eq("过场里每帧下沉 1px", Fixed.px(down.player.y), yBefore + 1);
+        Asserts.eq("计时器每帧减 1", down.changeAreaTimer, 0x2f);
+        Asserts.eq("过场里不走常规物理（不下落加速）", down.player.vy, 0);
+        for (int i = 0; i < 60 && down.pendingAreaChange == null; i++) {
+            down.step(DOWN);
+        }
+        Asserts.that("钻完 48 帧挂上换区请求", down.pendingAreaChange != null,
+                "pending=" + down.pendingAreaChange);
+        Asserts.eq("目标指针 $c2", down.pendingAreaChange.areaPointer, 0xc2);
+        Asserts.eq("目标页号 0", down.pendingAreaChange.entrancePage, 0);
+        Asserts.eq("竖管进入方式 alt=1", down.pendingAreaChange.altEntranceControl, 1);
+        Asserts.eq("目标世界沿用 1", down.pendingAreaChange.world, 1);
+
+        // ④ 装饰管（管口 $12/$13）按 ↓ 不换区：1-1 的 col 28 是装饰管
+        World deco = new World(LevelLoader.load(1, 1, false), false);
+        deco.player.x = Fixed.of(28 * 16 + 4, 0);
+        deco.player.y = Fixed.of(60, 0);
+        for (int i = 0; i < 40; i++) {
+            deco.step(Input.NONE);
+        }
+        Asserts.eq("装饰管管口 metatile $12/$13", deco.player.footLeftTile, 0x12);
+        deco.step(DOWN);
+        Asserts.eq("装饰管按 ↓ 不进管子程序", deco.gameEngineSubroutine, World.SUB_PLAYER_CTRL);
+        Asserts.eq("装饰管不设计时器", deco.changeAreaTimer, 0);
+
+        // ⑤ 换区落地：alt=1 在当帧就交还常规控制，玩家从屏顶 $20 掉进奖励区
+        World bonus = new World(LevelLoader.loadByPointer(0, 0xc2, 1, false), false, 1, 0);
+        Asserts.eq("奖励区起始屏 = EntrancePage", bonus.camera.leftBound(), 0);
+        Asserts.eq("竖管进入的出生 X = $18", Fixed.px(bonus.player.x), 0x18);
+        Asserts.eq("竖管进入的出生 Y = $20", Fixed.px(bonus.player.y), 0x20);
+        Asserts.eq("换区后先进 PlayerEntrance", bonus.gameEngineSubroutine,
+                World.SUB_PLAYER_ENTRANCE);
+        bonus.step(Input.NONE);
+        Asserts.eq("alt=1 当帧交还控制（asm:5497-5505）", bonus.gameEngineSubroutine,
+                World.SUB_PLAYER_CTRL);
+        for (int i = 0; i < 120; i++) {
+            bonus.step(Input.NONE);
+        }
+        Asserts.eq("掉到奖励区地面 y=176", Fixed.px(bonus.player.y), 176);
+        Asserts.eq("奖励区解析出自己的回程指针 $a5", bonus.areaPointer, 0xa5);
+        Asserts.eq("回程页号 10", bonus.entrancePage, 10);
+        Asserts.that("奖励区里没被误判掉坑", bonus.player.life == Player.Life.ALIVE,
+                "life=" + bonus.player.life);
+
+        // ⑥ 走到横管口（$1f/$6c）换区：相机在首屏 → 计时器取 $a0 那一档
+        World side = new World(LevelLoader.loadByPointer(0, 0xc2, 1, false), false, 1, 0);
+        side.player.x = Fixed.of(176, 0);                  // 站在平台右边空地上（列 11）
+        side.player.y = Fixed.of(176, 0);
+        for (int i = 0; i < 20; i++) {
+            side.step(Input.NONE);
+        }
+        int f = 0;
+        while (side.gameEngineSubroutine != World.SUB_SIDE_PIPE_ENTRY && f < 200) {
+            side.step(RIGHT);
+            f++;
+        }
+        Asserts.eq("撞到横管口进子程序 $02", side.gameEngineSubroutine,
+                World.SUB_SIDE_PIPE_ENTRY);
+        Asserts.eq("相机停在首屏 → 换区计时器 $a0", side.changeAreaTimer, 0xa0);
+        while (side.pendingAreaChange == null && f < 400) {
+            side.step(RIGHT);
+            f++;
+        }
+        Asserts.that("横管换区请求", side.pendingAreaChange != null,
+                "pending=" + side.pendingAreaChange);
+        Asserts.eq("横管进入方式 alt=2", side.pendingAreaChange.altEntranceControl, 2);
+        Asserts.eq("横管目标 = 1-1 的数据（$a5）", side.pendingAreaChange.areaPointer, 0xa5);
+        Asserts.eq("横管目标页 10", side.pendingAreaChange.entrancePage, 10);
+
+        // ⑦ 回到 1-1：相机落在第 10 屏，从 $f0 一帧 1px 升到 $90 再交还控制
+        World.AreaChange ch = side.pendingAreaChange;
+        World back = new World(
+                LevelLoader.loadByPointer(ch.world - 1, ch.areaPointer, ch.stage, ch.hidden1UpFlag),
+                ch.hidden1UpFlag, ch.altEntranceControl, ch.entrancePage);
+        Asserts.eq("回程世界 1", ch.world, 1);
+        Asserts.eq("回程相机落在第 10 屏", back.camera.leftBound(), 10 << 8);
+        Asserts.eq("横管出来的出生 X = 页 10 + $38", Fixed.px(back.player.x), (10 << 8) + 0x38);
+        Asserts.eq("横管出来的出生 Y = $f0", Fixed.px(back.player.y), 0xf0);
+        int rise = 0;
+        while (back.gameEngineSubroutine == World.SUB_PLAYER_ENTRANCE && rise < 300) {
+            back.step(Input.NONE);
+            rise++;
+        }
+        Asserts.eq("升起帧数 = $f0 - $90", rise, 0x60);
+        Asserts.eq("升到 $90 交还控制", Fixed.px(back.player.y), 0x90);
+        Asserts.that("升起期间不判掉坑", back.player.life == Player.Life.ALIVE,
+                "life=" + back.player.life);
+        // 落点就在 1-1 第 10 屏那根横管口里（col 163 的 $05/$06 是管口）
+        Asserts.eq("回程落点站在管口 metatile 上",
+                back.tileMap.tileAt((Fixed.px(back.player.x) >> 4), 9), 0x12);
+
+        // ⑧ 传输区竖管：WarpZoneControl≠0 时不换区，直接跳到目标世界第 1 关
+        World warp = new World(LevelLoader.load(1, 1, false), false);
+        warp.player.x = Fixed.of(916, 0);
+        warp.player.y = Fixed.of(60, 0);
+        for (int i = 0; i < 40; i++) {
+            warp.step(Input.NONE);
+        }
+        warp.warpZoneControl = 0x04;                       // 1-2 的传输区
+        warp.step(DOWN);
+        Asserts.eq("传输区竖管仍走子程序 $03", warp.gameEngineSubroutine,
+                World.SUB_VERTICAL_PIPE_ENTRY);
+        for (int i = 0; i < 60 && warp.pendingAreaChange == null; i++) {
+            warp.step(DOWN);
+        }
+        Asserts.that("传输区换区请求", warp.pendingAreaChange != null,
+                "pending=" + warp.pendingAreaChange);
+        Asserts.eq("右侧管 → 世界 2（WarpZoneNumbers 世界 1 行第 3 个）",
+                warp.pendingAreaChange.world, 2);
+        Asserts.eq("跳到目标世界第 1 关", warp.pendingAreaChange.stage, 1);
+        Asserts.eq("传输区用常规进入 alt=0", warp.pendingAreaChange.altEntranceControl, 0);
+        Asserts.eq("传输区目标指针 = 目标关自己的", warp.pendingAreaChange.areaPointer,
+                LevelLoader.areaPointer(2, 1));
+        Asserts.that("传输区强制置 Hidden1UpFlag（asm:12322）",
+                warp.pendingAreaChange.hidden1UpFlag, "flag=" + warp.pendingAreaChange.hidden1UpFlag);
+    }
+
+    private static final Input DOWN =
+            new Input(false, false, false, true, false, false);
+    private static final Input RIGHT =
+            new Input(false, true, false, false, false, false);
 
     /**
      * 造一个「藤砖在图里 + 空对象流」的世界：第 4 列第 3 行放指定 metatile。

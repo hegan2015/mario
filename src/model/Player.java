@@ -205,6 +205,27 @@ public final class Player {
     public int sideCollisionTimer;
 
     /**
+     * 本帧侧面撞到的横管下口所在列 / 行（-1 = 未撞），照 asm:12088-12092 {@code PipeDwnS}。
+     *
+     * <p>原版这里是<b>就地</b>写 {@code ChangeAreaTimer} 与 {@code GameEngineSubroutine}；
+     * 计时器要读相机页、换区要重建世界，两件事都只有 {@link World} 做得了，
+     * 所以这里只记坐标，由 {@code World.checkSidePipeEntry} 消费后清零。
+     */
+    public int sidePipeTx = -1;
+    /** 见 {@link #sidePipeTx}。 */
+    public int sidePipeTy = -1;
+
+    /**
+     * 本帧左右脚所在 metatile，照 asm:11982-11992 的 {@code $00}/{@code $01}。
+     *
+     * <p>{@code HandlePipeEntry}（asm:12275-12278）判的就是这两个值等不等于
+     * {@code $11}/{@code $10}——只有可进入竖管的管口才会同时出现这一对。
+     */
+    public int footLeftTile;
+    /** 见 {@link #footLeftTile}。 */
+    public int footRightTile;
+
+    /**
      * 原版 {@code Player_CollisionBits} 的方向位。
      *
      * <p><b>口径</b>：位为 <b>1 = 该方向畅通</b>，0 = 被挡住（同 asm:11924 初始化的 $ff）。
@@ -1006,6 +1027,8 @@ public final class Player {
         }
         checkCoinTile(map, adder + 1);      // asm:11982 左脚
         checkCoinTile(map, adder + 2);      // asm:11992 右脚
+        footLeftTile = probeTile(map, adder + 1);      // asm:11982 $00
+        footRightTile = probeTile(map, adder + 2);     // asm:11992 $01
         TileMap.Collision leftFoot = probe(map, adder + 1);
         TileMap.Collision rightFoot = probe(map, adder + 2);
         boolean leftSolid = standsOn(leftFoot);
@@ -1072,9 +1095,38 @@ public final class Player {
             if (c == TileMap.Collision.PASSABLE || c == TileMap.Collision.ONEWAY) {
                 continue;      // 单向平台不挡侧面，否则会撞在平台边缘过不去
             }
+            if (trySidePipeEntry(map, adder + i)) {
+                return;        // 横管口：交给换区，不再挡人
+            }
             impedePlayerMove();
             return;
         }
+    }
+
+    /**
+     * 侧面探点撞到横管下口就记下位置，照 asm:12082-12092。
+     *
+     * <p>三个条件缺一不可：{@code Player_State == 0}（站在地面）、
+     * {@code PlayerFacingDir == 1}（朝右）、metatile 是横管下口 {@code $6c}（水下）或 {@code $1f}。
+     * 命中后原版跳 {@code PipeDwnS}，<b>不再</b> {@code ImpedePlayerMove}——
+     * 挡人的话玩家永远进不了管口，只会在管前贴着。
+     *
+     * <p>横管<b>上</b>口（{@code $1c}/{@code $6b}）在 asm:12040-12041 被显式放行，
+     * 本工程把上口三格定为不挡（{@link AreaDecoder#collisionOf}），等价。
+     */
+    private boolean trySidePipeEntry(TileMap map, int index) {
+        if (playerState != STATE_GROUND || facingDir != 1) {
+            return false;
+        }
+        int t = probeTile(map, index);
+        if (t != World.SIDE_PIPE_BOTTOM && t != World.SIDE_PIPE_BOTTOM_WATER) {
+            return false;
+        }
+        int px = Fixed.px(x) + Tuning.BLOCK_BUFFER_X_ADDER[index];
+        int py = Fixed.px(y) + Tuning.BLOCK_BUFFER_Y_ADDER[index];
+        sidePipeTx = px >> 4;
+        sidePipeTy = (py - Tuning.STATUS_BAR_HEIGHT) >> 4;
+        return true;
     }
 
     /**

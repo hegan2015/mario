@@ -324,6 +324,37 @@ public final class MarioGame extends JPanel {
         World next = new World(
                 LevelLoader.load(prev.nextWorld, prev.nextStage, pendingHidden1Up),
                 pendingHidden1Up);
+        adoptCarriedState(prev, next);
+        installArea(next);
+    }
+
+    /**
+     * 管道进入触发的换区（奖励区、横管出口、竖管下行），照 asm:5709-5717 {@code ChgAreaMode}。
+     *
+     * <p>与 {@link #loadNextArea} 的区别只在「目标怎么算」：过关是 {@code AreaNumber+1}
+     * 的固定推进，换区则是按 {@code AreaPointer} 取区、并按 {@code AltEntranceControl}
+     * 决定玩家在哪一屏、以什么姿态出现（asm:2851-2860 / asm:2669-2673）。
+     *
+     * <p>奖励区之所以不需要任何特判，是因为「从哪来回哪去」由奖励区自己敌人流里的
+     * 行 $0e 写进 {@code AreaPointer}/{@code EntrancePage}（asm:8022-8040）——
+     * 这里拿到的就是原版那一刻的同一组值。
+     */
+    void loadChangedArea(World.AreaChange change) {
+        World prev = world;
+        boolean pendingHidden1Up = change.hidden1UpFlag;
+        World next = new World(
+                LevelLoader.loadByPointer(change.world - 1, change.areaPointer,
+                        change.stage, pendingHidden1Up),
+                pendingHidden1Up, change.altEntranceControl, change.entrancePage);
+        adoptCarriedState(prev, next);
+        installArea(next);
+    }
+
+    /**
+     * 三样必须跨区继承的状态：命数、分数、金币，外加形态、隐藏 1-up 的累计金币。
+     * 见 {@link #loadNextArea} 注释里的逐条理由。
+     */
+    private void adoptCarriedState(World prev, World next) {
         next.lives = prev.lives;
         next.score = prev.score;
         next.coins = prev.coins;
@@ -333,7 +364,10 @@ public final class MarioGame extends JPanel {
         // 形态跨关继承：原版过关演出不降级，火球马里奥进下一关仍是火球马里奥。
         // 新 World 的玩家对象默认 SMALL（见 Player#reset 一族的初始化），必须显式带上。
         next.player.form = prev.player.form;
+    }
 
+    /** 换上新的 World，并把随关卡走的 UI 侧状态（事件游标、配乐、帧钟）重置。 */
+    private void installArea(World next) {
         world = next;
         eventCursor = 0;
         victoryMessageNo = -1;
@@ -388,7 +422,9 @@ public final class MarioGame extends JPanel {
         playPendingEvents();
         // 过关（旗杆/斧头演出全部走完）→ 自动进下一关。gameComplete 是打通 8 世界，
         // 停在通关画面上不切，理由见 loadNextArea 注释。
-        if (world.areaComplete && !world.gameComplete) {
+        if (world.pendingAreaChange != null) {
+            loadChangedArea(world.pendingAreaChange);
+        } else if (world.areaComplete && !world.gameComplete) {
             loadNextArea();
         }
         repaint();

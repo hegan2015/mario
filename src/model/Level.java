@@ -64,6 +64,14 @@ public final class Level {
      * 手工构造的关卡默认 1（地面）。
      */
     private final int areaType;
+    /**
+     * 本区编号（原版 {@code AreaPointer}，$06d5）：d6-d5 是区域类型、低 5 位是区序号。
+     *
+     * <p>管道进入 / 换区要拿它当加载目标（asm:5711-5717 {@code ChgAreaMode} 之后
+     * {@code GetAreaDataAddrs} 用的就是这一字节）。-1 表示未知——手工构造的测试关卡
+     * 没有这个字节，{@link World} 会退回 {@link LevelLoader#areaPointer(int, int)} 推算。
+     */
+    private final int areaPointer;
     /** 行 13 疯狂生成器的调度表，见 {@link AreaDecoder.Result#frenzySchedule}。 */
     private final List<Frenzy.Entry> frenzySchedule;
 
@@ -110,6 +118,7 @@ public final class Level {
         this.frenzySchedule = List.of();
         this.hidden1UpBlock = false;
         this.backgroundColorCtrl = 0;
+        this.areaPointer = -1;
     }
 
     public Level(int world, int stage, Background background,
@@ -213,6 +222,25 @@ public final class Level {
                  boolean hidden1UpBlock, int backgroundColorCtrl,
                  List<Frenzy.Entry> frenzySchedule,
                  List<Integer> warpZoneColumns, List<Integer> loopColumns, int areaType) {
+        this(world, stage, background, scrollLockType, exit, forceScroll, timeLimit,
+                playerEntrance, rawObjectTable, tileMap, pipes, scrollLockColumns,
+                hidden1UpBlock, backgroundColorCtrl, frenzySchedule,
+                warpZoneColumns, loopColumns, areaType, -1);
+    }
+
+    /**
+     * @param areaPointer 本区编号（原版 {@code AreaPointer}），见 {@link #areaPointer()}。
+     *                    管道换区拿它当加载目标；手工构造的关卡传 -1，由 {@link World} 推算。
+     */
+    public Level(int world, int stage, Background background,
+                 Camera.ScrollLock scrollLockType, Exit exit, boolean forceScroll,
+                 int timeLimit, int playerEntrance,
+                 List<byte[]> rawObjectTable, TileMap tileMap,
+                 List<AreaDecoder.PipeSpot> pipes, List<Integer> scrollLockColumns,
+                 boolean hidden1UpBlock, int backgroundColorCtrl,
+                 List<Frenzy.Entry> frenzySchedule,
+                 List<Integer> warpZoneColumns, List<Integer> loopColumns, int areaType,
+                 int areaPointer) {
         this.world = world;
         this.stage = stage;
         this.background = background;
@@ -231,6 +259,7 @@ public final class Level {
         this.frenzySchedule = List.copyOf(frenzySchedule);
         this.hidden1UpBlock = hidden1UpBlock;
         this.backgroundColorCtrl = backgroundColorCtrl;
+        this.areaPointer = areaPointer;
     }
 
     public int world() { return world; }
@@ -277,6 +306,9 @@ public final class Level {
     public List<Integer> loopColumns() { return loopColumns; }
     /** 区域类型 0-3（水面/地面/地下/城堡）。 */
     public int areaType() { return areaType; }
+
+    /** 本区编号（原版 {@code AreaPointer}，$06d5）；-1 = 未知（手工构造的关卡）。 */
+    public int areaPointer() { return areaPointer; }
 
     /** 行 13 疯狂生成器的调度表（{@code $14/$17/$18}），见 {@link Frenzy}。 */
     public List<Frenzy.Entry> frenzySchedule() { return frenzySchedule; }

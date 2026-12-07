@@ -1250,13 +1250,22 @@ public final class AreaDecoder {
     }
 
     private static void renderPipe(int[][] buf, Obj o) {
-        // $00 被 d3 用途位清零 → 跳转表下标 0（可进入）；否则 $00 = $70 → 下标 7（装饰）
-        int base = (o.index == IDX_PIPE_WARP) ? 1 : 5;
-        int top = VERTICAL_PIPE_DATA[base];
-        int body = VERTICAL_PIPE_DATA[base + 2];
+        // asm:3844-3884 VerticalPipe：表项下标是 `base + AreaObjectLength,x`，
+        // 而 AreaObjectLength 是「本列还剩几列」——第一列（左）为 1、第二列（右）为 0。
+        // 表 VerticalPipeData 每 2 项一组（管口、管身），所以两列的 metatile 必须不同：
+        //   可进入管 base=0：左列 $10/$14（管口左半、管身左半），右列 $11/$15；
+        //   装饰管   base=4：左列 $12/$14，右列 $13/$15。
+        // 早先这里两列都取 base=1（即右列的 $10/$14 那一档），于是纵向管的右半
+        // 永远画成左半——管口右沿与管身高光整条缺失，而且 metatile $11/$15 从不出现，
+        // 管顶也就凑不出 asm:12276-12283 要的「左脚 $10、右脚 $11」这一对。
+        int base = (o.index == IDX_PIPE_WARP) ? 0 : 4;
         int height = (o.length & 0x07) + 1; // 管总行数
         for (int i = 0; i < PIPE_COLUMNS; i++) {
             int col = o.column + i;
+            // 左列 AreaObjectLength = 1，右列 = 0（asm:3857 `ldy AreaObjectLength,x`）
+            int idx = base + (PIPE_COLUMNS - 1 - i);
+            int top = VERTICAL_PIPE_DATA[idx];
+            int body = VERTICAL_PIPE_DATA[idx + 2];
             // 顶端两行原版直接写缓冲，不走覆盖保护
             put(buf, o.row, col, top);
             put(buf, o.row + 1, col, body);
@@ -1373,6 +1382,11 @@ public final class AreaDecoder {
             case 0x54: case 0x62: case 0x69: case 0x61:
             case 0x10: case 0x11: case 0x12: case 0x13: case 0x14: case 0x15:
             case 0xc0: case 0xc1: case 0x5f: case 0x60:
+                // 横管下口 $1f/$20/$21 也实心：原版侧面碰撞只有下口两格例外
+                // （asm:12088-12092 的 $6c/$1f 走 PipeDwnS，绕开 ImpedePlayerMove），
+                // 上口 $1c-$1e 则在 asm:12040-12041 被显式放行，故这里<b>不</b>含上口，
+                // 否则玩家从管口走进来时上半身会被挡住。
+                case 0x1f: case 0x20: case 0x21:
                 return TileMap.Collision.SOLID;
             // 其余（城堡 $45-$4b 装饰、旗杆、水面等）不挡；旗杆待抓杆逻辑接管
             default:
