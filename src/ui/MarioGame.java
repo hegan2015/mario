@@ -81,6 +81,38 @@ public final class MarioGame extends JPanel {
     private boolean prevConfirm;
 
     /**
+     * 标题画面模式（原版 {@code OperMode = 0}）。
+     *
+     * <p>只有 {@link #main} 打开的窗口从标题画面起步；无头自测与回归走的构造器
+     * 直接进关卡（见 {@link #MarioGame(ChrSheet, boolean)}），这样既保留既有断言的
+     * 「构造完就能 tick 出结果」，又让真机启动与原版一致。
+     */
+    private boolean onTitle;
+
+    /** 标题画面静态版面（从 CHR 解出，无 ROM 时是内置占位版面）。 */
+    private TitleScreen titleLayout;
+
+    /** 标题菜单状态机（原版 {@code GameMenuRoutine}）。 */
+    private final model.TitleMenu menu = new model.TitleMenu();
+
+    /**
+     * 吸引力演示的状态机（原版 {@code DemoEngine}），{@code null} = 当前不在演示中。
+     *
+     * <p>非 {@code null} 时 {@link #stepTitleScreen} 走演示分支：每帧从脚本取按键位喂给
+     * 真实 World，播完（或玩家中断）再回标题。
+     */
+    private model.DemoEngine demo;
+
+    /** Select 键（切单人/双人），对应原版 {@code Select_Button}。 */
+    private volatile boolean select;
+
+    /** 上一帧是否按着 Select（取按下沿）。 */
+    private boolean prevSelect;
+
+    /** 最高分（原版 {@code TopScoreDisplay}）。存档未实现前恒为 0，见 {@link #renderer} 的注释。 */
+    private int topScore;
+
+    /**
      * 暂停标志（需求 S-07），对应原版 {@code GamePauseStatus} 的 bit0。
      *
      * <p>置位时 {@link #tick} 不再推进 World——原版是主循环跳过
@@ -155,12 +187,56 @@ public final class MarioGame extends JPanel {
      * @param chr 已加载的真实 CHR，或 {@link ChrSheet#placeholder} 的手绘占位表
      */
     public MarioGame(ChrSheet chr) {
+        this(chr, false);
+    }
+
+    /**
+     * 用指定的图块表建游戏，并决定是否从标题画面起步。
+     *
+     * <p>{@code withTitle=false} 时构造完就是可玩局面，{@link #tick} 立刻推进 World——
+     * 无头自测与回归脚本都依赖这一点，所以默认值取 false；真机启动走 {@link #main}，
+     * 那里显式传 true，与原版「上电先进标题画面，按 Start 才开局」一致。
+     *
+     * @param chr       图块表
+     * @param withTitle true = 先进标题画面（原版 {@code OperMode=0}）
+     */
+    public MarioGame(ChrSheet chr, boolean withTitle) {
         setPreferredSize(new Dimension(Renderer.SCREEN_W * scale, Renderer.SCREEN_H * scale));
         setFocusable(true);
         this.renderer = new Renderer(chr);
         this.world = new World(LevelLoader.load(1, 1));
         this.music = audio.MusicPlayer.forSong(areaSongOf(world.level));
+        this.onTitle = withTitle;
+        if (withTitle) {
+            // 版面取自 ROM 自身（asm:645 $1ec0 起的脚本）；无 CHR 时是内置占位版面。
+            this.titleLayout = TitleScreen.of(chr);
+        }
         installKeyBindings();
+    }
+
+    /** 是否停在标题画面上（包内可见，供自测核对开局前后的模式切换）。 */
+    boolean onTitle() {
+        return onTitle;
+    }
+
+    /** 标题菜单状态（包内可见，供自测核对人数切换与计时器）。 */
+    model.TitleMenu menu() {
+        return menu;
+    }
+
+    /** 当前的吸引力演示状态机，{@code null} 表示不在演示中（包内可见，供自测）。 */
+    model.DemoEngine demo() {
+        return demo;
+    }
+
+    /**
+     * 屏幕上的那一帧（256×240 离屏画布，包内可见，供自测做像素断言）。
+     *
+     * <p>内容是最近一次 {@link #paintComponent} 的结果，返回的是<b>内部画布本身</b>：
+     * 要留存对比请自行拷贝，下一帧会被覆盖。
+     */
+    java.awt.image.BufferedImage frame() {
+        return canvas;
     }
 
     /**
@@ -242,9 +318,11 @@ public final class MarioGame extends JPanel {
             case KeyEvent.VK_SHIFT -> run = pressed;
             // Z 或空格为跳跃
             case KeyEvent.VK_Z, KeyEvent.VK_SPACE -> jump = pressed;
-            // 回车 = 原版 Start 键：Game Over 后重开（asm:2978），游戏中暂停/取消暂停
-            // （asm:865-879 读的就是 Start_Button）
+            // 回车 = 原版 Start 键：标题画面开局（asm:1035 ChkContinue）、
+            // Game Over 后重开（asm:2978）、游戏中暂停/取消暂停（asm:865-879）
             case KeyEvent.VK_ENTER -> confirm = pressed;
+            // Tab = 原版 Select 键：标题画面切换单人/双人（asm:1002-1007）
+            case KeyEvent.VK_TAB -> select = pressed;
             default -> { }
         }
     }
@@ -252,7 +330,11 @@ public final class MarioGame extends JPanel {
     /** 启动定时器。逻辑步长由 {@link FrameClock} 保证恒为 1/60。 */
     public void start() {
         // 16ms 定时器 = 约 60Hz；即便实际频率偏差，FrameClock 也会把逻辑步长拉回 1/60
-        music.start();
+        if (!onTitle) {
+            // 原版标题画面是静音的（音乐队列在开局后的 InitializeArea 才排曲，asm:2703），
+            // 所以停在标题画面时不能先起 BGM，否则菜单一出来就有地面关配乐。
+            music.start();
+        }
         new Timer(16, e -> tick()).start();
     }
 
@@ -272,11 +354,12 @@ public final class MarioGame extends JPanel {
     }
 
     /**
-     * Game Over 后从头重开一局。
+     * Game Over 后从头重开一局（也是标题画面按 Start 之后那条路径）。
      *
-     * <p>对应 asm:2985 {@code TerminateGame} → 回标题画面那一步（本移植没有标题画面，
-     * 直接重进 World 1-1）。重建 World 而不是就地复位，是因为 World 里还有敌人队列、
-     * 瓦片改动、事件历史等一堆状态，逐字段复位容易漏；换新对象最省事也最难写错。
+     * <p>对应 asm:2985 {@code TerminateGame} → 回标题画面那一步；本移植在标题画面
+     * 按 Start 时直接重进 World 1-1（见 {@link #stepTitleScreen}）。重建 World
+     * 而不是就地复位，是因为 World 里还有敌人队列、瓦片改动、事件历史等一堆状态，
+     * 逐字段复位容易漏；换新对象最省事也最难写错。
      *
      * <p>三处必须一起重置，否则会串台：
      * <ul>
@@ -392,6 +475,15 @@ public final class MarioGame extends JPanel {
      * 往往一步都推不动；显式给纳秒才能稳定地验「暂停时世界真的停住」。
      */
     void tickWithElapsed(long elapsed) {
+        if (onTitle) {
+            int steps = clock.advance(elapsed);
+            for (int i = 0; i < steps && onTitle; i++) {
+                stepTitleScreen();
+            }
+            repaint();
+            return;
+        }
+
         // Game Over 之后 World 自己停住（见 World#step），这里只等一次回车再重开。
         // gameComplete（打通 8 世界）不算——那条路径停在通关画面上，不重开。
         if (world.gameOver && !world.gameComplete) {
@@ -428,6 +520,126 @@ public final class MarioGame extends JPanel {
             loadNextArea();
         }
         repaint();
+    }
+
+    /**
+     * 标题画面的一帧，对照 asm:958-1060 {@code TitleScreenMode → GameMenuRoutine}。
+     *
+     * <p>三条路径，与原版 GameMenuRoutine 的分支一一对应：
+     * <ol>
+     *   <li>{@code DemoTimer} 未到期：把 Start/Select 的按下沿交给 {@link model.TitleMenu}，
+     *       该开局就切模式并重开一局；</li>
+     *   <li>已到期：开演吸引力演示（asm:987-991 {@code jsr DemoEngine / jmp RunDemo}），
+     *       之后每帧都由演示脚本驱动真实 World；</li>
+     *   <li>按 Start/Select 且计时器已到期：重放标题画面（{@link model.TitleMenu.Action#RESET_TITLE}）。</li>
+     * </ol>
+     */
+    void stepTitleScreen() {
+        boolean startEdge = confirm && !prevConfirm;
+        boolean selectEdge = select && !prevSelect;
+        prevConfirm = confirm;
+        prevSelect = select;
+
+        if (demo != null) {
+            stepDemo(startEdge, selectEdge);
+            return;
+        }
+
+        model.TitleMenu.Action action = menu.step(startEdge, selectEdge);
+        if (action == model.TitleMenu.Action.START_GAME) {
+            onTitle = false;        // 原版 inc OperMode（asm:1046）
+            restartGame();          // 原版 OperMode=1、OperMode_Task=0，从 1-1 开始
+            return;
+        }
+        if (action == model.TitleMenu.Action.RESET_TITLE) {
+            resetTitle();           // 原版 ResetTitle + 下一帧 InitializeGame（asm:1028-1033）
+            return;
+        }
+        if (menu.demoExpired()) {
+            startDemo();            // asm:986-991：计时器归零，演示开演
+        }
+    }
+
+    /**
+     * 开演吸引力演示（原版 asm:986-991）。
+     *
+     * <p>演示用的是<b>真关卡 + 真物理</b>：新开一个 1-1 的 World，之后每帧由
+     * {@link model.DemoEngine} 吐出按键位串喂给它。为什么每轮都新建 World 而不是复用：
+     * 原版演示前后的内存是被 {@code InitializeGame} 整段清掉的（asm:2651-2653），
+     * 演示里踩过的敌人、顶过的砖不该带到下一轮，更不该带到玩家真正开局的那一局。
+     *
+     * <p>静音是原版行为，不是漏实现：{@code GetAreaMusic} 一进门就判
+     * {@code lda OperMode / beq ExitGetM}（asm:2793-2795），标题模式下不排曲。
+     */
+    void startDemo() {
+        demo = new model.DemoEngine();
+        world = new World(LevelLoader.load(1, 1));
+        eventCursor = 0;
+        victoryMessageNo = -1;
+        clock.reset();
+        music.stop();
+        // 与原版同帧开演：GameMenuRoutine 那一帧就是 jsr DemoEngine + jsr GameCoreRoutine。
+        stepDemoFrame();
+    }
+
+    /**
+     * 演示中的一帧：先看有没有被玩家打断，再让脚本驱动 World 推进一帧。
+     *
+     * <p><b>偏离登记</b>：原版演示期间完全不看按键（{@code GameMenuRoutine} 不再被调用，
+     * 且 {@code SavedJoypad1Bits} 每帧被脚本覆盖）。本作允许 Start 直接开局、Select 回标题，
+     * 否则按下回车后最长要等 18 秒才有反应。
+     */
+    private void stepDemo(boolean startEdge, boolean selectEdge) {
+        if (startEdge) {
+            demo = null;
+            onTitle = false;
+            restartGame();
+            return;
+        }
+        if (selectEdge) {
+            resetTitle();
+            return;
+        }
+        stepDemoFrame();
+    }
+
+    /** 演示推进一帧，并处理两种结束条件（脚本播完 / 进入掉命子程序）。 */
+    private void stepDemoFrame() {
+        int bits = demo.nextBits();
+        if (demo.over()) {
+            // asm:1104 beq DemoOver → 调用方见进位即 ResetTitle，这一帧不跑游戏引擎。
+            resetTitle();
+            return;
+        }
+        advanceWorld(world, 1, model.DemoEngine.toInput(bits));
+        // 演示期间不消费声音事件：原版标题模式不排曲（asm:2793-2795），
+        // 且 ResetTitle 之后内存整段被清，事件历史没有跨到下一局的意义。
+        if (world.gameEngineSubroutine == World.SUB_PLAYER_LOSE_LIFE) {
+            // asm:1026-1028：演示里一旦进了「掉一条命」子程序就回标题（不是扣命继续）。
+            resetTitle();
+        }
+    }
+
+    /**
+     * 回标题画面（原版 {@code ResetTitle}，asm:1028-1033，连带下一帧的
+     * {@code InitializeGame}，asm:2650-2658）。
+     *
+     * <p>原版这一步只是清 {@code OperMode}/{@code OperMode_Task} 并关屏，真正的重建发生在
+     * 下一帧：清内存 → {@code DemoTimer = $18} → {@code ScreenRoutines} 重画整屏。
+     * 本作把两步合成一步：换回静态标题版面、菜单回上电初值、丢掉演示用的 World。
+     */
+    void resetTitle() {
+        demo = null;
+        onTitle = true;
+        menu.reset();                   // DemoTimer 回 $18、人数回 1 玩家
+        // 原版 InitializeGame 清内存并重新解析区域，演示中改过的瓦片/敌人一律不留。
+        world = new World(LevelLoader.load(1, 1));
+        eventCursor = 0;
+        victoryMessageNo = -1;
+        paused = false;
+        pauseTimer = 0;
+        clock.reset();
+        music.stop();
     }
 
     /**
@@ -552,18 +764,29 @@ public final class MarioGame extends JPanel {
         // 再整体整数倍放大——这样文字和像素画同样锐利，不会出现「字很小、画面很大」。
         Graphics2D bg = canvas.createGraphics();
         try {
-            bg.drawImage(renderer.render(world, victoryMessageNo), 0, 0, null);
-            String reason = blockedReason;
-            if (reason == null && !Tuning.PHYSICS_READY) {
-                // 世界从未成功推进过：说明数值未核准
-                reason = "Tuning 数值未从 ROM 核准，物理逻辑未启用（需求 R7.3）";
-            }
-            if (reason != null) {
-                bg.setColor(java.awt.Color.BLACK);
-                bg.fillRect(0, 100, Renderer.SCREEN_W, 40);
-                bg.setColor(java.awt.Color.WHITE);
-                bg.drawString("P0 骨架 · 逻辑未启用", 8, 118);
-                bg.drawString("原因：数值待 ROM 核准", 8, 134);
+            // 标题画面走独立的一帧：黑底 + 状态栏 + 名表数据 + 菜单图标 + 最高分。
+            // 原版这段是 ScreenRoutines 的 task 2/3/12/13/14 叠出来的（asm:1370-1378），
+            // 本移植把结果一次性合成，坐标全部来自 ROM 数据，见 {@link TitleScreen}。
+            //
+            // 注意判据是「停在标题<b>且不在放演示</b>」：演示期间原版 OperMode 仍是 0
+            // （所以音乐不排曲，asm:2793-2795），但屏幕上画的是真实的 1-1 关卡。
+            if (onTitle && demo == null) {
+                bg.drawImage(renderer.renderTitle(titleLayout,
+                        menu.numberOfPlayers(), topScore), 0, 0, null);
+            } else {
+                bg.drawImage(renderer.render(world, victoryMessageNo), 0, 0, null);
+                String reason = blockedReason;
+                if (reason == null && !Tuning.PHYSICS_READY) {
+                    // 世界从未成功推进过：说明数值未核准
+                    reason = "Tuning 数值未从 ROM 核准，物理逻辑未启用（需求 R7.3）";
+                }
+                if (reason != null) {
+                    bg.setColor(java.awt.Color.BLACK);
+                    bg.fillRect(0, 100, Renderer.SCREEN_W, 40);
+                    bg.setColor(java.awt.Color.WHITE);
+                    bg.drawString("P0 骨架 · 逻辑未启用", 8, 118);
+                    bg.drawString("原因：数值待 ROM 核准", 8, 134);
+                }
             }
         } finally {
             bg.dispose();
@@ -582,9 +805,11 @@ public final class MarioGame extends JPanel {
 
     public static void main(String[] args) {
         javax.swing.SwingUtilities.invokeLater(() -> {
-            window = new JFrame("SMB · ←→移动  Z/空格/↑跳跃  Shift跑  回车暂停  音乐:地面关");
+            window = new JFrame("SMB · 回车开始/Tab 选 1-2 人  ·  ←→移动  Z/空格/↑跳跃  Shift跑");
             JFrame f = window;
-            MarioGame game = new MarioGame();
+            // main 是唯一开标题画面的入口：自测与回归用无参构造直接进关卡，
+            // 免得 8 处既有断言全被菜单挡住。
+            MarioGame game = new MarioGame(resolveChrSheet(), true);
             f.setContentPane(game);
             f.setDefaultCloseOperation(JFrame.EXIT_ON_CLOSE);
             f.addWindowListener(new java.awt.event.WindowAdapter() {

@@ -291,6 +291,52 @@ public final class ChrSheet {
         return paletteIndices.length;
     }
 
+    /** 原始 CHR 字节长度；未加载真实图块时为 0。 */
+    public int rawLength() {
+        return chr == null ? 0 : chr.length;
+    }
+
+    /**
+     * 按 <b>PPU 地址</b> 取一个原始 CHR 字节（0..255）。
+     *
+     * <p>为什么要按 PPU 地址而不是数组下标：CHR ROM 里的非图形数据（如 asm:645
+     * {@code TitleScreenDataOffset = $1ec0} 的标题画面脚本）在原版里是用
+     * {@code PPU_ADDRESS} + {@code PPU_DATA} 读出来的，地址就是 PPU 空间地址
+     * $0000-$1FFF。8KB 完整转储恰好一一对应（{@code chr[$1ec0]}），
+     * 而只 dump 了背景表的 4KB 文件要减掉 $1000，本方法替调用方处理这一层。
+     *
+     * @return 0..255；地址越界或未加载真实 CHR 时返回 -1
+     */
+    public int ppuByte(int addr) {
+        if (chr == null) {
+            return -1;
+        }
+        int off = ppuOffset(addr);
+        if (off < 0 || off >= chr.length) {
+            return -1;
+        }
+        return chr[off] & 0xFF;
+    }
+
+    /**
+     * PPU 地址 → 本表数组下标。
+     *
+     * <p>判据是长度而不是 {@link #bgTileBase}：4KB 转储只可能有 PRG 背景表那一半
+     * （PT1，$1000-$1FFF），所以按「表长 4096 ⇒ 减 $1000」换算；8KB 及以上直接等值。
+     */
+    public int ppuOffset(int addr) {
+        if (chr == null) {
+            return -1;
+        }
+        if (chr.length >= 0x2000) {
+            return addr;
+        }
+        if (chr.length >= 0x1000) {
+            return addr - 0x1000;
+        }
+        return -1;
+    }
+
     /**
      * 取一个图块的 64 个调色板索引（行优先），不带象限（视作左上）。
      *

@@ -25,6 +25,7 @@ import model.Player;
 import model.PlayerSprite;
 import model.Spiny;
 import model.TileMap;
+import model.TitleMenu;
 import model.Tuning;
 import model.World;
 
@@ -83,6 +84,11 @@ public final class UiSelfTest {
         realChrChangesScreen();
         areaPalettes();
         walkAnimationAdvances();
+        titleScreenLayout();
+        titleMenuInteraction();
+        titleScreenRendered();
+        titleModeGate();
+        titleAttractDemo();
 
         System.out.println();
         System.out.println("  合计：通过 " + passed + " / 失败 " + failed);
@@ -840,6 +846,335 @@ public final class UiSelfTest {
     private static void bad(String label, String detail) {
         failed++;
         System.out.println("  [FAIL] " + label + "  ->  " + detail);
+    }
+
+    // ---------------------------------------------------------------- 标题画面
+
+    /**
+     * 标题画面名表解码：VRAM 脚本格式（asm:2458 {@code WriteBufferToScreen}）。
+     *
+     * <p>为什么必须单测：脚本是三元组 + RLE，d7 决定「竖着写」、d6 决定「重复同一
+     * tile」、长度取低 6 位。这三条任何一条读错都会画出一屏乱码，而乱码又被当成
+     * 「ROM 就是这样」蒙混过去。
+     *
+     * <p>测试用的是<b>自造脚本</b>，不是 ROM 数据——仓库不分发版权像素。
+     */
+    private static void titleScreenLayout() {
+        System.out.println("[Title] 标题画面名表解码");
+
+        // 合成脚本，覆盖四种写法的全部组合：
+        //   行、不重复：$20,$40,$03 + 3 字节
+        //   行、重复  ：$20,$80,$43 + 1 字节（长度 3）
+        //   竖、不重复：$20,$c2,$82 + 2 字节（向下走 32）
+        //   属性表    ：$23,$c9,$41 + 1 字节
+        int[] script = {
+            0x20, 0x40, 0x03, 0x0a, 0x0b, 0x0c,
+            0x20, 0x80, 0x43, 0x0d,
+            0x20, 0xc2, 0x82, 0x1a, 0xbe,
+            0x23, 0xc9, 0x41, 0x55,
+            0x00,
+        };
+        TitleScreen t = TitleScreen.decode(script);
+        check("行写 3 个 tile", t.tileAt(0, 2) == 0x0a && t.tileAt(2, 2) == 0x0c,
+                "0x" + Integer.toHexString(t.tileAt(0, 2)));
+        check("行写不越到下一行", t.tileAt(3, 2) == TitleScreen.BLANK,
+                "0x" + Integer.toHexString(t.tileAt(3, 2)));
+        check("d6 重复写 3 个同 tile",
+                t.tileAt(0, 4) == 0x0d && t.tileAt(1, 4) == 0x0d && t.tileAt(2, 4) == 0x0d,
+                "0x" + Integer.toHexString(t.tileAt(2, 4)));
+        check("d6 重复只吃 1 个数据字节", t.tileAt(3, 4) == TitleScreen.BLANK,
+                "0x" + Integer.toHexString(t.tileAt(3, 4)));
+        check("d7 竖写下一格在下一行",
+                t.tileAt(2, 6) == 0x1a && t.tileAt(2, 7) == 0xbe,
+                "0x" + Integer.toHexString(t.tileAt(2, 7)));
+        check("竖写不动同行的邻格", t.tileAt(3, 6) == TitleScreen.BLANK,
+                "0x" + Integer.toHexString(t.tileAt(3, 6)));
+        // $23C9 → 属性表第 9 字节，管第 4-7 行 × 第 4-7 列这块
+        check("$23C0 区进属性表", t.attrAt(4, 4) == 0x55,
+                "0x" + Integer.toHexString(t.attrAt(4, 4)));
+        check("属性写不污染名表", t.tileAt(9, 0) == TitleScreen.BLANK,
+                "0x" + Integer.toHexString(t.tileAt(9, 0)));
+
+        // 有真实 CHR 时脚本要从 PPU 地址 $1ec0 取（asm:645 TitleScreenDataOffset）。
+        // 用一条自造脚本填进 8KB CHR 的那个偏移，验证「取址 → 解码」这条链路。
+        int[] chr = new int[0x2000];
+        int off = 0x1ec0;
+        for (int i = 0; i < script.length; i++) {
+            chr[off + i] = script[i];
+        }
+        byte[] chrBytes = new byte[chr.length];
+        for (int i = 0; i < chr.length; i++) {
+            chrBytes[i] = (byte) chr[i];
+        }
+        ChrSheet sheet = ChrSheet.load(chrBytes);
+        TitleScreen fromChr = TitleScreen.of(sheet);
+        check("8KB CHR 走真实脚本", fromChr.fromChr(), "fromChr=" + fromChr.fromChr());
+        check("真实脚本解出同一格", fromChr.tileAt(0, 2) == 0x0a,
+                "0x" + Integer.toHexString(fromChr.tileAt(0, 2)));
+
+        TitleScreen fb = TitleScreen.of(ChrSheet.placeholder(256));
+        check("无 CHR 走内置版面", !fb.fromChr(), "fromChr=" + fb.fromChr());
+        // 版面固定三行：1 PLAYER GAME / 2 PLAYER GAME / TOP-
+        check("内置版面第 18 行是 1 PLAYER GAME",
+                fb.tileAt(11, 18) == GlyphTiles.tileOf('1') && fb.tileAt(23, 18) == GlyphTiles.tileOf('E'),
+                "col11=0x" + Integer.toHexString(fb.tileAt(11, 18)));
+        check("内置版面第 20 行是 2 PLAYER GAME",
+                fb.tileAt(11, 20) == GlyphTiles.tileOf('2') && fb.tileAt(23, 20) == GlyphTiles.tileOf('E'),
+                "col11=0x" + Integer.toHexString(fb.tileAt(11, 20)));
+        check("内置版面第 23 行是 TOP-",
+                fb.tileAt(12, 23) == GlyphTiles.tileOf('T')
+                        && fb.tileAt(15, 23) == GlyphTiles.tileOf('-'),
+                "col12=0x" + Integer.toHexString(fb.tileAt(12, 23)));
+    }
+
+    /**
+     * 标题菜单状态机（asm:975-1010 {@code GameMenuRoutine}）。
+     *
+     * <p>{@code DemoTimer} 不是每帧减：asm:790-800 的 {@code DecTimers} 只让
+     * $0794-$07a3 这几个计时器每 21 帧减一次，DemoTimer($07a2) 落在这个区段里，
+     * 所以初值 $18 实际是 24×21=504 帧。这里把它作为可观测行为钉住。
+     */
+    private static void titleMenuInteraction() {
+        System.out.println("[Title] 菜单交互");
+
+        TitleMenu m = new TitleMenu();
+        check("初值 1 玩家", m.numberOfPlayers() == 0, "n=" + m.numberOfPlayers());
+        check("初值 DemoTimer=$18", m.demoTimer() == 0x18, "demo=" + m.demoTimer());
+
+        for (int i = 0; i < 21; i++) {
+            m.step(false, false);
+        }
+        check("首帧就减一次（间隔计时器从 0 下溢，asm:790-795）",
+                m.demoTimer() == 0x17, "demo=" + m.demoTimer());
+        m.step(false, false);
+        check("第 22 帧再减一次", m.demoTimer() == 0x16, "demo=" + m.demoTimer());
+        for (int i = 0; i < 20; i++) {
+            m.step(false, false);
+        }
+        check("之后 20 帧不动", m.demoTimer() == 0x16, "demo=" + m.demoTimer());
+        m.step(false, false);
+        check("第 43 帧减到 $15", m.demoTimer() == 0x15, "demo=" + m.demoTimer());
+
+        check("Select 切到 2 玩家",
+                m.step(false, true) == TitleMenu.Action.NONE && m.numberOfPlayers() == 1,
+                "n=" + m.numberOfPlayers());
+        check("切换后 DemoTimer 复位", m.demoTimer() == 0x18, "demo=" + m.demoTimer());
+        check("SelectTimer 期间再按无效",
+                m.step(false, true) == TitleMenu.Action.NONE && m.numberOfPlayers() == 1,
+                "n=" + m.numberOfPlayers());
+        for (int i = 0; i < 0x10; i++) {
+            m.step(false, false);
+        }
+        check("冷却结束后 Select 生效",
+                m.step(false, true) == TitleMenu.Action.NONE && m.numberOfPlayers() == 0,
+                "n=" + m.numberOfPlayers());
+
+        check("Start 返回开局", m.step(true, false) == TitleMenu.Action.START_GAME,
+                "action=" + TitleMenu.Action.NONE);
+        check("已开局标记置位", m.started(), "started=false");
+    }
+
+    /** 标题画面必须真的画出来：状态栏、两行菜单、蘑菇光标位置随玩家数变化。 */
+    private static void titleScreenRendered() {
+        System.out.println("[Title] 画面");
+
+        ChrSheet sheet = ChrSheet.placeholder(256);
+        Renderer r = new Renderer(sheet);
+        TitleScreen t = TitleScreen.of(sheet);
+
+        BufferedImage one = r.renderTitle(t, 0, 0);
+        BufferedImage two = r.renderTitle(t, 1, 0);
+
+        check("标题画面尺寸 256×240",
+                one.getWidth() == Renderer.SCREEN_W && one.getHeight() == Renderer.SCREEN_H,
+                one.getWidth() + "×" + one.getHeight());
+        check("状态栏 MARIO 在位", anyInk(one, 3, 2), "第2行第3列无墨迹");
+        check("1 PLAYER GAME 在位", anyInk(one, 11, 18), "第18行第11列无墨迹");
+        check("2 PLAYER GAME 在位", anyInk(one, 11, 20), "第20行第11列无墨迹");
+        check("TOP- 在位", anyInk(one, 12, 23), "第23行第12列无墨迹");
+        check("关卡名 1-1 在位", anyInk(one, 18, 3), "第3行第18列无墨迹");
+
+        // 蘑菇光标：1 玩家→第 18 行第 9 列；2 玩家→第 20 行（asm:1069-1087）
+        check("1 玩家光标在 1P 行",
+                anyInk(one, TitleScreen.ICON_COL, TitleScreen.ICON_ROW_1P)
+                        && !anyInk(one, TitleScreen.ICON_COL, TitleScreen.ICON_ROW_2P),
+                "1P 行=" + anyInk(one, TitleScreen.ICON_COL, TitleScreen.ICON_ROW_1P)
+                        + " 2P 行=" + anyInk(one, TitleScreen.ICON_COL, TitleScreen.ICON_ROW_2P));
+        check("2 玩家光标在 2P 行",
+                anyInk(two, TitleScreen.ICON_COL, TitleScreen.ICON_ROW_2P)
+                        && !anyInk(two, TitleScreen.ICON_COL, TitleScreen.ICON_ROW_1P),
+                "1P 行=" + anyInk(two, TitleScreen.ICON_COL, TitleScreen.ICON_ROW_1P)
+                        + " 2P 行=" + anyInk(two, TitleScreen.ICON_COL, TitleScreen.ICON_ROW_2P));
+
+        // 最高分：6 位数写在 row23 col16-21，最高位 0 不显示（asm:7117-7120）
+        BufferedImage score = r.renderTitle(t, 0, 12345);
+        check("最高分画在第 23 行",
+                anyInk(score, 17, 23) && anyInk(score, 21, 23),
+                "col17=" + anyInk(score, 17, 23) + " col21=" + anyInk(score, 21, 23));
+        check("最高位 0 留空不画", !anyInk(score, 16, 23), "col16 有墨迹");
+        check("菜单文字不随最高分变化",
+                !anyInk(one, 16, 23) , "无分时 col16 有墨迹");
+    }
+
+    /**
+     * 标题模式必须真的挡住游戏推进，按 Start 才开局。
+     *
+     * <p>断言点放在「世界帧号不动 / 动了」与「换了 World 实例」上，而不是
+     * {@code onTitle} 这个标志——标志置位而画面照跑过这类 bug。
+     */
+    private static void titleModeGate() {
+        System.out.println("[Title] 开局门控");
+
+        MarioGame g = new MarioGame(ChrSheet.placeholder(256), true);
+        check("构造后停在标题", g.onTitle(), "onTitle=false");
+        World before = g.currentWorld();
+        int frameBefore = before.frame();
+        for (int i = 0; i < 10; i++) {
+            g.tickWithElapsed(16_666_667L);
+        }
+        check("标题下世界不推进", g.currentWorld().frame() == frameBefore,
+                "frame " + frameBefore + "→" + g.currentWorld().frame());
+
+        g.setKey(java.awt.event.KeyEvent.VK_TAB, true);
+        g.tickWithElapsed(16_666_667L);
+        g.setKey(java.awt.event.KeyEvent.VK_TAB, false);
+        check("TAB 切到 2 玩家", g.menu().numberOfPlayers() == 1,
+                "n=" + g.menu().numberOfPlayers());
+
+        g.setKey(java.awt.event.KeyEvent.VK_ENTER, true);
+        g.tickWithElapsed(16_666_667L);
+        check("回车离开标题", !g.onTitle(), "onTitle=true");
+        check("回车后换了一局", g.currentWorld() != before, "仍是同一个 World");
+        // 开局那一帧只做「换区」，世界推进从下一帧开始
+        g.setKey(java.awt.event.KeyEvent.VK_ENTER, false);
+        g.tickWithElapsed(16_666_667L);
+        check("回车后世界开始推进", g.currentWorld().frame() > 0,
+                "frame=" + g.currentWorld().frame());
+
+        MarioGame plain = new MarioGame(ChrSheet.placeholder(256));
+        check("默认构造不经过标题", !plain.onTitle(), "onTitle=true");
+    }
+
+    /**
+     * 吸引力演示（attract mode）：挂着不动 8 秒后自动播 1-1 演示，播完回标题。
+     *
+     * <p>为什么必须单测：这条链路横跨 4 个文件（{@code TitleMenu} 的计时器 →
+     * {@code MarioGame} 的门控 → {@code DemoEngine} 的脚本 → {@code World} 的物理），
+     * 任何一个环节断掉，现象都只是「标题画面停着不动」——和「还没实现」长得一模一样。
+     * 更隐蔽的是渲染门控：演示期间 {@code onTitle} 仍是 true（原版 {@code OperMode=0}），
+     * 若判据写成 {@code if (onTitle)} 就会一边跑物理一边继续画标题版面。
+     */
+    private static void titleAttractDemo() {
+        System.out.println("[Title] 吸引力演示");
+        ChrSheet sheet = ChrSheet.placeholder(256);
+        Renderer r = new Renderer(sheet);
+        BufferedImage expectTitle = r.renderTitle(TitleScreen.of(sheet), 0, 0);
+
+        // ① DemoTimer 到期的那一帧才开演：$18 次间隔递减、首帧就减一次 → 第 484 帧归零
+        MarioGame g = new MarioGame(sheet, true);
+        for (int i = 0; i < 483; i++) {
+            g.tickWithElapsed(16_666_667L);
+        }
+        check("第 483 帧 DemoTimer 还剩 1", g.menu().demoTimer() == 1,
+                "demoTimer=" + g.menu().demoTimer());
+        check("第 483 帧还没开演", g.demo() == null, "demo 已存在");
+        World titleWorld = g.currentWorld();
+        check("标题帧就是 ROM 版面（逐像素相等）",
+                countDiff(snap(g), expectTitle) == 0, "差 " + countDiff(snap(g), expectTitle) + " 像素");
+
+        g.tickWithElapsed(16_666_667L);
+        check("第 484 帧开演", g.demo() != null, "demo=null（计时器归零却没进演示）");
+        World demoWorld = g.currentWorld();
+        check("演示换了一局全新的 1-1",
+                demoWorld != titleWorld
+                        && demoWorld.level.world() == 1 && demoWorld.level.stage() == 1,
+                "同一对象=" + (demoWorld == titleWorld)
+                        + " 关卡=" + demoWorld.level.world() + "-" + demoWorld.level.stage());
+
+        // ② 演示期间画的是关卡，不是标题版面（onTitle 仍为 true，判据必须看 demo）
+        check("演示中仍算「标题模式」（原版 OperMode=0，所以静音）", g.onTitle(),
+                "onTitle=false");
+        BufferedImage demoFrame = snap(g);
+        check("演示帧不是标题版面", countDiff(demoFrame, expectTitle) > 20000,
+                "只差 " + countDiff(demoFrame, expectTitle) + " 像素");
+        check("演示中没有「物理未启用」遮罩", g.blockedReason() == null,
+                "原因=" + g.blockedReason());
+        check("演示帧 = 渲染器直接画这一局", countDiff(demoFrame, r.render(demoWorld, -1)) == 0,
+                "差 " + countDiff(demoFrame, r.render(demoWorld, -1)) + " 像素");
+
+        // ③ 脚本真的在操控马里奥：前 155 帧一路向右（DemoActionData[0] = $01）
+        int startX = Fixed.px(demoWorld.player.x);
+        for (int i = 0; i < 60; i++) {
+            g.tickWithElapsed(16_666_667L);
+        }
+        check("演示中马里奥按脚本右行",
+                Fixed.px(demoWorld.player.x) > startX + 30,
+                "x " + startX + "→" + Fixed.px(demoWorld.player.x));
+
+        // ④ 播满 1119 帧后读到哨兵 → 回标题，并丢掉演示那一局
+        for (int i = 0; i < 1119 - 1 - 60; i++) {
+            g.tickWithElapsed(16_666_667L);
+        }
+        check("播满 1119 帧时仍在演示", g.demo() != null && g.demo().frames() == 1119,
+                "frames=" + (g.demo() == null ? "null" : g.demo().frames()));
+        g.tickWithElapsed(16_666_667L);
+        check("读完哨兵回标题", g.onTitle() && g.demo() == null,
+                "onTitle=" + g.onTitle() + " demo=" + (g.demo() == null ? "null" : "存在"));
+        check("回标题后菜单计时器复位 $18", g.menu().demoTimer() == 0x18,
+                "demoTimer=" + g.menu().demoTimer());
+        check("回标题后丢掉演示那一局",
+                g.currentWorld() != demoWorld && g.currentWorld().frame() == 0,
+                "frame=" + g.currentWorld().frame());
+        check("回标题后画面回到 ROM 版面", countDiff(snap(g), expectTitle) == 0,
+                "差 " + countDiff(snap(g), expectTitle) + " 像素");
+
+        // ⑤ 偏离登记：原版演示期间按键完全无效，本作允许中断（否则按回车要等 18 秒）
+        MarioGame g2 = new MarioGame(sheet, true);
+        for (int i = 0; i < 484; i++) {
+            g2.tickWithElapsed(16_666_667L);
+        }
+        check("g2 已在演示中", g2.demo() != null, "demo=null");
+        g2.setKey(java.awt.event.KeyEvent.VK_ENTER, true);
+        g2.tickWithElapsed(16_666_667L);
+        check("演示中回车 → 直接开局", !g2.onTitle() && g2.demo() == null,
+                "onTitle=" + g2.onTitle());
+
+        MarioGame g3 = new MarioGame(sheet, true);
+        for (int i = 0; i < 484; i++) {
+            g3.tickWithElapsed(16_666_667L);
+        }
+        g3.setKey(java.awt.event.KeyEvent.VK_TAB, true);
+        g3.tickWithElapsed(16_666_667L);
+        check("演示中 TAB → 回标题",
+                g3.onTitle() && g3.demo() == null && g3.menu().demoTimer() == 0x18,
+                "onTitle=" + g3.onTitle() + " demoTimer=" + g3.menu().demoTimer());
+
+        // ⑥ 计时器归零那一帧按下 Start：原版走 ChkContinue 的 ResetTitle（asm:1035-1037），
+        //    不开局——这一帧演示也不会开演，等价于「重放标题画面」
+        MarioGame g4 = new MarioGame(sheet, true);
+        for (int i = 0; i < 483; i++) {
+            g4.tickWithElapsed(16_666_667L);
+        }
+        g4.setKey(java.awt.event.KeyEvent.VK_ENTER, true);
+        g4.tickWithElapsed(16_666_667L);
+        check("到期那一帧按 Start 是重放标题而非开局",
+                g4.onTitle() && g4.demo() == null && g4.menu().demoTimer() == 0x18,
+                "onTitle=" + g4.onTitle() + " demo=" + (g4.demo() == null ? "null" : "存在"));
+    }
+
+    /**
+     * 取当前屏幕上的一帧（自测专用）。
+     *
+     * <p>无头环境下 {@code repaint()} 没有 peer 就不会真的画，所以这里直接把
+     * {@code paintComponent} 叫一次，画到一张 256×240 的图上——尺寸与内部画布相同，
+     * 缩放是 1:1，拿到的就是窗口上看到的那一帧。
+     */
+    private static BufferedImage snap(MarioGame g) {
+        BufferedImage img = new BufferedImage(Renderer.SCREEN_W, Renderer.SCREEN_H,
+                BufferedImage.TYPE_INT_RGB);
+        g.setSize(Renderer.SCREEN_W, Renderer.SCREEN_H);
+        g.paintComponent(img.getGraphics());
+        return img;
     }
 
     private static void check(String label, boolean cond, String detail) {

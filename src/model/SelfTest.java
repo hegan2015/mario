@@ -21,6 +21,7 @@ public final class SelfTest {
         fixedRoundPx();
         tuningGuard();
         inputEdges();
+        demoScript();
         frameOrder();
         frameClock();
         horizontalPhysics();
@@ -352,6 +353,106 @@ public final class SelfTest {
         @Override protected void stepLevelExit() { order.add("exit"); }
         @Override protected void stepTimer() { order.add("timer"); }
         @Override protected void stepFrameCount() { order.add("frameCount"); super.stepFrameCount(); }
+    }
+
+    /**
+     * 标题画面的吸引力演示脚本（原版 asm:1085-1110 {@code DemoActionData} /
+     * {@code DemoTimingData} / {@code DemoEngine}）。
+     *
+     * <p>为什么必须单测：这张表是「原版演示看起来像原版」的唯一依据，而它本身是死数据——
+     * 抄错一位、或者状态机把「计时到期」与「动作生效」的顺序弄反，现象都只是
+     * 「演示看起来怪」，没有任何报错。这里把<b>数据</b>（逐字节）与<b>机制</b>
+     * （首帧即生效、每段帧数、结束哨兵）分别钉死。
+     */
+    private static void demoScript() {
+        System.out.println("[DemoEngine] 吸引力演示脚本");
+
+        // ---- 数据本身：逐字节对照反汇编 ----
+        Asserts.eq("DemoActionData 21 项", DemoEngine.ACTION_DATA.length, 21);
+        Asserts.eq("DemoTimingData 22 项", DemoEngine.TIMING_DATA.length, 22);
+        Asserts.eq("动作首项 $01（右）", DemoEngine.ACTION_DATA[0], 0x01);
+        Asserts.eq("计时首项 $9b", DemoEngine.TIMING_DATA[0], 0x9b);
+        Asserts.eq("动作末项 $00（空输入）", DemoEngine.ACTION_DATA[20], 0x00);
+        Asserts.eq("计时末项 $ff", DemoEngine.TIMING_DATA[20], 0xff);
+        Asserts.eq("结束哨兵（动作表里没有，只在计时表）", DemoEngine.TIMING_DATA[21], 0x00);
+        Asserts.that("计时表除哨兵外都非零",
+                java.util.Arrays.stream(DemoEngine.TIMING_DATA, 0, 21).allMatch(t -> t > 0),
+                "零值会被状态机当成「演示结束」");
+
+        // 总帧数 = 21 段计时之和 = $45f = 1119
+        int sum = 0;
+        for (int i = 0; i < 21; i++) {
+            sum += DemoEngine.TIMING_DATA[i];
+        }
+        Asserts.eq("TOTAL_FRAMES = 1119", DemoEngine.TOTAL_FRAMES, 1119);
+        Asserts.eq("TOTAL_FRAMES = 计时之和", DemoEngine.TOTAL_FRAMES, sum);
+
+        // ---- 机制：逐帧吐出按键位，顺序与段长都要对 ----
+        DemoEngine d = new DemoEngine();
+        Asserts.eq("初值 frames", d.frames(), 0);
+        Asserts.eq("初值 over", d.over() ? 1 : 0, 0);
+
+        java.util.List<Integer> bits = new java.util.ArrayList<>();
+        int guard = 0;
+        while (guard++ < 10000) {
+            int b = d.nextBits();
+            if (d.over()) {
+                // 原版 DemoOver 那一帧直接 rts（不进 DoAction），不产生动作帧
+                break;
+            }
+            bits.add(b);
+        }
+        Asserts.eq("演示总帧数 = 1119", bits.size(), 1119);
+        Asserts.eq("结束后 frames 不再涨", d.frames(), 1119);
+
+        // 逐段核对：段 i 应当正好是 TIMING_DATA[i] 帧的 ACTION_DATA[i]
+        int pos = 0;
+        boolean aligned = true;
+        StringBuilder bad = new StringBuilder();
+        for (int seg = 0; seg < 21; seg++) {
+            for (int k = 0; k < DemoEngine.TIMING_DATA[seg]; k++) {
+                if (pos + k >= bits.size() || bits.get(pos + k) != DemoEngine.ACTION_DATA[seg]) {
+                    aligned = false;
+                    bad.append("段").append(seg).append("第").append(k).append("帧 ");
+                    break;
+                }
+            }
+            pos += DemoEngine.TIMING_DATA[seg];
+        }
+        Asserts.that("21 段动作与计时逐帧对齐", aligned, bad.toString());
+
+        // 首段 155 帧全是「右」，第 156 帧换「A」——这正是原版演示的开场
+        Asserts.eq("第 1 帧 = 右", bits.get(0), 0x01);
+        Asserts.eq("第 155 帧仍是右", bits.get(154), 0x01);
+        Asserts.eq("第 156 帧 = A", bits.get(155), 0x80);
+        Asserts.eq("末段最后一帧 = 空输入", bits.get(1118), 0x00);
+
+        // 演示结束后幂等：不再吐按键、帧数不涨（原版 carry 置位后不再 DoAction）
+        Asserts.eq("结束后 nextBits=0", d.nextBits(), 0);
+        Asserts.eq("结束后 frames 仍为 1119", d.frames(), 1119);
+
+        // ---- 位 -> Input 映射（SMB1 的按键位定义在 asm:651-658） ----
+        Input right = DemoEngine.toInput(0x01);
+        Asserts.that("$01 = 右", right.right && !right.left && !right.jump && !right.run,
+                "right=" + right.right + " left=" + right.left);
+        Input left = DemoEngine.toInput(0x02);
+        Asserts.that("$02 = 左", left.left && !left.right, "left=" + left.left + " right=" + left.right);
+        Input up = DemoEngine.toInput(0x08);
+        Asserts.that("$08 = 上", up.up && !up.down, "up=" + up.up);
+        Input down = DemoEngine.toInput(0x04);
+        Asserts.that("$04 = 下", down.down && !down.up, "down=" + down.down);
+        Input a = DemoEngine.toInput(0x80);
+        Asserts.that("$80 = 跳（A）", a.jump && !a.run, "jump=" + a.jump + " run=" + a.run);
+        Input b = DemoEngine.toInput(0x40);
+        Asserts.that("$40 = 跑（B）", b.run && !b.jump, "run=" + b.run + " jump=" + b.jump);
+        Input runLeft = DemoEngine.toInput(0xc2);
+        Asserts.that("$c2 = 跳+跑+左",
+                runLeft.jump && runLeft.run && runLeft.left && !runLeft.right,
+                "jump=" + runLeft.jump + " run=" + runLeft.run + " left=" + runLeft.left);
+        Input none = DemoEngine.toInput(0x00);
+        Asserts.that("$00 = 什么都不按",
+                !none.left && !none.right && !none.up && !none.down && !none.run && !none.jump,
+                "有键被误读成按下");
     }
 
     private static Level emptyLevel() {

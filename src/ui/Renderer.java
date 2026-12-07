@@ -111,6 +111,56 @@ public final class Renderer {
         return img;
     }
 
+    /** 标题画面文字色：原版标题版面的属性字节是 {@code $55}（四象限全 palette 1），
+     *  地面关调色板组 1 的字色即 NES 白，与状态栏同色。 */
+    private static final int TITLE_INK = 0xFFFFFFFF;
+
+    /**
+     * 画标题画面的一帧。
+     *
+     * <p>只读入参，不碰任何逻辑状态，与 {@link #render(World)} 同一条约定。
+     *
+     * <p>层次按原版 ScreenRoutines 的执行顺序（asm:1366-1378）：
+     * 先状态栏（{@code WriteTopStatusLine}/{@code WriteBottomStatusLine}，任务 2、3），
+     * 再标题版面（{@code DrawTitleScreen}，任务 12），然后菜单图标
+     * （{@code ClearBuffersDrawIcon}，任务 13），最后最高分（{@code WriteTopScore}，任务 14）。
+     *
+     * @param title           静态版面（见 {@link TitleScreen}）
+     * @param numberOfPlayers 0 = 单人、1 = 双人；决定蘑菇图标画在第 18 行还是第 20 行
+     * @param topScore        最高分，显示在第 23 行第 16 列起 6 位
+     */
+    public BufferedImage renderTitle(TitleScreen title, int numberOfPlayers, int topScore) {
+        int black = NesPalette.argb(0x0f);   // 标题画面整屏底色就是 $0f 黑
+        BufferedImage img = new BufferedImage(SCREEN_W, SCREEN_H, BufferedImage.TYPE_INT_ARGB);
+        for (int y = 0; y < SCREEN_H; y++) {
+            for (int x = 0; x < SCREEN_W; x++) {
+                img.setRGB(x, y, black);
+            }
+        }
+
+        Font font = hudFont();
+        // 标题画面的状态栏还没有局面可读：分数/金币/计时都是 0，关卡号 1-1。
+        Hud.draw(img, font, 0, 0, "1-1", 0);
+
+        for (int row = 0; row < TitleScreen.ROWS; row++) {
+            for (int col = 0; col < TitleScreen.COLS; col++) {
+                int tile = title.tileAt(col, row);
+                if (tile == TitleScreen.BLANK) {
+                    continue;               // $24 是空格，跳过省下整页的绘制
+                }
+                font.drawTile(img, tile, col * GLYPH_W, row * GLYPH_W, TITLE_INK);
+            }
+        }
+
+        int iconRow = numberOfPlayers == 0 ? TitleScreen.ICON_ROW_1P : TitleScreen.ICON_ROW_2P;
+        font.drawTile(img, TitleScreen.MUSHROOM_TILE,
+                TitleScreen.ICON_COL * GLYPH_W, iconRow * GLYPH_W, TITLE_INK);
+
+        Hud.digits(img, font, topScore, TitleScreen.TOP_SCORE_DIGITS,
+                TitleScreen.TOP_SCORE_COL, TitleScreen.TOP_SCORE_ROW, true);
+        return img;
+    }
+
     /**
      * VictoryMode 的七条文案，照 asm:1193-1215 {@code ThankPlayer} 选出的 {@code $0c}-{@code $12}。
      *

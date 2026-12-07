@@ -71,22 +71,34 @@ public final class Hud {
 
     /** 指定字体画状态栏。布局与字体解耦，换字体不动布局。 */
     public static void draw(BufferedImage img, World world, Font font) {
+        Level lv = world.level;
+        draw(img, font, world.score, world.coins, lv.world() + "-" + lv.stage(), world.timeLeft);
+    }
+
+    /**
+     * 只靠数值画状态栏（不依赖 {@link World}）。
+     *
+     * <p>标题画面也要显示同一套状态栏（原版 ScreenRoutines 在执行到
+     * {@code DrawTitleScreen} 之前已经跑过 {@code WriteTopStatusLine} 与
+     * {@code WriteBottomStatusLine}，asm:1366-1373、asm:1588），但那时还没有
+     * 真正的局面可读——分数、金币、计时都是 0，关卡号是 1-1。
+     */
+    public static void draw(BufferedImage img, Font font, int score, int coins,
+                            String level, int timeLeft) {
         text(img, font, "MARIO", MARIO_COL, LABEL_ROW);
         text(img, font, "WORLD", WORLD_COL, LABEL_ROW);
         text(img, font, "TIME", TIME_COL, LABEL_ROW);
 
-        digits(img, font, world.score, SCORE_DIGITS, SCORE_COL, true);
+        digits(img, font, score, SCORE_DIGITS, SCORE_COL, VALUE_ROW, true);
 
         // 金币图标：asm:1642 段内 $2e 那枚金币 tile
         font.drawTile(img, GlyphTiles.COIN_ICON, COIN_ICON_COL * TILE, VALUE_ROW * TILE, INK);
         text(img, font, "\u00d7", COIN_TIMES_COL, VALUE_ROW);
-        digits(img, font, world.coins, COINS_DIGITS, COINS_COL, false);
+        digits(img, font, coins, COINS_DIGITS, COINS_COL, VALUE_ROW, false);
 
-        Level lv = world.level;
-        String lvl = lv.world() + "-" + lv.stage();
-        text(img, font, lvl, LEVEL_COL, VALUE_ROW);
+        text(img, font, level, LEVEL_COL, VALUE_ROW);
 
-        digits(img, font, world.timeLeft, TIMER_DIGITS, TIMER_COL, false);
+        digits(img, font, timeLeft, TIMER_DIGITS, TIMER_COL, VALUE_ROW, false);
     }
 
     /**
@@ -96,8 +108,8 @@ public final class Hud {
      * 改写成空格（{@code lda #$24}，$24 是空格 tile）。原版只对分数做这一位抑制，
      * 金币与计时不抑制。
      */
-    private static void digits(BufferedImage img, Font font, int value, int count, int col,
-                               boolean suppressTop) {
+    static void digits(BufferedImage img, Font font, int value, int count, int col,
+                       int row, boolean suppressTop) {
         String s = Integer.toString(Math.max(0, value));
         if (s.length() > count) {
             s = s.substring(s.length() - count);
@@ -113,7 +125,7 @@ public final class Hud {
             if (suppressTop && i == 0 && c == '0') {
                 continue;   // 最高位 0 → 留空，照 asm:7117-7120
             }
-            glyph(img, font, c, col + i, VALUE_ROW);
+            glyph(img, font, c, col + i, row);
         }
     }
 
