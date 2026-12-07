@@ -5574,6 +5574,147 @@ public final class SelfTest {
                 warpZoneControlFor(5, 1, 4), 6);
         Asserts.eq("世界 1 一律 → 4（不论地面/地下）",
                 warpZoneControlFor(1, 1, 4), 4);
+
+        // ⑦ 真跳关（asm:12285-12327 WarpZoneObject）：传输区里站管口按 ↓，
+        //    按玩家 X 选左/中/右管 → 查 WarpZoneNumbers（asm:12308）得目标世界 →
+        //    再取该世界第 1 区（asm:12312-12317 FindAreaPointer(world, 0)）。
+        //
+        //    这条链路此前只验到「WarpZoneControl 被置位」为止，跳关目标一个断言都没有。
+        World.AreaChange wLeft = warpJump(4, 3).pendingAreaChange;
+        World.AreaChange wMid = warpJump(4, 8).pendingAreaChange;
+        World.AreaChange wRight = warpJump(4, 12).pendingAreaChange;
+        Asserts.that("左管跳关请求存在", wLeft != null, "pendingAreaChange=null");
+        Asserts.that("中管跳关请求存在", wMid != null, "pendingAreaChange=null");
+        Asserts.that("右管跳关请求存在", wRight != null, "pendingAreaChange=null");
+        if (wLeft != null) {
+            // WarpZoneNumbers 第一行是 $04,$03,$02（asm:12306 的索引），1-2 的左管去 4-1。
+            Asserts.eq("左管（X<$60）→ 世界 4", wLeft.world, 4);
+            Asserts.eq("左管目标区 = 4-1 的 $22", wLeft.areaPointer, 0x22);
+            Asserts.eq("跳关落在目标世界的第 1 关", wLeft.stage, 1);
+            Asserts.eq("跳关入口页为 0", wLeft.entrancePage, 0);
+            Asserts.eq("跳关不带替代进入方式（mode 0）", wLeft.altEntranceControl, 0);
+            Asserts.that("跳关强制置 Hidden1UpFlag（asm:12322 inc）",
+                    wLeft.hidden1UpFlag, "flag=false");
+        }
+        if (wMid != null) {
+            Asserts.eq("中管（$60≤X<$a0）→ 世界 3", wMid.world, 3);
+            Asserts.eq("中管目标区 = 3-1 的 $24", wMid.areaPointer, 0x24);
+        }
+        if (wRight != null) {
+            Asserts.eq("右管（X≥$a0）→ 世界 2", wRight.world, 2);
+            Asserts.eq("右管目标区 = 2-1 的 $28", wRight.areaPointer, 0x28);
+        }
+
+        // 4-2 的传输区（control=5）表项是 $24,$05,$24：左右两根取到的世界号 = $24，
+        // 那是原版 minus world 的数据残留，本工程世界号只有 1-8，故当这根管不通。
+        World minus = warpJump(5, 3);
+        Asserts.that("minus world（$24）当作管不通", minus.pendingAreaChange == null,
+                "竟然跳到 " + minus.pendingAreaChange);
+        Asserts.eq("管不通之后交还常规控制", minus.gameEngineSubroutine, World.SUB_PLAYER_CTRL);
+        World.AreaChange fourTwoMid = warpJump(5, 8).pendingAreaChange;
+        Asserts.that("4-2 中管照常通", fourTwoMid != null, "pendingAreaChange=null");
+        if (fourTwoMid != null) {
+            Asserts.eq("4-2 中管目标 = 世界 5（表项 $05）", fourTwoMid.world, 5);
+        }
+
+        // ⑧ 选管必须按<b>屏幕坐标</b>，不能按世界坐标（asm:12298 读 Player_X_Position）。
+        //    真实 1-2 的三根管在 col 178/182/186，相机推到 12 页左端（leftBound 2817），
+        //    屏幕内 X = 39/103/167 正好分三档。若误用世界坐标（2856/2920/2984），
+        //    三根管全部 ≥ $a0 → 全部跳右管目标世界 2，左/中管永远进不去。
+        int bound = 12 << 8;          // 12 页 = 3072
+        bound -= 255;                 // 页左端 2817；屏幕 X 才落在 39/103/167
+        World screenLeft = warpJump(4, 178, bound);
+        World screenMid = warpJump(4, 182, bound);
+        World screenRight = warpJump(4, 186, bound);
+        Asserts.that("屏幕 X=39 的管有跳关请求", screenLeft.pendingAreaChange != null,
+                "pending=null（多看一层：是否误判成右管？" + screenRight.pendingAreaChange + "）");
+        if (screenLeft.pendingAreaChange != null) {
+            Asserts.eq("屏幕 X=39（世界坐标 2856）按左管选 → 世界 4",
+                    screenLeft.pendingAreaChange.world, 4);
+            Asserts.eq("屏幕 X=39 的目标区 = 4-1 的 $22",
+                    screenLeft.pendingAreaChange.areaPointer, 0x22);
+        }
+        if (screenMid.pendingAreaChange != null) {
+            Asserts.eq("屏幕 X=103（世界坐标 2920）按中管选 → 世界 3",
+                    screenMid.pendingAreaChange.world, 3);
+        }
+        if (screenRight.pendingAreaChange != null) {
+            Asserts.eq("屏幕 X=167（世界坐标 2984）按右管选 → 世界 2",
+                    screenRight.pendingAreaChange.world, 2);
+        }
+        // 同一根管（世界坐标 2920 不变），仅把相机左边界再右移 40px，屏幕 X 103→63，
+        // 就该从中管掉回左管档。
+        World shifted = warpJump(4, 182, bound + 40);
+        if (shifted.pendingAreaChange != null) {
+            Asserts.eq("相机右移 40px 后同一根管改按左管算（屏幕 X 103→63）",
+                    shifted.pendingAreaChange.world, 4);
+        }
+    }
+
+    /**
+     * 造一个「传输区里的可进入竖管」关卡，并把玩家落到管口上站稳。
+     *
+     * <p>管口 metatile 直接写进瓦片图而不走 {@link AreaDecoder.PipeSpot}：合成关卡没有
+     * 对象流，{@code PipeSpot} 只是给食人花定位用的元数据，不生成瓦片。写进去的就是
+     * asm:12276-12283 认的那一对值——左脚 {@link World#PIPE_METATILE_LEFT}。
+     *
+     * @param control 预先置好的 {@code WarpZoneControl}（决定 WarpZoneNumbers 取哪一行）
+     * @param col     管的左列；落点取 {@code col*16+8}，让两只脚各占半格
+     */
+    private static World warpPipeWorld(int control, int col) {
+        return warpPipeWorld(control, col, 0);
+    }
+
+    /**
+     * 同上，但把相机左边界钉到 {@code cameraBound}，用来验证「选管按屏幕坐标、不按世界坐标」。
+     *
+     * <p>合成关卡的管都在首屏（{@code col*16+8} ≤ 300），世界坐标与屏幕坐标同值，单靠它
+     * 抓不到「拿世界坐标比 {@code $60/$a0}」这类错误——真实 1-2 的管在 col 178-186、
+     * 相机已推到两千多像素，两者差一个 leftBound。所以这里显式拉开偏移。
+     */
+    private static World warpPipeWorld(int control, int col, int cameraBound) {
+        // 宽度要能容纳真实 1-2 传输区那三根管（col 178/182/186），否则 setTile 越界静默失效。
+        TileMap map = new TileMap(Math.max(64, col + 8), 13);
+        for (int c = 0; c < map.width(); c++) {
+            map.setTile(c, 12, 0x25, TileMap.Collision.SOLID);
+        }
+        map.setTile(col, 12, World.PIPE_METATILE_LEFT, TileMap.Collision.SOLID);
+        map.setTile(col + 1, 12, World.PIPE_METATILE_RIGHT, TileMap.Collision.SOLID);
+        Level lv = new Level(1, 1, Level.Background.OVERWORLD,
+                Camera.ScrollLock.NONE, Level.Exit.FLAGPOLE, false,
+                400, 0, java.util.List.<byte[]>of(), map,
+                java.util.List.<AreaDecoder.PipeSpot>of(),
+                java.util.List.<Integer>of(), false, 0,
+                java.util.List.<Frenzy.Entry>of());
+        World w = new World(lv);
+        w.warpZoneControl = control;
+        if (cameraBound != 0) {
+            w.camera.setLeftBound(cameraBound);
+        }
+        w.player.x = Fixed.of(col * 16 + 8, 0);
+        w.player.y = Fixed.of(120, 0);
+        // 固定帧数落地，照 pipeAreaChange ③ 的写法：playerState 初值就是 STATE_GROUND，
+        // 拿它当「还在下落」的判据会让循环第一帧就退出，玩家停在半空、脚下一片空。
+        for (int i = 0; i < 40; i++) {
+            w.step(Input.NONE);
+        }
+        return w;
+    }
+
+    /** 在传输区管口按 ↓，等换区计时器走完（或判定管不通）后返回世界，供断言取结果。 */
+    private static World warpJump(int control, int col) {
+        return warpJump(control, col, 0);
+    }
+
+    /** 同上，相机左边界钉到 {@code cameraBound}（验证按屏幕坐标选管）。 */
+    private static World warpJump(int control, int col, int cameraBound) {
+        World w = warpPipeWorld(control, col, cameraBound);
+        w.step(DOWN);
+        for (int i = 0; i < 80 && w.pendingAreaChange == null
+                && w.gameEngineSubroutine != World.SUB_PLAYER_CTRL; i++) {
+            w.step(DOWN);
+        }
+        return w;
     }
 
     /**

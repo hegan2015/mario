@@ -85,6 +85,8 @@ public final class Renderer {
         BufferedImage img = new BufferedImage(SCREEN_W, SCREEN_H, BufferedImage.TYPE_INT_ARGB);
         drawBackground(img, world.level);
         drawTiles(img, world);
+        // 横幅是 name table 里的背景 tile（asm:1669），所以画在瓦片之上、精灵之下。
+        drawWarpZoneBanner(img, world);
         // 敌人与道具画在瓦片之上、玩家之下：玩家踩在 Goomba 头上时应该被画在上面。
         // 原版的 OAM 优先级也是玩家（$00-$07）高于敌人（$0e 之后）。
         drawItems(img, world);
@@ -212,6 +214,62 @@ public final class Renderer {
             for (int i = 0; i < s.length(); i++) {
                 font.draw(img, s.charAt(i), px + i * GLYPH_W, f.y, 0xFFFFFFFF);
             }
+        }
+    }
+
+    /**
+     * 传输区横幅 {@code "WELCOME TO WARP ZONE!"} 的 tile 序列，逐字节抄 asm:1669-1672。
+     *
+     * <p>不走字符串，是因为这里要的是<b>原版 tile 号</b>而不是字符：
+     * 接上 CHR 后 {@link ChrFont#drawTile} 直接从这里取模，中间多一层
+     * {@link GlyphTiles} 只会多一个可能出错的地方。
+     */
+    private static final int[] WARP_ZONE_TEXT_TILES = {
+        0x20, 0x0e, 0x15, 0x0c, 0x18, 0x16, 0x0e, 0x24,     // "WELCOME "
+        0x1d, 0x18, 0x24,                                   // "TO "
+        0x20, 0x0a, 0x1b, 0x19, 0x24,                       // "WARP "
+        0x23, 0x18, 0x17, 0x0e, 0x2b,                       // "ZONE!"
+    };
+
+    /** 横幅文案落在 name table 的哪一行、哪一列：asm:1670 的 {@code $25, $84} = 行 12 列 4。 */
+    private static final int WARP_ZONE_TEXT_ROW = 12;
+    private static final int WARP_ZONE_TEXT_COL = 4;
+
+    /** 三个世界号占位符的行列：asm:1673-1675 的 {@code $26,$25} / {@code $26,$2d} / {@code $26,$35}。 */
+    private static final int WARP_ZONE_NUM_ROW = 17;
+    private static final int[] WARP_ZONE_NUM_COLS = {5, 13, 21};
+
+    /**
+     * 画传输区横幅，照 asm:1669-1675 {@code WarpZoneWelcome} + asm:1760-1770
+     * {@code PrintWarpZoneNumbers}。
+     *
+     * <p><b>为什么固定在屏幕坐标、不跟相机走</b>：原版是把这些 tile 写进 name table 的
+     * 固定地址，而触发横幅的 {@code ScrollLockObject_Warp}（asm:3577-3578）同一帧就翻转
+     * {@code ScrollLock} 把相机钉住——横幅出现之后相机再也不动，所以「name table 内的
+     * 固定位置」和「屏幕上的固定位置」是同一件事。本工程的传输区列本就属于滚动锁列
+     * （见 {@link Camera#lockedByData()}），结论相同，直接按屏幕坐标画即可。
+     *
+     * <p>行号直接用 name table 行：状态栏占顶部 32px = 4 行，与 {@link #PLAYFIELD_TOP}
+     * 一致，故「name table 行 r」在屏幕上就是 {@code r * 8}。
+     *
+     * <p>三个世界号取的是 {@link World#warpZoneNumberTiles()} 给出的原始 tile 号，
+     * 不是「世界号」——两者数值恰好相等（{@code $04} 既是数字 '4' 也是世界 4），
+     * 见那边的注释。
+     */
+    private void drawWarpZoneBanner(BufferedImage img, World world) {
+        int[] nums = world.warpZoneNumberTiles();
+        if (nums == null) {
+            return;
+        }
+        Font font = hudFont();
+        int ty = WARP_ZONE_TEXT_ROW * GLYPH_W;
+        for (int i = 0; i < WARP_ZONE_TEXT_TILES.length; i++) {
+            font.drawTile(img, WARP_ZONE_TEXT_TILES[i],
+                    (WARP_ZONE_TEXT_COL + i) * GLYPH_W, ty, 0xFFFFFFFF);
+        }
+        int ny = WARP_ZONE_NUM_ROW * GLYPH_W;
+        for (int i = 0; i < nums.length; i++) {
+            font.drawTile(img, nums[i], WARP_ZONE_NUM_COLS[i] * GLYPH_W, ny, 0xFFFFFFFF);
         }
     }
 

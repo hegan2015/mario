@@ -63,6 +63,7 @@ public final class UiSelfTest {
         floateyNumsDrawn();
         fireworksUseChrTable();
         victoryMessageDrawn();
+        warpZoneBannerDrawn();
         gameOverOverlayDrawn();
         restartAfterGameOver();
         pauseFreezesWorld();
@@ -2127,6 +2128,112 @@ public final class UiSelfTest {
         // 表里没有的编号（含边界外的 0x13）一律不画，避免画出一行乱码。
         check("0x13 超范围不画", diffBox(r.render(w, 0x13), none) == null, "画了不该画的东西");
         check("0x00 未定义不画", diffBox(r.render(w, 0x00), none) == null, "画了不该画的东西");
+    }
+
+    /**
+     * 传输区横幅必须真的画到屏幕上，位置照 asm:1669-1675 的 name table 地址。
+     *
+     * <p>地址解出来是「第 12 行第 4 列起 21 个字符」+「第 17 行第 5/13/21 列各一个世界号」：
+     * <pre>
+     * $25,$84 → 行 12 列 4（"WELCOME TO WARP ZONE!" 共 21 字，占列 4..24）
+     * $26,$25 → 行 17 列 5      $26,$2d → 行 17 列 13      $26,$35 → 行 17 列 21
+     * </pre>
+     * 每字 8px，所以文字占 {@code y=96..103}、{@code x=32..199}，世界号在 {@code y=136..143}。
+     *
+     * <p><b>为什么必须单测</b>：模型早就把 {@code WarpZoneControl} 算出来了
+     * （{@code World.warpZoneControl()}），横幅却是纯渲染——和 VictoryMode 文案一样属于
+     * 「模型有数据、渲染没落笔」，只有逐像素断言能串起两端。另外三个世界号在原版是
+     * 「tile 号 = 屏幕上的字形」一物两用（见 {@code World#warpZoneNumberTiles()}），
+     * 画歪一格就会把 1-2 的「4 3 2」画成别的数字，光读代码看不出来。
+     *
+     * <p><b>两关同形世界做差分</b>：一对世界只有 {@code warpZoneColumns} 不同（一个空、
+     * 一个第 0 页就跨过），其余关卡数据、帧数完全相同，所以两张图的差异只能来自横幅，
+     * 不含玩家/敌人在两帧间的位移差。
+     */
+    private static void warpZoneBannerDrawn() {
+        System.out.println("[WarpZone] 传输区横幅渲染");
+        Renderer r = new Renderer(ChrSheet.placeholder(256));
+
+        // ① 1-2 那一档：世界 1 → WarpZoneControl = 4，WarpZoneNumbers 取 $04,$03,$02。
+        World off = warpBannerWorld(1, 2, -1);
+        World on = warpBannerWorld(1, 2, 4);
+        check("未触发的世界 WarpZoneControl 为 0", off.warpZoneControl() == 0,
+                "actual=" + off.warpZoneControl());
+        check("越过入口后 WarpZoneControl = 4", on.warpZoneControl() == 4,
+                "actual=" + on.warpZoneControl());
+        int[] nums = on.warpZoneNumberTiles();
+        check("1-2 三个世界号的 tile 是 $04/$03/$02",
+                nums != null && nums[0] == 0x04 && nums[1] == 0x03 && nums[2] == 0x02,
+                "actual=" + java.util.Arrays.toString(nums));
+        check("未进传输区时没有世界号数据", off.warpZoneNumberTiles() == null, "返回了非 null");
+
+        BufferedImage none = r.render(off);
+        BufferedImage img = r.render(on);
+
+        int[] box = diffBox(img, none);
+        check("横幅确实画了", box != null, "整屏与未触发时逐像素相同");
+        if (box != null) {
+            check("横幅纵向落在文字行 12 与世界号行 17",
+                    box[1] >= 96 && box[3] <= 143, "y " + box[1] + ".." + box[3]);
+            check("横幅横向不出列 4..24", box[0] >= 32 && box[2] <= 199,
+                    "x " + box[0] + ".." + box[2]);
+        }
+
+        // ② 逐格核对首尾与两侧：首字母 'W' 在列 4、末字符 '!' 在列 24，
+        //    列 3 / 列 25 必须干净——差一格就是整行文字整体偏移。
+        check("首字母 W 在行 12 列 4", cellDiffers(img, none, 4, 12), "col4 无墨");
+        check("末字符 ! 在行 12 列 24", cellDiffers(img, none, 24, 12), "col24 无墨");
+        check("列 3 在横幅左侧之外", !cellDiffers(img, none, 3, 12), "col3 有墨");
+        check("列 25 在横幅右侧之外", !cellDiffers(img, none, 25, 12), "col25 有墨");
+
+        // ③ 三个世界号分别落在行 17 的列 5 / 13 / 21，中间的空档必须不画。
+        check("世界号 4 在行 17 列 5", cellDiffers(img, none, 5, 17), "col5 无墨");
+        check("世界号 3 在行 17 列 13", cellDiffers(img, none, 13, 17), "col13 无墨");
+        check("世界号 2 在行 17 列 21", cellDiffers(img, none, 21, 17), "col21 无墨");
+        check("行 17 列 9 是空档", !cellDiffers(img, none, 9, 17), "col9 有墨");
+        check("行 17 列 17 是空档", !cellDiffers(img, none, 17, 17), "col17 有墨");
+
+        // ④ 4-2 那一档（世界 >1 且非地面关 → WarpZoneControl = 5）：
+        //    表里是 $24,$05,$24——左右两个 $24 是空格 tile，只有中间画数字 '5'。
+        //    这不是数据出错，原版 minus world（$24 → 世界 37）就源于这里，故必须照抄。
+        World off42 = warpBannerWorld(4, 2, -1);
+        World on42 = warpBannerWorld(4, 2, 4);
+        check("4-2 WarpZoneControl = 5", on42.warpZoneControl() == 5,
+                "actual=" + on42.warpZoneControl());
+        int[] n42 = on42.warpZoneNumberTiles();
+        check("4-2 三个世界号的 tile 是 $24/$05/$24",
+                n42 != null && n42[0] == 0x24 && n42[1] == 0x05 && n42[2] == 0x24,
+                "actual=" + java.util.Arrays.toString(n42));
+        BufferedImage none42 = r.render(off42);
+        BufferedImage img42 = r.render(on42);
+        check("4-2 文字行照样画", cellDiffers(img42, none42, 4, 12), "col4 无墨");
+        check("4-2 左管位置是空格（不画）", !cellDiffers(img42, none42, 5, 17), "col5 有墨");
+        check("4-2 中管位置画 5", cellDiffers(img42, none42, 13, 17), "col13 无墨");
+        check("4-2 右管位置是空格（不画）", !cellDiffers(img42, none42, 21, 17), "col21 有墨");
+    }
+
+    /**
+     * 造一个「第 0 页就跨过传输区入口」的简化世界，其余数据全空。
+     *
+     * <p>入口列取 4：{@code 4 >>> 4 == 0}，开局相机右缘页也是 0，所以
+     * {@code step()} 里第一次 {@code stepWarpZones()} 就触发，
+     * 不依赖真实关卡的列号，也不用碰包内可见的 {@code stepWarpZones()}。
+     *
+     * @param world    关卡世界号（决定 WarpZoneControl 的档位）
+     * @param areaType 区域类型（{@code 1} 地面、{@code 2} 地下；影响档位 5 还是 6）
+     * @param warpCol  传输区入口列；负数表示不放（横幅不该出现）
+     */
+    private static World warpBannerWorld(int world, int areaType, int warpCol) {
+        java.util.List<Integer> cols = warpCol < 0
+                ? java.util.List.<Integer>of() : java.util.List.of(warpCol);
+        Level lv = new Level(world, 1, Level.Background.UNDERGROUND,
+                Camera.ScrollLock.NONE, Level.Exit.FLAGPOLE, false, 400, 0,
+                java.util.List.<byte[]>of(), new TileMap(64, 16),
+                java.util.List.<AreaDecoder.PipeSpot>of(), java.util.List.<Integer>of(),
+                false, 0, java.util.List.<model.Frenzy.Entry>of(), cols, areaType);
+        World w = new World(lv);
+        w.step(Input.NONE);          // 走一帧：相机仍在第 0 页 → 入口列 4 立刻触发
+        return w;
     }
 
     /**

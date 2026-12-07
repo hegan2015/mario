@@ -701,6 +701,31 @@ public class World {
     public int warpZoneControl() { return warpZoneControl; }
 
     /**
+     * 传输区横幅上三个世界号的 <b>tile 号</b>（左/中/右），供渲染层照抄 asm:1760-1770。
+     *
+     * <p><b>这些值同时是「世界号 + 1」和「屏幕上的 tile 号」</b>——原版是一份数据两用：
+     * {@code PrintWarpZoneNumbers}（asm:1760）把它们直接塞进 VRAM 缓冲当字模号
+     * （{@code $04} 就是数字 '{@code 4}' 的 tile），跳关时 {@code GetWNum}（asm:12302）
+     * 又把同一个字节 {@code dey} 成世界号用。
+     * {@code $24} 因此两义：它既是空格 tile，也是 37-1=36 号世界（minus world）。
+     *
+     * <p>取 3 个连续字节：原版 {@code lda WarpZoneNumbers,x / inx}（asm:1766-1768）
+     * 每轮 {@code inx} 一次、{@code iny} 三次，正好填满三个占位符。
+     *
+     * @return 长度 3 的 tile 号数组；{@link #warpZoneControl()} 为 0 时返回 {@code null}
+     *         （没有传输区，横幅整段不画）。
+     */
+    public int[] warpZoneNumberTiles() {
+        if (warpZoneControl == 0) {
+            return null;
+        }
+        int idx = ((warpZoneControl & 0x03) << 2);      // asm:12289-12292 asl asl
+        return new int[] {
+            WARP_ZONE_NUMBERS[idx], WARP_ZONE_NUMBERS[idx + 1], WARP_ZONE_NUMBERS[idx + 2],
+        };
+    }
+
+    /**
      * 循环命令状态机（对象 45）：4-4 / 7-4 / 8-4 的「走错就退回四页」。
      * 见 {@link LoopCommand}——它只管判定，世界这边负责挂标志、算渲染器页号、执行回卷。
      */
@@ -3520,12 +3545,18 @@ public class World {
      * {@code <$60} 左管、{@code $60-$9f} 中管、{@code ≥$a0} 右管。
      * 世界 1 那一行是 {@code $04,$03,$02}，减一即 4 / 3 / 2 → 1-2 的左管去 4-1。
      *
+     * <p><b>必须用屏幕坐标，不能用世界坐标</b>：asm:12298 读的是
+     * {@code Player_X_Position}，那是<b>屏幕内</b> X（原版滚动时玩家屏幕位置不变，
+     * 相机按像素推进）。本工程的 {@link Player#x} 是世界坐标（见 Player.java:23），
+     * 传输区又总在关卡末尾、相机 leftBound 早已推到两千多像素，直接比世界坐标会让
+     * 三根管全部落进 {@code ≥$a0} 的右管档——1-2 的左/中管将永远进不去。
+     *
      * <p><b>已知偏离</b>：{@code $24} 是「minus world」（表里的数据残留），
      * 本工程世界号只有 1-8，取到表外的值就当这根管不通（原版会跳到 $24 世界）。
      */
     private void applyWarpZone() {
         int idx = ((warpZoneControl & 0x03) << 2);     // asm:12289-12292 asl asl
-        int px = Fixed.px(player.x);
+        int px = Fixed.px(player.x) - camera.leftBound();
         if (px >= 0x60) {
             idx++;                                     // asm:12300-12306
         }
