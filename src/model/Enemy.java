@@ -263,12 +263,16 @@ public interface Enemy {
      * {@code cmp / bcs CollisionFound}、{@code cmp / beq CollisionFound}，注释写的是
      * "if equal or greater, collision"，即角落坐标本身是含在盒内的、相等即相交。
      *
-     * <p>这条不是「顺手写的更宽」——写宽写窄都会改时间轴，且是 2px 级别的差：
+     * <p>这条不是「顺手写的更宽」——写宽写窄都会改时间轴：
      * ROM 实测（{@code tools/oracle_bbox.py --input jumpright}）t=1396 玩家盒
-     * {@code [698,708]} 与 Goomba 盒 {@code [708,718]} 右缘正好等于左缘
-     * （{@code Enemy_CollisionBits} 当帧置 d0），原版据此当场判死；用严格不等要求
-     * 至少 1px 穿透，玩家会多走一步（+2px）才接触，于是 jumpright 段 2 从停点 695
-     * 变成 697，整段后错一帧。
+     * {@code [120,130]} 与 Goomba 盒 {@code [130,140]} 右缘正好等于左缘，
+     * {@code Enemy_CollisionBits} 当帧就置 d0（{@code $01}），原版据此当场判死。
+     *
+     * <p>但要老实记一笔：<b>改成闭区间本身并没有改善逐帧差分的任何一处</b>。
+     * 实测（2026-12-10）jumpright 段 2 严格不等与闭区间都是 208 分叉、停点都是 697，
+     * 只按右 3000 帧两种写法都是 0 分叉——因为那两处判撞帧被隔帧门挡掉，
+     * 差 1px 的边界根本没被读到。真正卡住段 2 的是「重进流水线比原版短 1 帧」，
+     * 见 {@code docs/06-verification-status.md} §4.1 末。
      *
      * <p>多段物体必须覆写——{@link Firebar} 是绕支点旋转的一串火球，用单个大盒会让
      * 玩家在火棒当帧扫不到的那半圆里隔空受伤。
