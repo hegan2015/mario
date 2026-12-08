@@ -897,9 +897,6 @@ public class World {
     /** 已挂过标志的循环命令对象个数（{@link Level#loopColumns()} 按对象流原序）。 */
     private int loopsParsed;
 
-    /** 上一帧的渲染器页号；页号变化即原版 {@code CurrentColumnPos == 0} 的时机。 */
-    private int lastParserPage = -1;
-
     /** 最近一次回卷落到的 {@code AreaDataOfsLoopback} 值（差分核对用，不参与逻辑）。 */
     private int loopBackOffset = -1;
 
@@ -916,19 +913,42 @@ public class World {
     public int loopBackOffset() { return loopBackOffset; }
 
     /**
-     * 原版 {@code CurrentPageLoc}：渲染器当前正在解算的页。
+     * 渲染器领先相机的像素量（原版 {@code CurrentPageLoc} 与 {@code ScreenLeft_X_Pos} 的差）。
      *
-     * <p>本工程整关预解码，没有流式页面指针，所以按原版的缓冲布局反推：块缓冲
-     * {@code BlockBufferColumnPos} 掩 5 位（32 列 = 两屏），屏幕显示靠左半屏，
-     * 于是渲染器领先相机一屏（asm:3063 {@code IncrementColumnPos} 每渲染一列翻一次页，
-     * 由 asm:1832-1843 的「{@code ScrollThirtyTwo} 满 {@code $20} 跑一次
-     * {@code AreaParserTaskHandler}、每次两列」维持这个领先量）。
+     * <p><b>实测值</b>：`tools/oracle_frames.py` 的同款 nes-py 通道（探针见
+     * {@code tools/oracle_parser_page.py}）跑 1-1「右跑+周期跳」6000 帧，逐帧读原版 RAM
+     * {@code CurrentPageLoc=$0725} 与相机左缘 {@code ScreenLeft_PageLoc/$071a +
+     * ScreenLeft_X_Pos/$071c}，用 {@code floor((camX + K)/256)} 拟合：K=374 命中
+     * 5999/6000 帧（唯一反例是相机滚到 camX=394 那一帧，解析器落后 1 列，随后自纠）。
+     * 换算成页：{@code CurrentPageLoc} 在 camX∈[0,137] 时是 1，camX=138 跳到 2，
+     * camX=395 跳到 3——即「相机页 + 1」只在页内偏移 <138 像素时成立，之后是 +2。
      *
-     * <p><b>这是本工程唯一一处推算而非照抄的口径</b>：三张 {@code LoopCmd} 表的页号与
-     * 对象自身页号的偏移（4-4、7-4 为 +1，8-4 为 +3/+4/+2）正好印证「门控页 ≠ 对象页」，
-     * 但偏差量是否恒为 +1 无法离线证明——要等 ROM 差分测试（docs/06 §1 第二列）。
+     * <p>机制上也自洽：{@code IncrementColumnPos}（asm:3063-3071）每渲染一列翻一次页，
+     * 16 列 = 256 像素；{@code ScrollThirtyTwo}（asm:5366-5377）每累计 $20 像素跑一次
+     * {@code AreaParserTaskHandler}（每次两列），故解析器与相机同速、恒定领先一屏多一点。
+     * 领先量 374 = 一页 256 + 118，来自开局预解析（缓冲两屏）。
      */
-    public int parserPage() { return (camera.leftBound() >>> 8) + 1; }
+    static final int PARSER_LEAD_PX = 374;
+
+    /**
+     * 原版 {@code CurrentPageLoc}（$0725）：渲染器当前正在解算的页。
+     *
+     * <p>本工程整关预解码、没有流式页面指针，用实测的线性关系反推
+     * （见 {@link #PARSER_LEAD_PX}）：{@code (相机左缘 + 374) >>> 8}。
+     * 循环命令的门控页（{@link LoopCommand#PAGE}）比的是这个量，不是相机页——
+     * 两者相差 118 像素（7 格多），直接拿相机页去比会让回环判定晚大半个屏。
+     */
+    public int parserPage() { return (camera.leftBound() + PARSER_LEAD_PX) >>> 8; }
+
+    /**
+     * 原版 {@code CurrentColumnPos}（$0726）：解析器在本页内的列号（0-15）。
+     *
+     * <p>原版 {@code IncrementColumnPos} 每列 +1、低 4 位归零时翻页，所以
+     * 「列号 0」等价于「解析器刚跨进这一页、还没解下一列」。相机静止时它就一直停在 0
+     * （实测 1-1 在 camX∈[138,176] 停留了 39 帧列号都是 0），这正是循环命令门控
+     * 能持续判定的窗口。
+     */
+    public int parserColumn() { return ((camera.leftBound() + PARSER_LEAD_PX) & 0xff) >>> 4; }
 
     /**
      * 包内可见：{@code SelfTest} 要断言回卷把敌人流清零重解（{@link EnemySpawner#offset()}）。
@@ -2586,8 +2606,10 @@ public class World {
      *   <li><b>挂标志</b>：渲染器页号到达某个 45 号对象所在页时 {@code inc LoopCommand}。
      *       原版是在解析该列时做，本工程整关预解码，所以改成比对页号（与滚动锁、
      *       传输区同一套时机口径）。</li>
-     *   <li><b>结算</b>：只在渲染器跨进新一页那一帧判（原版 {@code CurrentColumnPos == 0}）——
-     *       页号没变就根本不去看表，所以一个页号最多判一次。</li>
+     *   <li><b>结算</b>：只在解析器位于本页第 0 列时判（原版 {@code CurrentColumnPos == 0}，
+     *       即 asm:7829-7831）。相机静止时这个窗口会一直保持（见 {@link #parserColumn}），
+     *       所以一次挂起的标志有多个帧的判定机会，一旦判中立刻清标志（asm:7860
+     *       {@code InitLCmd}），不会重复回卷。</li>
      *   <li><b>回卷</b>：判定要求回卷时把玩家与相机各退四页、敌人对象流从头再解。</li>
      * </ol>
      */
@@ -2599,11 +2621,9 @@ public class World {
             loopCommand.noteParsed();
             loopsParsed++;
         }
-        // 2. 只在「渲染器刚进入新一页」时结算，等价于原版的 CurrentColumnPos == 0
-        boolean columnZero = page != lastParserPage;
-        if (columnZero) {
-            lastParserPage = page;
-        }
+        // 2. 列号 0 才结算，等价于原版的 CurrentColumnPos == 0（同一页内可判定多次，
+        //    标志在首次判中后即清，与 asm:7860 一致）
+        boolean columnZero = parserColumn() == 0;
         LoopCommand.Result r = loopCommand.evaluate(level.world(), page, columnZero,
                 Fixed.px(player.y), player.onGround());
         if (r.verdict == LoopCommand.Verdict.LOOPBACK) {
@@ -2635,7 +2655,6 @@ public class World {
         enemySpawner.rewind();
         loopBackOffset = r.backOffset;
         loopBacks++;
-        lastParserPage = parserPage();
     }
 
     /**

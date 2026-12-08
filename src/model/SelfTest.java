@@ -6774,35 +6774,77 @@ public final class SelfTest {
         Asserts.eq("回卷后计数器归零", lc.passCounter() + lc.correctCounter(), 0);
 
         // ⑪ World 集成：4-4 页 9（第 2 道门控，Y=$b0）站对 → 不回卷、不动位置。
+        //     相机摆位按实测的解析器领先量：page = (camX + 374) >>> 8、列 = (camX+374)&255>>4，
+        //     所以「页 9 第 0 列」的相机左缘是 9*256 - 374 = 1930，而不是相机页边界 9*256。
         World w = new World(l44);
+        Asserts.eq("解析器领先量 = 374（ROM 实测）", World.PARSER_LEAD_PX, 374);
         w.player.x = Fixed.of(300 * 16, 0);
         w.player.y = Fixed.of(0xb0, 0);
         w.player.playerState = Player.STATE_GROUND;
-        w.camera.setLeftBound(8 << 8);                  // 渲染器页 = 9
+        w.camera.setLeftBound(1930);                    // 解析器页 = 9，列 = 0
+        Asserts.eq("相机 1930 → 解析器页 9", w.parserPage(), 9);
+        Asserts.eq("相机 1930 → 解析器列 0", w.parserColumn(), 0);
         w.stepLoopCommand();
         Asserts.eq("4-4 页 9 站对 → 不回卷", w.loopBacks(), 0);
         Asserts.that("放行后标志清除", !w.loopCommand().pending(), "pending=true");
         Asserts.eq("放行不动玩家 x", Fixed.px(w.player.x), 300 * 16);
 
-        // ⑫ World 集成：同一位置 Y 差 1 像素 → 回卷四页 + 敌人流从头重解。
+        // ⑫ 同一门控页但列号非 0 → 这一帧不看表；相机滚过页边界后门控页早已过去。
+        //    （1930+16=1946 → 解析器 2320 → 页 9、列 1；2304 = 相机页边界 → 页 10）
+        World wb = new World(l44);
+        wb.player.x = Fixed.of(300 * 16, 0);
+        wb.player.y = Fixed.of(0xb0, 0);
+        wb.player.playerState = Player.STATE_GROUND;
+        wb.camera.setLeftBound(1946);
+        Asserts.eq("相机 1946 → 解析器页仍是 9", wb.parserPage(), 9);
+        Asserts.eq("相机 1946 → 列 1", wb.parserColumn(), 1);
+        wb.stepLoopCommand();
+        Asserts.eq("列号非 0 → 这一帧不判定", wb.loopBacks(), 0);
+        Asserts.that("标志仍然挂着，等窗口回来", wb.loopCommand().pending(), "pending=false");
+        wb.camera.setLeftBound(9 << 8);                 // 2304：相机刚跨进第 9 页
+        Asserts.eq("相机页边界处解析器已到第 10 页", wb.parserPage(), 10);
+        Asserts.eq("此时列号 7", wb.parserColumn(), 7);
+        wb.stepLoopCommand();
+        Asserts.eq("门控页 9 的窗口已过 → 不判定", wb.loopBacks(), 0);
+
+        // ⑬ World 集成：同一位置 Y 差 1 像素 → 回卷四页 + 敌人流从头重解。
         World w2 = new World(l44);
         w2.player.x = Fixed.of(300 * 16, 0);
         w2.player.y = Fixed.of(0xb0 + 1, 0);
         w2.player.playerState = Player.STATE_GROUND;
-        w2.camera.setLeftBound(8 << 8);
+        w2.camera.setLeftBound(1930);
         w2.stepLoopCommand();
         Asserts.eq("4-4 页 9 站错 → 回卷一次", w2.loopBacks(), 1);
         Asserts.eq("回卷取 AreaDataOfsLoopback[1] = $36", w2.loopBackOffset(), 0x36);
-        Asserts.eq("相机退 4 页", w2.camera.leftBound(), (8 << 8) - 1024);
+        Asserts.eq("相机退 4 页", w2.camera.leftBound(), 1930 - 1024);
         Asserts.eq("玩家退 4 页（1024px）", Fixed.px(w2.player.x), 300 * 16 - 1024);
         Asserts.eq("敌人流从头重解（offset 归零）", w2.enemySpawner().offset(), 0);
         Asserts.that("回卷清空敌人后按管位补种", w2.enemies.size() == countPiranhas(w2),
                 "enemies=" + w2.enemies.size() + " piranhas=" + countPiranhas(w2));
 
-        // ⑬ 页号没变时不再判定第二次（原版只在 CurrentColumnPos == 0 那一帧判一次）。
+        // ⑭ 回卷后相机退到 906（= 5*256-374），仍在第 0 列窗口内；但标志已被清，
+        //    所以再判一次不会二次回卷（原版 InitLCmd 在回卷后清 LoopCommand）。
+        Asserts.eq("回卷后解析器页 5、列 0", w2.parserPage() * 16 + w2.parserColumn(), 5 * 16);
         w2.player.y = Fixed.of(0xb1, 0);
         w2.stepLoopCommand();
-        Asserts.eq("回卷后同一页号不再重复回卷", w2.loopBacks(), 1);
+        Asserts.eq("标志已清 → 同一窗口内不重复回卷", w2.loopBacks(), 1);
+
+        // ⑮ 解析器位置口径本身：实测 ROM 里 CurrentPageLoc 在 camX=138 由 1 跳到 2、
+        //    在 camX=395 由 2 跳到 3（tools/oracle_parser_page.py 跑 1-1 6000 帧的结论）。
+        //    注意 camX=394 是那 6000 帧里唯一的拟合反例（ROM 给 2、模型给 3，因解析器
+        //    落后一列后自纠），故边界点取 137/138 与 395 而非 394。
+        World wp = new World(l44);
+        int[][] pageMap = {{0, 1}, {137, 1}, {138, 2}, {393, 2}, {395, 3}};
+        for (int[] pair : pageMap) {
+            wp.camera.setLeftBound(pair[0]);
+            Asserts.eq("camX=" + pair[0] + " → 解析器页", wp.parserPage(), pair[1]);
+        }
+        wp.camera.setLeftBound(138);
+        Asserts.eq("camX=138 → 列 0", wp.parserColumn(), 0);
+        wp.camera.setLeftBound(154);
+        Asserts.eq("camX=154 → 列 1", wp.parserColumn(), 1);
+        wp.camera.setLeftBound(1024);
+        Asserts.eq("相机落在页内 118 像素处 → 列 7", wp.parserColumn(), 7);
     }
 
     /** 数场上还活着的食人花（A11 杀食人花断言用）。 */
