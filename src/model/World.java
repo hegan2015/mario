@@ -3914,7 +3914,11 @@ public class World {
      * 所以装饰管踩上去按 ↓ 不会有反应。
      */
     private void checkPipeEntry() {
-        if (!currentInput.down || player.playerState != Player.STATE_GROUND) {
+        // asm:12272 读的是 Up_Down_Buttons（$0b），不是手柄原始 ↓ 位：asm:5583-5590 在
+        // 「地面 + 下 + 左右同按」时把方向位清零，所以按着 → 跑过来时下键已经作废、
+        // 竖管不会进（1-1 第 4 根管上按 → 只会原地刹住，不会被吸下去）。
+        if ((player.upDownButtons(Player.joypadBits(currentInput)) & Tuning.PAD_DOWN) == 0
+                || player.playerState != Player.STATE_GROUND) {
             return;
         }
         if (player.footRightTile != PIPE_METATILE_RIGHT || player.footLeftTile != PIPE_METATILE_LEFT) {

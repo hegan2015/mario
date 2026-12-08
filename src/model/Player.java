@@ -446,11 +446,23 @@ public final class Player {
      * 人在往前走」。
      */
     private int leftRightButtons(int pad) {
-        int lr = pad & 0x03;
-        if (onGround() && (pad & Tuning.PAD_DOWN) != 0 && lr != 0) {
-            return 0;
-        }
-        return lr;
+        return directionsCanceled(pad) ? 0 : pad & 0x03;
+    }
+
+    /**
+     * 原版 {@code Up_Down_Buttons}（{@code $0b}）：与 {@link #leftRightButtons} 同一条
+     * asm:5583-5590 规则——「地面 + 下 + 左右同按」会把这两份方向位一起清零。
+     *
+     * <p>竖管入口（asm:12272 {@code lda Up_Down_Buttons}）读的就是这份，所以
+     * 「按住 ↓ + 按着方向键跑」在原版里根本不构成进管条件：方向键按着时下键已被作废。
+     */
+    int upDownButtons(int pad) {
+        return directionsCanceled(pad) ? 0 : pad & 0x0c;
+    }
+
+    /** asm:5583-5590：地面 + 下 + 左右同按 → 方向位作废。 */
+    private boolean directionsCanceled(int pad) {
+        return onGround() && (pad & Tuning.PAD_DOWN) != 0 && (pad & 0x03) != 0;
     }
 
     /**

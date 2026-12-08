@@ -253,15 +253,22 @@ public interface Enemy {
     }
 
     /**
-     * 本帧是否碰到玩家判定盒（像素坐标，左上闭右下开）。
+     * 本帧是否碰到玩家判定盒（像素坐标）。
      *
      * <p>默认实现就是「单盒 AABB」：与玩家盒判交。四边都取 {@code hitbox*}()
      * （可按原版包围盒表覆写），默认盒即精灵矩形。
      *
-     * <p><b>贴边就算接触</b>（这里是 {@code >=} / {@code <=}，不是严格不等）：原版
-     * asm:12941-12949 的比较是 {@code cmp → beq CollisionFound}，两盒边缘刚好相等也算
-     * 撞上。1-1 那只 Goomba 就是靠这条提前一帧接触——改成严格不等会让整个死亡/重进
-     * 时间轴后移一帧（ROM 实测：t=758 玩家盒右缘 308 与敌盒左缘 308 相等）。
+     * <p><b>四边都是闭区间</b>（{@code >=} / {@code <=}），贴边就算接触。依据是原版
+     * asm:12932 {@code PlayerCollisionCore → SprObjectCollisionCore}：两盒逐轴比较用
+     * {@code cmp / bcs CollisionFound}、{@code cmp / beq CollisionFound}，注释写的是
+     * "if equal or greater, collision"，即角落坐标本身是含在盒内的、相等即相交。
+     *
+     * <p>这条不是「顺手写的更宽」——写宽写窄都会改时间轴，且是 2px 级别的差：
+     * ROM 实测（{@code tools/oracle_bbox.py --input jumpright}）t=1396 玩家盒
+     * {@code [698,708]} 与 Goomba 盒 {@code [708,718]} 右缘正好等于左缘
+     * （{@code Enemy_CollisionBits} 当帧置 d0），原版据此当场判死；用严格不等要求
+     * 至少 1px 穿透，玩家会多走一步（+2px）才接触，于是 jumpright 段 2 从停点 695
+     * 变成 697，整段后错一帧。
      *
      * <p>多段物体必须覆写——{@link Firebar} 是绕支点旋转的一串火球，用单个大盒会让
      * 玩家在火棒当帧扫不到的那半圆里隔空受伤。
@@ -272,7 +279,7 @@ public interface Enemy {
      */
     default boolean overlapsPlayer(int pLeft, int pTop, int pRight, int pBottom) {
         int t = hitboxTop();
-        return pRight > hitboxLeft() && pLeft < hitboxRight()
-                && pBottom > t && pTop < hitboxBottom();
+        return pRight >= hitboxLeft() && pLeft <= hitboxRight()
+                && pBottom >= t && pTop <= hitboxBottom();
     }
 }

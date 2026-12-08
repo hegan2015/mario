@@ -25,8 +25,17 @@
     SavedJoypad1Bits    $06fc  smbdis.asm:54
 
 用法：
-    python3 tools/oracle_frames.py [-o out.csv] [--frames N] [--input right|none]
+    python3 tools/oracle_frames.py [-o out.csv] [--frames N]
+                                  [--input right|runright|none|jumpright|stomp|pipe]
     ROM 路径默认按 run.sh 的探测顺序找，也可 --rom 指定。
+
+    right     一直按住 →（走路）
+    runright  一直按住 → + B（跑）
+    none      不按
+    jumpright 按住 →，每隔一段时间满跳一次
+    stomp     按住 →，按相位起跳去踩敌人
+    pipe      按住 → + B + ↓，A 按相位脉冲（进管）
+    脚本口径必须与 probe/FrameTable 的入参一一对应，否则帧表不可比。
 
 对齐约定：t=0 取「按 Start 之后、OperMode 变成 1 且玩家可动的第一帧」。
 本作探针 probe/FrameTable 用同样的起点（世界建好后的第一帧），两边帧号才可比。
@@ -224,6 +233,9 @@ def dump(rom_path, frames, input_mode, out_path, press_start_at=30):
         else:
             if input_mode == "right":
                 action = right
+            elif input_mode == "runright":
+                # 右 + B：一直跑。对应 probe/FrameTable 的 runright 脚本。
+                action = idle if prev_zero else bits(np, right=True, b=True)
             elif input_mode == "jumpright":
                 action = idle if prev_zero else bits(
                     np, right=True, a=jump_down(t - anchor))
@@ -306,8 +318,8 @@ def main(argv):
     ap.add_argument("--frames", type=int, default=600,
                     help="最大帧号（与原版/本作都按 0 起算，故导出 --frames+1 行）")
     ap.add_argument("--input", default="right",
-                    choices=["right", "none", "jumpright", "stomp", "pipe"],
-                    help="按键脚本：right=一直按右，none=不动，"
+                    choices=["right", "runright", "none", "jumpright", "stomp", "pipe"],
+                    help="按键脚本：right=一直按右，runright=一直按右+跑（B），none=不动，"
                          "jumpright=一直按右且每 %d 帧按住 A %d 帧，"
                          "stomp=一直按右且只在第 %d 帧起按住 A %d 帧（踩敌），"
                          "pipe=一直按右+跑+下且 A 按 %d/%d 周期脉冲（进竖管）"
