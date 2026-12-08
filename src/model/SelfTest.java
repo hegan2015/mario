@@ -6845,6 +6845,46 @@ public final class SelfTest {
         Asserts.eq("camX=154 → 列 1", wp.parserColumn(), 1);
         wp.camera.setLeftBound(1024);
         Asserts.eq("相机落在页内 118 像素处 → 列 7", wp.parserColumn(), 7);
+
+        // ⑯ 端到端：让门控走**正常 step() 帧管线**（不直接调 stepLoopCommand），
+        //    证明它不是只有合成调用才响的死代码。摆位用实测口径「页 9 第 0 列 = 相机 1930」。
+        //    站对：y=$b0 正是表项 1（世界 3 / 页 9 / Y=$b0）→ 放行，什么都不动。
+        World wk = new World(l44);
+        wk.player.x = Fixed.of(1930 + 100, 0);
+        wk.player.y = Fixed.of(0xb0, 0);
+        wk.player.playerState = Player.STATE_GROUND;
+        wk.camera.setLeftBound(1930);
+        wk.step(Input.NONE);
+        Asserts.eq("step() 管线：站对门控 → 不回卷", wk.loopBacks(), 0);
+        Asserts.eq("step() 管线：放行后玩家 x 不动", Fixed.px(wk.player.x), 1930 + 100);
+        Asserts.that("step() 管线：放行后标志清除", !wk.loopCommand().pending(), "pending=true");
+
+        //    站错：同一页同一列，只把 Y 换成 $40（表项 0 的 Y，不属于页 9）→ 回卷四页。
+        //    这是「走完整帧管线」比「直接调 stepLoopCommand」多覆盖的部分：回卷之后玩家与
+        //    相机要一起退 1024px，且同一帧内不会因为退完又落回门控窗口而重复触发。
+        World wj = new World(l44);
+        wj.player.x = Fixed.of(1930 + 100, 0);
+        wj.player.y = Fixed.of(0x40, 0);
+        wj.player.playerState = Player.STATE_GROUND;
+        wj.camera.setLeftBound(1930);
+        Asserts.eq("摆位时解析器页 9、列 0", wj.parserPage() + "/" + wj.parserColumn(), "9/0");
+        wj.step(Input.NONE);
+        Asserts.eq("step() 管线：站错门控 → 回卷一次", wj.loopBacks(), 1);
+        Asserts.eq("step() 管线：回卷把玩家退 4 页（1024px）",
+                Fixed.px(wj.player.x), 1930 + 100 - 1024);
+        Asserts.eq("step() 管线：回卷把相机退 4 页", wj.camera.leftBound(), 1930 - 1024);
+        Asserts.eq("step() 管线：回卷后解析器落到第 5 页", wj.parserPage(), 5);
+
+        //    列号非 0（相机 1946 → 列 1）→ 这一帧根本不判，哪怕 Y 站错也不回卷。
+        World wc2 = new World(l44);
+        wc2.player.x = Fixed.of(1946 + 100, 0);
+        wc2.player.y = Fixed.of(0x40, 0);
+        wc2.player.playerState = Player.STATE_GROUND;
+        wc2.camera.setLeftBound(1946);
+        wc2.step(Input.NONE);
+        Asserts.eq("step() 管线：列号非 0 → 不判定", wc2.loopBacks(), 0);
+        Asserts.that("step() 管线：不判定时标志仍挂着",
+                wc2.loopCommand().pending(), "pending=false");
     }
 
     /** 数场上还活着的食人花（A11 杀食人花断言用）。 */
