@@ -1045,6 +1045,13 @@ public final class UiSelfTest {
         check("TAB 切到 2 玩家", g.menu().numberOfPlayers() == 1,
                 "n=" + g.menu().numberOfPlayers());
 
+        // 入口条件：Tab 不能还是焦点遍历键，否则 KeyboardFocusManager 会在事件交给
+        // 本组件之前把它吞去切焦点，真机现象是「按 Tab 选不到几人玩」。
+        // 上面那条 setKey 断言是直接注入的，绕过了 AWT 分发链路——正是它当初漏网、
+        // 让 bug 一路活到真机的原因，所以这里必须显式守住分发入口。
+        check("Tab 未被焦点遍历键吞掉", !g.getFocusTraversalKeysEnabled(),
+                "getFocusTraversalKeysEnabled=true，真机 Tab 到不了 setKey");
+
         g.setKey(java.awt.event.KeyEvent.VK_ENTER, true);
         g.tickWithElapsed(16_666_667L);
         check("回车离开标题", !g.onTitle(), "onTitle=true");

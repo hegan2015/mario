@@ -225,6 +225,17 @@ public final class MarioGame extends JPanel {
     public MarioGame(ChrSheet chr, boolean withTitle) {
         setPreferredSize(new Dimension(Renderer.SCREEN_W * scale, Renderer.SCREEN_H * scale));
         setFocusable(true);
+        // 必须关掉焦点遍历键，否则真机上按 Tab 完全没有反应。
+        //
+        // JPanel 的默认 FORWARD_TRAVERSAL_KEYS 就是 {pressed TAB, ctrl pressed TAB}，
+        // KeyboardFocusManager 在把事件交给组件之前会先拿它去切焦点并吞掉该事件，
+        // 于是下面 setKey 里的 VK_TAB 分支永远收不到按键——
+        // 而本类只有这一个可聚焦组件，Tab 的「切焦点」用途本来就不存在。
+        //
+        // 这条坑在无头自测里看不见：UiSelfTest 是直接调 setKey(VK_TAB, true) 注入的，
+        // 绕过了 AWT 分发链路。故 titleModeGate 里补了一条
+        // 「Tab 未被焦点遍历键吞掉」的断言守住入口条件。
+        setFocusTraversalKeysEnabled(false);
         this.renderer = new Renderer(chr);
         this.world = new World(LevelLoader.load(1, 1));
         this.music = audio.MusicPlayer.forSong(areaSongOf(world.level));
