@@ -85,6 +85,24 @@ public final class Goomba implements Enemy {
 
     @Override public int hitboxRight() { return Fixed.px(x()) + Tuning.BBOX_CTRL_SMALL_ENEMY[2]; }
 
+    /**
+     * 上下边界同样走 ctrl 9：{@code $cf}+14 .. {@code $cf}+20。
+     *
+     * <p>本作 y 记的是精灵顶，比原版 {@code $cf} 大 {@link Tuning#ENEMY_Y_MINUS_CF}，
+     * 故换算成 +6/+12。之前用取整盒 16 高（{@code [y,y+16]}），盒顶比原版高 6px、
+     * 盒底低 4px，1-1 那只 Goomba 会早 2 帧判接触（stomp 段帧 195 起 22 处分叉）。
+     * 原版同帧实测：{@code $cf}=184、盒 [198,204]、玩家盒底 194（未踩）→ 199（踩到）。
+     */
+    @Override
+    public int hitboxTop() {
+        return Fixed.px(y()) + Tuning.BBOX_CTRL_SMALL_ENEMY[1] - Tuning.ENEMY_Y_MINUS_CF;
+    }
+
+    @Override
+    public int hitboxBottom() {
+        return Fixed.px(y()) + Tuning.BBOX_CTRL_SMALL_ENEMY[3] - Tuning.ENEMY_Y_MINUS_CF;
+    }
+
     @Override
     public void stomp(World w) {
         if (flatTimer > 0) {

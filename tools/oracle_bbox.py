@@ -35,7 +35,8 @@ def main(argv):
     ap.add_argument("--press-start-at", type=int, default=30)
     ap.add_argument("--slots", action="store_true",
                     help="另打印全部 8 个敌人盒槽（$04b0+4n）与各槽 x/state，用于定位真正接触的那只")
-    ap.add_argument("--input", default="right", choices=["right", "none", "jumpright"],
+    ap.add_argument("--input", default="right",
+                    choices=["right", "none", "jumpright", "stomp"],
                     help="按键脚本，口径与 tools/oracle_frames.py 一致（jumpright 才需要逐帧对齐跳键相位）")
     args = ap.parse_args(argv)
 
@@ -61,6 +62,8 @@ def main(argv):
             action = right
         elif args.input == "jumpright":
             action = idle if prev_zero else of.bits(np, right=True, a=of.jump_down(t - anchor))
+        elif args.input == "stomp":
+            action = idle if prev_zero else of.bits(np, right=True, a=of.stomp_down(t - anchor))
         else:
             action = idle
         if not started and f in (args.press_start_at, args.press_start_at + 2):
@@ -97,10 +100,13 @@ def main(argv):
             elr, ely = int(ram[0x4B2]), int(ram[0x4B3])
             px = int(ram[0x6D]) * 256 + int(ram[0x86])
             ex = int(ram[0x6E]) * 256 + int(ram[0x87])
-            print("t=%3d FrameCounter=$%02x(%d) parity=%d | player x=%d box[%d,%d]x[%d,%d] ctl=%d"
-                  " | enemy0 x=%d box[%d,%d]x[%d,%d] ctl=%d"
-                  % (t, fc, fc, fc & 1, px, pul, plr, puy, ply, pctl,
-                     ex, eul, elr, euy, ely, ectl))
+            ey = int(ram[0xCF])
+            cam = int(ram[0x71A])
+            ecb = int(ram[0x491])
+            print("t=%3d FrameCounter=$%02x(%d) parity=%d cam=%d | player x=%d box[%d,%d]x[%d,%d] ctl=%d"
+                  " | enemy0 x=%d y=%d box[%d,%d]x[%d,%d] ctl=%d st=%d cbits=$%02x"
+                  % (t, fc, fc, fc & 1, cam, px, pul, plr, puy, ply, pctl,
+                     ex, ey, eul, elr, euy, ely, ectl, int(ram[0x1E]), ecb))
             if args.slots:
                 parts = []
                 for n in range(8):

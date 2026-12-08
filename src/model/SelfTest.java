@@ -2441,20 +2441,52 @@ public final class SelfTest {
         w.player.vy = 2;
         w.player.vyFraction = 0;
         w.enemies.clear();
-        // 怪盒 [y, y+16] 必须落进玩家盒 [y+20, y+32] 内才有重叠，
-        // 旧代码把怪摆在玩家 y 上，两盒实际不相交。
+        // 盒几何先钉死：原版 ctrl 9 行 UL(3,14) LR(13,20) 是相对 Enemy_Y_Position 的，
+        // 而本作 Enemy.y 记的是精灵顶（比原版 $cf 低 8px），所以 y 方向要减 8。
+        // 依据 tools/oracle_bbox.py --input stomp 实测：原版 Goomba $cf=184、盒 [198,204]；
+        // 本作同一世界的同一只 y=192，故盒 = [y+6, y+12]。
+        Goomba bbox = new Goomba(100 * Fixed.PIXEL, 192);
+        Asserts.eq("Goomba 盒左 = x+3（asm:12777 ctrl 9 UL.x）", bbox.hitboxLeft(), 103);
+        Asserts.eq("Goomba 盒右 = x+13（LR.x）", bbox.hitboxRight(), 113);
+        Asserts.eq("Goomba 盒顶 = y+6（UL.y=14 减本作 y 与原版 $cf 的 8px 差）",
+                bbox.hitboxTop(), 198);
+        Asserts.eq("Goomba 盒底 = y+12（LR.y=20 减 8）", bbox.hitboxBottom(), 204);
+
+        // 把 Goomba 摆到「整个盒都落在玩家盒内」：踩踏判定不看像素容差，
+        // 只要两盒相交就算（玩家盒高 12、敌人盒高 6）。
         int goombaY = w.player.boxBottom() - Goomba.BOX_H;
         Goomba g = new Goomba(w.player.x, goombaY);
         w.enemies.add(g);
-        int overlap = Math.min(w.player.boxBottom(), goombaY + Goomba.BOX_H)
-                - Math.max(w.player.boxTop(), goombaY);
-        Asserts.that("前置：包围盒深度重叠（超过旧的 8px 容差）", overlap > 8, "重叠仅 " + overlap + "px");
+        int overlap = Math.min(w.player.boxBottom(), g.hitboxBottom())
+                - Math.max(w.player.boxTop(), g.hitboxTop());
+        Asserts.eq("前置：敌人盒整个落在玩家盒内", overlap, g.hitboxBottom() - g.hitboxTop());
         w.step(Input.NONE);
         Asserts.that("下落中深度重叠判踩踏", g.flattened(), "Goomba 未被踩扁");
         Asserts.eq("踩踏后玩家未受伤", w.player.life.name(), Player.Life.ALIVE.name());
         Asserts.eq("踩踏反弹速度 -4（asm:11512 SBnce，非 11478 的 -3）",
                 w.player.vy, World.STOMP_BOUNCE_SPEED);
         Asserts.eq("STOMP_BOUNCE_SPEED 就是 -4", World.STOMP_BOUNCE_SPEED, -4);
+
+        // 踩扁中的 Goomba 碰到玩家一律忽略（asm:11353-11356：state&7 >= 2 且 ID == Goomba → ExPEC）。
+        // 缺这条时玩家从扁片上弹起会被反复判侧撞受伤——改用「玩家移动前的盒」判碰撞时
+        // 正是这么暴露出来的（World.stepEnemyCollision）。
+        while (w.frame() % 2 != 1) {
+            w.step(Input.NONE);
+        }
+        w.player.y = Fixed.of(g.hitboxTop() - 18, 0);
+        w.player.vy = -2;
+        w.player.vyFraction = 0;
+        Asserts.that("前置：玩家盒与扁片盒重叠",
+                w.player.boxBottom() > g.hitboxTop() && w.player.boxTop() < g.hitboxBottom(),
+                "pT=" + w.player.boxTop() + " pB=" + w.player.boxBottom()
+                        + " gT=" + g.hitboxTop() + " gB=" + g.hitboxBottom());
+        int flatBefore = g.timer();
+        w.step(Input.NONE);
+        Asserts.eq("扁片再碰玩家不受伤", w.player.life.name(), Player.Life.ALIVE.name());
+        Asserts.that("扁片没有触发踩踏反弹（vy 不该被改写成 STOMP_BOUNCE_SPEED）",
+                w.player.vy != World.STOMP_BOUNCE_SPEED, "vy=" + w.player.vy);
+        Asserts.eq("扁片计时器只递减、没有被重复踩（stomp 会重置成满帧）",
+                g.timer(), flatBefore - 1);
 
         // 反向：上升中同样重叠 → 受伤（asm:11379 bmi 分支）
         World w2 = new World(w11);
@@ -2519,8 +2551,11 @@ public final class SelfTest {
         // 再碰一次：这次是踢壳，且玩家垂直速度为 0（不下落）也照样踢。
         // 玩家盒是 [y+20, y+32]，壳盒是 [y, y+16]（走 Player.boxTop 反解）：
         // 直接把玩家 y 设为 k.y() 会让玩家盒整体落在壳盒下方，两盒不相交，踢不到。
-        // 注意：玩家×敌人已经不再隔帧判定（见 World.stepEnemyCollision），
-        // 所以先把几何摆好再迈一帧，踢壳一定发生在这下一步里，不必再等偶数帧。
+        // 隔帧门（asm:11295-11297）让碰撞解算只在偶数帧跑（见 World.stepEnemyCollision），
+        // 故先对齐相位、再摆几何——对齐这一步本身会 step，会改玩家位置。
+        while (!World.enemyCollisionOnFrame(w.frame() + 1)) {
+            w.step(Input.NONE);
+        }
         w.player.y = Fixed.of(Fixed.px(k.y()) - (w.player.boxTop() - Fixed.px(w.player.y)), 0);
         w.player.vy = 0;
         w.player.vyFraction = 0;

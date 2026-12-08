@@ -1680,13 +1680,15 @@ public class World {
     }
 
     /**
-     * 敌人<b>×敌人</b>碰撞是否在本帧判定（asm:11547 {@code EnemiesCollision}）。
+     * 敌人碰撞是否在本帧判定：玩家×敌人（asm:11295）与敌人×敌人（asm:11547）共用。
      *
-     * <p>原版隔帧生效（04-detailed-design.md §4.3），门是 FrameCounter 的 d0。
-     * 注意<b>玩家×敌人那条路径不再用这个门</b>：原版玩家碰撞同样是一道
-     * {@code lda FrameCounter / lsr / bcs}（asm:11295），但原版会掉帧、FrameCounter 会跳号，
-     * 用本作严格 +1 的 frame 复现不出同一相位（1-1 实测两次死亡的 FrameCounter 一偶一奇）。
-     * 那条路径改由「帧内顺序 + 贴边即接触」精确对齐，见 {@link #stepEnemyCollision()}。
+     * <p>原版两处都是 `lda FrameCounter / lsr / bcs` 的隔帧门（04-detailed-design.md §4.3）。
+     * 本作 frame 严格 +1、原版 FrameCounter 会掉帧（f1395/f1396 同为 `$9e`），相位对不齐，
+     * 因此这条门<b>只能近似</b>：加上它把 1-1 stomp 段 22 处分叉清零、jumpright 段 2 从
+     * 208 降到 103，剩余残差的根因就是掉帧本身（见 docs/06-verification-status.md §4.1）。
+     *
+     * <p>注意 frame 在 {@link #stepFrameCount()} 里<b>先自增</b>（asm:806），所以「本帧判定」
+     * 用的是自增后的值：调用方想预判，要看 {@code enemyCollisionOnFrame(w.frame() + 1)}。
      */
     protected boolean shouldResolveEnemyCollision() {
         return enemyCollisionOnFrame(frame);
@@ -1962,9 +1964,10 @@ public class World {
         // t=192 与 t=759（tools/oracle_frames.py + tools/oracle_bbox.py 的实测帧表）；
         // 「先移动敌人再判」会让第二段提前一帧（t=758 就接触，停点 295 vs 原版 297）。
         // 而同两份死亡帧的 FrameCounter 一偶一奇（$5e / $65），说明原版那道
-        // `lsr / bcs` 隔帧门（asm:11295-11297）在本题上无法用固定相位复现
-        // （原版会掉帧，FrameCounter 会跳号），故玩家×敌人这条路径不套隔帧门，
-        // 由「贴边即算接触 + 敌人盒滞后一帧」精确对齐原版时间轴。
+        // `lsr / bcs` 隔帧门（asm:11295-11297）在本题上无法用固定相位完全复现
+        // （原版会掉帧，FrameCounter 会跳号）。本作照样加了同一道门（见下方
+        // shouldResolveEnemyCollision 调用）：相位仍是近似的，但配合正确的 Goomba 盒几何后
+        // 1-1 stomp 段与 jumpright 段 1 都逐帧全同，剩余残差只剩掉帧本身。
         if (player.life != Player.Life.ALIVE) {
             return;
         }
@@ -1975,6 +1978,10 @@ public class World {
         }
         // asm:11391：无敌计时未归零时整段跳过，玩家碰到敌人也不掉血。
         if (player.injuryTimer != 0) {
+            return;
+        }
+        // asm:11295-11297：FrameCounter 的 d0 未置位就整段跳过（隔帧门）。
+        if (!shouldResolveEnemyCollision()) {
             return;
         }
         int pL = player.boxLeft();
@@ -2024,6 +2031,16 @@ public class World {
                 continue;
             }
 
+            // asm:11349-11356：踩扁中的 Goomba（{@code Enemy_State}=$04）碰到玩家一律忽略。
+            // 原版这段先 {@code and #%00000111 / cmp #$02 / bcc ChkForPlayerInjury}
+            // （state 0/1 = 行走才算「活着的威胁」），再 {@code cmp #Goomba / beq ExPEC}
+            // 把扁片直接放行。缺这条会表现为「玩家从扁片上弹起时被判侧撞受伤」。
+            // {@link Enemy#defeated()} 目前只有 Goomba 覆写（扁片期间 alive 仍为 true），
+            // 缩壳的 Koopa 不算 defeated，踢壳路径不受影响。
+            if (e.defeated()) {
+                continue;
+            }
+
             // 1) 踢壳，asm:11347-11374。必须在踩踏判定之前：原版这段走 ExPEC 直接返回，
             //    既不给 -4 反弹，也不进 ChkForPlayerInjury。
             if (e.stompKicksShell()) {
@@ -2040,7 +2057,9 @@ public class World {
                 countKillIfNewlyDefeated(e, wasDefeated);
                 awardStompedEnemy(eL, eT);
                 player.vy = STOMP_BOUNCE_SPEED;
-                player.vyFraction = 0;
+                // asm:11512-11513 只写 Player_Y_Speed，**不碰** Player_Y_MoveForce，
+                // 所以反弹沿用下落中已经累积的分数部分；清零会让上升第一帧就少 1px
+                // （1-1 stomp 段帧 198 起 y 每帧偏 1px、累积到 3px）。
             } else {
                 // asm:11393-11522：侧向撞击。玩家从侧面碰到敌人时，若敌人正「背离」玩家，
                 // 先让它掉头（EnemyTurnAround），然后照原版一样受伤。

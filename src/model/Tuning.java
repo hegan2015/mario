@@ -391,6 +391,22 @@ public final class Tuning {
      */
     public static final int[] BBOX_CTRL_SMALL_ENEMY = {3, 14, 13, 20};
 
+    /**
+     * 本作 {@code Enemy.y()}（精灵顶边）比原版 {@code Enemy_Y_Position}（{@code $cf}）大多少像素。
+     *
+     * <p>这个 8 是同一只 Goomba 在同一段脚本下的两侧实测（tools/oracle_bbox.py
+     * {@code --input stomp}）：原版 {@code $cf}=184、盒 {@code [198,204]}
+     * ＝{@code $cf}+{ctrl 9 的 14/20}；本作在同一世界位置 {@code y}=192
+     * （＝地面顶 208 − 精灵高 16，按精灵顶边记）→ 盒必须仍是 {@code [198,204]}，
+     * 故相对本作 y 是 +6/+12。用默认的 16px 全高盒时盒是 {@code [192,208]}，
+     * 盒顶高 6px、盒底低 4px，1-1 那只 Goomba 会早 2 帧判接触
+     * （stomp 段帧 195 起 22 处分叉，x 全对、只有 y 差）。
+     *
+     * <p>因此凡是要照「相对 {@code $cf}」的表覆写 {@code hitboxTop()/hitboxBottom()}
+     * 的敌人，垂直偏移都要先减掉这 8。
+     */
+    public static final int ENEMY_Y_MINUS_CF = 8;
+
     /** 按 ctrl 取碰撞盒行；越界即配置错误，不做静默兜底。 */
     public static int[] bboxRow(int ctrl) {
         switch (ctrl) {
