@@ -303,8 +303,24 @@ PutPlayerOnVine:
 
 ## 9. 尚未提取的部分
 
-以下仍需继续从 `smbdis.asm` 提取，未在上面列出：
+> 本节原列「敌人行为 / 关卡数据 / CHR 与音频」三项，现已全部落实，逐项交代去向，
+> 免得被当成待办重做（2026-12-08 更新）：
 
-- 敌人行为（各 `Proc*` 例程）
-- 关卡数据（不在本反汇编内，需另外的对象表格式文档）
-- CHR 图块与音频（本反汇编明确声明需要"character rom data"，不含图块）
+| 原列项 | 现状 | 出处 |
+| --- | --- | --- |
+| 敌人行为（各 `Proc*` 例程） | **已提取**：Goomba/Koopa/Paratroopa/Buzzy、火焰棒 `$1b-$1f`、库巴 `$2d`、Blooper、青鱼、Lakitu/Spiny/HammerBro、疯狂生成器 `$14/$17/$18`、敌人互撞、侧向撞击 | `docs/06` §2 的「敌人行为」「敌人之间碰撞」「火焰棒行为」等行，逐条带 `asm:行号`；对照实现 `src/model/*.java` |
+| 关卡数据 | **已提取且已与真实 ROM 对表**：34 area 关卡流 + 34 area 敌人流共 3372 + 1088 字节 | `tools/gen_area_data.py --check` + `tools/check_levels_against_rom.py`（搜进 PRG 逐字节命中） |
+| 音频 | **已提取**：20 header + 1349 字节字节池 + 8/8/33 索引表 | `tools/gen_songs.py` |
+| CHR 图块 | **位图本体不在反汇编里**（汇编器声明需要 character ROM），但**图块号表已全部提取并接线**：背景 `MetatileGraphics`、玩家 `PlayerGraphicsTable`、敌人 `EnemyGraphicsTable`/`EnemyGfxTableOffsets`、道具 `PowerUpGfxTable`、火球/爆炸 `ExplosionTiles`、碎砖 `$84`/palette `$03`（`BrickChunkGfx`，asm:14163 `DrawBrickChunks`）、两面旗、HUD 字形 `TopStatusBarLine`/`StatusBarData` | 位图由 `./run.sh -Dsmb.chr=xxx.nes` 从用户的 iNES 文件读（`ChrSheet`）；表侧见 `docs/06` §2 与 §3 V1 行 |
+
+**列表内的项都已无遗留**——连原先挂着的「库巴丢锤子」也补完了（2026-12-08）：
+`SpawnHammerObj`（asm:6874-6906，d3 + 杂项槽两道门）与 `ProcHammerObj`（asm:6907-6952，
+举手 14 帧 `$90→$02`、`SetHSpd` 起跳 −2px/帧、重力 `$10`/最大 4px）落在
+`src/model/Hammer.java`，投掷时机在 `Bowser.stepVerticalAndHammer`（`FrameCounter&%11==0`
+且竖向计时器归零那一帧，asm:10219-10225）。
+
+仍有一处「同一张表、另一条分支」不接线：`DrawBrickChunks` 在关底例程
+（`GameEngineSubroutine == $05`）时改用 tile `$75`/palette `$02` 画塌桥掉块
+（asm:14166-14168），本作塌桥目前只逐块移除瓦片、还没有掉块对象，
+已在 `BrickChunkGfx` 类注释里登记。
+另：`Tuning.ROM_ASSETS_APPROVED` 仍是 `false`、`Tuning.ROM_SHA1` 仍为空，等用户给 ROM 后填。

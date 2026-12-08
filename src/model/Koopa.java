@@ -67,6 +67,31 @@ public final class Koopa implements Enemy {
     private State state = State.WALKING;
     private boolean alive = true;
 
+    /**
+     * 壳的复活倒计时，照 asm:11509-11511 写入、asm:9311-9353 {@code ReviveStunned} 递减。
+     *
+     * <p><b>单位是「区间计时器次」，不是帧</b>：原版这颗是 {@code EnemyIntervalTimer}
+     * （{@code $0796}），落进 asm:796-800 的区间计时器段（下标 {@code ≥ $15}），
+     * 每 {@code $14 + 1 = 21} 帧才减 1。所以 {@code $10} 换算成帧约 336 帧（5.6 秒），
+     * 这正好对上「缩壳后放着不管、过几秒它自己爬起来」的手感；按帧减会变成 16 帧复活。
+     */
+    private int intervalTimer;
+
+    /**
+     * 这颗壳自己的连撞计数，照 asm:11653 {@code inc ShellChainCounter,x}。
+     *
+     * <p>原版 {@code ShellChainCounter}（{@code $0492}）与 {@code Enemy_State} 同段、
+     * <b>按敌人槽下标寻址</b>，所以每只壳各记各的。早先本移植用 {@link World} 上的一个
+     * 全局计数，同屏两颗滑行壳同时刷分时分数会串在一起。
+     */
+    private int shellChain;
+
+    /** 打一颗壳后写入的复活倒计时（区间计时器次），asm:11497 {@code RevivalRateData} 第 0 项。 */
+    public static final int REVIVE_INTERVAL_TICKS = 0x10;
+
+    /** 复活后的水平速度绝对值，asm:9210 {@code RevivedXSpeed: dc.b $08, $f8}。 */
+    private static final int REVIVE_SPEED = 0x08;
+
     /** 变体，默认绿龟（保持既有两参构造的行为不变）。 */
     private final Kind kind;
 
@@ -96,8 +121,21 @@ public final class Koopa implements Enemy {
     @Override public int y() { return y8 >> 4; }
     @Override public int vx() { return vx; }
     @Override public int vy() { return vy8 >> 4; }
-    @Override public int timer() { return 0; }
+
+    /**
+     * 壳的复活倒计时，照原版 {@code EnemyIntervalTimer}（{@code $0796}）。
+     *
+     * <p>行走态恒 0（原版这颗计时器平时不参与行走逻辑）；缩壳/滑行时从
+     * {@link #REVIVE_INTERVAL_TICKS} 往下数，归零即复活成行走龟。
+     */
+    @Override public int timer() { return intervalTimer; }
+
     @Override public boolean alive() { return alive; }
+
+    /** 这颗壳自己的连撞计数，见 {@link #shellChain}。 */
+    @Override public int shellChainCount() { return shellChain; }
+
+    @Override public void incShellChain() { shellChain++; }
 
     /** 对象号按变体返回，照 asm:597-599 {@code GreenKoopa/RedKoopa/BuzzyBeetle}。 */
     @Override public int id() {
@@ -163,10 +201,12 @@ public final class Koopa implements Enemy {
             case WALKING:
                 // 踩行走龟 → 缩壳。壳比站姿矮，需要把 y 下移对齐地面。
                 // 站姿高度按变体取值（绿/红龟 24、铁头 16），不能写死 BOX_H。
-                int standH = boxHeight();
+                int standH = standHeight();
                 state = State.SHELL;
                 vx = 0;
                 y8 += (standH - SHELL_H) << 8;
+                // asm:11509-11511：被打成壳时写复活倒计时 $10（困难模式 $0b）。
+                intervalTimer = REVIVE_INTERVAL_TICKS;
                 w.emit(World.Event.Type.SOUND, "stomp");
                 break;
             case SHELL:
@@ -176,14 +216,43 @@ public final class Koopa implements Enemy {
                 w.emit(World.Event.Type.SOUND, "kick");
                 break;
             case SLIDING:
-                // 踩滑行壳 → 停下
+                // 踩滑行壳 → 停下（asm:11352 的 d7 走 ChkForPlayerInjury → EnemyStomped
+                // → HandleStompedShellE：状态回 $04 并**重写**倒计时 $10）。
                 state = State.SHELL;
                 vx = 0;
+                intervalTimer = REVIVE_INTERVAL_TICKS;
                 w.emit(World.Event.Type.SOUND, "stomp");
                 break;
             default:
                 break;
         }
+    }
+
+    /** 站姿高度（像素），按变体区分：绿/红龟 24，铁头与栗宝宝同高 16。 */
+    private int standHeight() {
+        return kind == Kind.BUZZY ? BUZZY_BOX_H : BOX_H;
+    }
+
+    /**
+     * 壳的复活倒计时到点 → 变回行走龟，照 asm:9339-9353 {@code ReviveStunned}。
+     *
+     * <pre>
+     * 计时器非 0 → 什么都不做（原版跳到 ChkKillGoomba 检查栗宝宝擦除）
+     * 计时器 = 0 → Enemy_State 清零（回正常态）
+     *             副方向 = (FrameCounter & 1) + 1，即 1=右 / 2=左
+     *             水平速度 = RevivedXSpeed[FrameCounter & 1]：$08 / $f8
+     * </pre>
+     *
+     * <p>原版那颗方向与速度取自同一个 {@code FrameCounter} 的 d0，所以方向与速度天然一致；
+     * 这里同样用一个判断，别拆成两个随机源。
+     */
+    private void revive(World w) {
+        int standH = standHeight();
+        state = State.WALKING;
+        vx = (w.frame() & 1) == 0 ? REVIVE_SPEED : -REVIVE_SPEED;
+        // 站姿比壳高 8px，脚底不动 → 盒顶抬回去。
+        y8 -= (standH - SHELL_H) << 8;
+        intervalTimer = 0;
     }
 
     @Override
@@ -226,18 +295,32 @@ public final class Koopa implements Enemy {
         if (!alive) {
             return;
         }
+        // 0. 壳的复活倒计时，asm:9311-9353 ReviveStunned。
+        //    位置照原版：ReviveStunned 在 MoveNormalEnemy 的开头，早于移动与重力；
+        //    计时器归零那一帧只切状态与速度就 rts（不移动）。递减节奏走区间计时器
+        //    （每 21 帧一次），不能按帧减——见 intervalTimer 的注释。
+        if (state != State.WALKING) {
+            if (intervalTimer > 0 && w.intervalTimerTick()) {
+                intervalTimer--;
+            }
+            if (intervalTimer == 0) {
+                revive(w);
+                return;
+            }
+        }
         TileMap map = w.tileMap;
         int boxH = boxHeight();
 
-        // 1. 水平移动（静止壳不移动）+ 撞墙转身
+        // 1. 撞墙转身 + 水平移动（静止壳不移动）
+        //    探点用本帧移动前的 X：asm:9072-9080 里 EnemyToBGCollisionDet 在
+        //    EnemyMovementSubs 之前；Y 取盒中心那一行（原版 +$14 落行 10，实测定案为
+        //    空行，见 Goomba.step 注释与 .tmp/bbprobe.py）。
         if (vx != 0) {
-            int newX = x + vx;
-            int probeX = Fixed.px(newX) + (vx < 0 ? 0 : BOX_W);
+            int probeX = Fixed.px(x) + (vx < 0 ? 0 : BOX_W);
             if (solidAt(map, probeX, Fixed.px(y()) + boxH / 2)) {
                 vx = -vx;
-            } else {
-                x = newX;
             }
+            x += vx;
         }
 
         // 2. 重力

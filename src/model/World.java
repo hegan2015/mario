@@ -153,19 +153,13 @@ public class World {
     public int stompChainCounter;
 
     /**
-     * 壳连撞计数 = 原版 {@code ShellChainCounter}（{@code $0492}）。
+     * 壳连撞计数<b>不在这里</b>——原版 {@code ShellChainCounter}（{@code $0492}）与
+     * {@code Enemy_State} 同段、按敌人槽下标寻址，每只壳各记各的，所以它落在
+     * {@link Koopa#shellChainCount()} 里；计分入口见 {@link #awardShellChainKill}。
      *
-     * <p>滑行壳每撞死一个敌人 +1（asm:11653 {@code inc ShellChainCounter}），
-     * 分值控制码 = {@code $04 + 计数}（asm:11650 {@code adc #$04}），
+     * <p>分值控制码 = {@code $04 + 计数}（asm:11650 {@code adc #$04}），
      * 于是同一只壳连撞依次是 400/500/800/1000/2000/4000/5000/8000。
-     *
-     * <p><b>偏离</b>：原版把计数存在壳对象自己的槽里（{@code ShellChainCounter,x}），
-     * 同屏两颗滑行壳各记各的。本移植用全局一个计数——实战里同时有两颗滑行壳的
-     * 情形要求玩家先踢出两颗壳，两者共存期内的分数会比原版串在一起；
-     * 要完全对齐需把计数挪进 {@link Koopa}，届时 {@link #awardShellChainKill} 的两个
-     * 调用点改为按主动方取值。
      */
-    public int shellChainCounter;
 
     /**
      * 上一帧处于「已接触」状态的敌人对，照 asm:11580-11598 的 {@code Enemy_CollisionBits}。
@@ -277,12 +271,12 @@ public class World {
      *
      * <p>asm:5626-5648 {@code PlayerHole}：
      * <pre>
-     * ldy #$04 / sty $07        ; 默认门限 = $04（4×256 = 1024px）
+     * ldy #$04 / sty $07        ; 默认门限 = $04
      * ...
      * HoleDie: inx              ; 掉坑 / 时间到才走到这里
      * ...
      * HoleBottom: ldy #$06
-     *             sty $07       ; 掉坑把门限抬到 $06（6×256 = 1536px）
+     *             sty $07       ; 掉坑把门限抬到 $06
      * ChkHoleX: cmp $07         ; Player_Y_HighPos vs $07
      * </pre>
      * 撞敌死亡时子程序已是 {@code $0b}，{@code cpy #$0b / beq ChkHoleX} 直接跳过
@@ -290,13 +284,18 @@ public class World {
      *
      * <p>两者都取 {@code $06} 会让撞敌死亡多等 512px 下坠（约 2.5 秒），
      * 死亡到重生的节奏明显拖沓。
+     *
+     * <p><b>换算成像素时必须减 1</b>：{@code Player_Y_HighPos} 从 1 起算（1 = y 在 0..255），
+     * 不是「y 的高位字节」。故 HighPos &gt;= $04 等价于 y &gt;= 3×256 = 768px，
+     * 直接写成 4×256 = 1024px 会晚 256px（约 21 帧）才触发重生——
+     * 实测原版 1-1 掉坑在 y=772（HighPos=4）当帧就切去扣命。
      */
-    public static final int DEATH_FALL_LIMIT_PX = 4 * 256;
+    public static final int DEATH_FALL_LIMIT_PX = 3 * 256;
 
-    /** 掉坑的门限，asm:5646-5648 {@code HoleBottom: ldy #$06}，比撞敌死亡多等 2 屏。 */
-    public static final int DEATH_FALL_LIMIT_HOLE_PX = 6 * 256;
+    /** 掉坑的门限，asm:5646-5648 {@code HoleBottom: ldy #$06}，比撞敌死亡多等 2 屏（$06 → 5×256 = 1280px）。 */
+    public static final int DEATH_FALL_LIMIT_HOLE_PX = 5 * 256;
 
-    /** 本次死亡的 y 门限，由死因决定（撞敌/时间到 1024，掉坑 1536）。 */
+    /** 本次死亡的 y 门限，由死因决定（撞敌/时间到 768，掉坑 1280）。 */
     private int deathFallLimitPx = DEATH_FALL_LIMIT_PX;
 
     /**
@@ -592,6 +591,157 @@ public class World {
      * 时由 {@code PlayerInjuryBlink} 收尾归零（asm:5749-5777）。
      */
     public int timerControl;
+
+    /** 不在关卡重进流水线里。 */
+    public static final int RELOAD_NONE = -1;
+
+    /** 关卡初始化帧：屏幕左边界归零，玩家坐标不动。 */
+    public static final int RELOAD_INIT_AREA_FRAME = 0;
+
+    /** 屏幕例程链首帧：玩家坐标开始读作 0。 */
+    public static final int RELOAD_SCREEN_ROUTINE_START = 1;
+
+    /**
+     * 屏幕例程链的<b>典型</b>帧数（163），对齐原版 {@code ScreenRoutines} 的
+     * {@code ScreenRoutineTask} 推进：
+     * <ul>
+     *   <li>6 帧：task 0/1/2/3/4（写状态栏、清屏、建关卡数据，单帧即过）；</li>
+     *   <li>中间屏窗口：task 7 {@code ResetSpritesAndScreenTimer} 等
+     *       {@code ScreenTimer} 从 7 减到 0——<b>不是常数</b>，见
+     *       {@link #RELOAD_SCREEN_HOLD_FRAMES}；</li>
+     *   <li>1 帧：task 7 真读到 0 的那一帧（{@code MoveAllSpritesOffscreen} + 复位 timer，
+     *       再 {@code inc ScreenRoutineTask}）；<b>task 5 不单独占帧</b>——它看到 timer
+     *       已是 0 就当场复位并落到 task 6，两帧合一；</li>
+     *   <li>16 帧：task 8 {@code AreaParserTaskControl} 12 帧 + task 9/$0a/$0b/$0c 各 1 帧。</li>
+     * </ul>
+     * 163 = 6 + 140 + 1 + 16 是「{@code ScreenTimer} 复位后第 14 帧就碰上区间计时器节拍」时的值。
+     * 链的真实长度随相位浮动（±10 帧），由 {@link #reloadPlaceAt} 逐帧算，
+     * 本常量只作参考与文档锚点。
+     */
+    public static final int RELOAD_SCREEN_ROUTINE_FRAMES = 163;
+
+    /**
+     * 中间屏等待的<b>典型</b>帧数（140 = 7 拍 × 20）。
+     *
+     * <p>为什么不是常数：{@code ScreenTimer}（{@code $07a0}）在 {@code Timers}（{@code $0780}）
+     * 里的下标是 {@code $20}，属于<b>区间计时器</b>段，只在
+     * {@code IntervalTimerControl}（{@code $077f}）借位那一帧才递减（asm:790-800），
+     * 即每 21 帧减 1 格。复位值是 {@code #$07}（asm:1787），所以等待长度 =
+     * 「到下一次区间节拍还有几帧」+ 6 × 21，取值 127-147，取决于死在第几帧。
+     *
+     * <p>硬证据（nes-py 真跑 ROM，逐帧读 {@code $07a0} 与 {@code $077f}；探针做法见
+     * {@code tools/oracle_frames.py}）：1-1 一直按右时 {@code ScreenTimer} 在
+     * 第 407 行被复位成 7、在第 420/441/…/546 行递减到 0，黑屏段 164 行
+     * （本作 163 行——差的那 1 行是本作 {@code IntervalTimerControl} 相位领先 1 帧，
+     * 原版的相位是从标题画面一路带过来的，且原版偶尔一帧内跑两轮主循环）。
+     * 换成「按右 + 每 60 帧按 A」后原版黑屏掉到 155 行，本作 154 行。
+     * 两个脚本、两个场景，本作都稳定短 1 行（right 164/163、jumpright 155/154），
+     * 差的那 1 行仍是上面说的 {@code IntervalTimerControl} 相位领先 1 帧。
+     * <b>不能用常量对齐</b>：窗口长度 = f(死亡帧在 21 帧区间节拍里的位置)，
+     * 把 {@link #RELOAD_SCREEN_HOLD_START} 挪一帧只会把一个脚本对齐、把另一个推开；
+     * 两个脚本之间差 9 行也正说明这一点，与链长无关。
+     */
+    public static final int RELOAD_SCREEN_HOLD_FRAMES = 140;
+
+    /**
+     * 链内 {@code DisplayIntermediate}（{@code ScreenRoutineTask = 6}）那一帧：
+     * 只做一件事——把 {@code ScreenTimer} 复位成 {@code #$07}。
+     */
+    public static final int RELOAD_SCREEN_HOLD_START = RELOAD_SCREEN_ROUTINE_START + 5;
+
+    /**
+     * 中间屏等待结束（{@code ScreenTimer} 读作 0 的那一行）到摆位行的帧数：<b>21</b>。
+     *
+     * <p>实测（nes-py 真跑 ROM，逐帧读 {@code $073c ScreenRoutineTask} 与
+     * {@code $07a0 ScreenTimer}，1-1 一直按右）：
+     * <pre>
+     * 行 406  task=6  timer=0   该帧 DisplayIntermediate 执行 jsr ResetScreenTimer
+     *                          （asm:1564），timer 置 7、inc ScreenRoutineTask → 7
+     * 行 546  timer 减到 0      ScreenRoutines 在本帧比 Timers 早跑，还没看到 0
+     * 行 547  task=8           task 7 看到 0（asm:1780-1784）→ 复位 7、task → 8
+     * 行 559/560/561/562       task 9 / 0a / 0b / 0c，0c DrawTitleScreen 走
+     *                          IncModeTask_B 离开屏幕例程链
+     * 行 567  采样 x=40,y=176   摆位
+     * </pre>
+     * 546 → 567 共 21 行 = 1（task 7 读到 0）+ 12（task 8）+ 4（task 9-0c）
+     * + 2（二级初始化）+ 1（游戏核心）+ 1（摆位行自身）。
+     * 旧值 19 的分解（「收尾 15 + 二级 2 + 核心 1 + 1」）把 task 8
+     * {@code AreaParserTaskControl} 记成 15 帧，实测是 <b>12 帧</b>（547-558），
+     * 加上 task 9-0c 各 1 帧、之后还有 5 行，才是 21。
+     *
+     * <p>少算这 2 帧的可见后果：1-1 一直按右时中间屏只有 161 帧（原版 164），
+     * 且每次死亡都少 2 帧，段 2/3 的差分起点逐次前移。
+     */
+    public static final int RELOAD_HOLD_END_TO_PLACE = 21;
+
+    private static final int RELOAD_SECONDARY_FRAMES = 2;
+
+    /** 二级初始化首帧（{@code SecondaryGameSetup}，2 帧）；相位对齐时的值，实际由 {@link #reloadPlaceAt} 算。 */
+    public static final int RELOAD_SECONDARY_START =
+            RELOAD_SCREEN_ROUTINE_START + RELOAD_SCREEN_ROUTINE_FRAMES;
+
+    /** 游戏核心首帧（{@code GameCoreRoutine} 刚回来，子程序已置 $07 但还没摆位）。 */
+    public static final int RELOAD_CORE_FRAME = RELOAD_SECONDARY_START + RELOAD_SECONDARY_FRAMES;
+
+    /** 摆位帧：坐标回到出生点／半程点，恢复操作（相位对齐时的值，实际见 {@link #reloadPlaceAt}）。 */
+    public static final int RELOAD_PLACE_FRAME = RELOAD_CORE_FRAME + 1;
+
+    /**
+     * {@link #reloadPlaceAt} 的「还算不出来」哨兵：进流水线时置此值，等中间屏等待
+     * 结束那一帧（{@link #stepScreenRoutine()}）才算得出真实摆位帧。
+     */
+    static final int RELOAD_PLACE_UNKNOWN = Integer.MAX_VALUE;
+
+    /**
+     * 关卡重进流水线已过帧数，{@link #RELOAD_NONE} 表示不在流水线里。
+     *
+     * <p>原版掉一条命后<b>不是当帧重生</b>：{@code PlayerLoseLife}（asm:2907）只扣命，
+     * 随后走 {@code ContinueGame → InitializeArea → ScreenRoutines → SecondaryGameSetup →
+     * GameCoreRoutine} 一整条重进流水线，中间还要播 140 帧中间屏。
+     * 原版 1-1 一直按右、第 400 帧掉坑，用 nes-py 真跑 ROM 逐帧录得：
+     * <pre>
+     * 400  297/772/185   PlayerHole 判死
+     * 401  297/772/185   PlayerLoseLife 扣命（坐标、相机都不动）
+     * 402  297/772/0     InitializeArea：屏幕左边界归零
+     * 403  0/0/0         ScreenRoutines 首项把玩家坐标清零
+     * …    0/0/0         共 164 帧
+     * 567  40/176/0      摆回出生点，恢复操作
+     * </pre>
+     * 本字段就是这条时间轴的下标（0 对应上表的 402 帧）。
+     */
+    private int reloadElapsed = RELOAD_NONE;
+
+    /** 重进流水线当前阶段，初值 {@link ReloadPhase#NONE}。 */
+    private ReloadPhase reloadPhase = ReloadPhase.NONE;
+
+    /**
+     * 中间屏计时器，asm:102 {@code ScreenTimer = $07a0}。
+     *
+     * <p>它的下标在 {@code Timers}（{@code $0780}）里是 {@code $20}，所以和
+     * {@link Player#injuryTimer} 一样只在区间节拍那帧递减（每 21 帧 1 格）。
+     * 复位值 {@code #$07}（asm:1787 {@code ResetScreenTimer}）。
+     */
+    private int screenTimer;
+
+    /**
+     * 本次重进的摆位帧（{@link #reloadElapsed} 的下标）。
+     *
+     * <p>不是常数：链内中间屏窗口由 {@link #screenTimer} 决定，长度随区间计时器相位浮动
+     * （127-147 帧），所以摆位帧要等窗口结束那帧才算得出来。进流水线时先置
+     * {@link #RELOAD_PLACE_UNKNOWN}，等 {@link #stepScreenRoutine()} 算出来。
+     */
+    private int reloadPlaceAt = RELOAD_PLACE_UNKNOWN;
+
+    /**
+     * 死亡当帧记下的相机页号，{@code -1} 表示「没记，按当前相机算」。
+     *
+     * <p>为什么要单独存一份：原版 asm:2920-2941 {@code PlayerLoseLife} 是<b>扣命那一刻</b>
+     * 就拿 {@code ScreenLeft_PageLoc} 跟半程页比、把结论存进 {@code HalfwayPage}；
+     * 而 {@code InitializeArea}（asm:2669）在此之后才把屏幕左边界清零。
+     * 本作若等到 {@link #respawn()} 再去读相机，读到的永远是被清零后的第 0 页，
+     * 半程点重生就永远不会生效（回归用例「越过半程点：相机回到第 5 页」因此变红）。
+     */
+    private int deathCameraPage = -1;
 
     /**
      * 区间计时器控制，asm:80 {@code IntervalTimerControl = $077f}。
@@ -952,6 +1102,14 @@ public class World {
         stepInput(in);
         // 1.5 计时器递减（主计时控制 + 区间计时器，asm:786-800）
         stepTimers();
+        // 1.52 帧计数 +1 —— 位置照 asm:806 `inc FrameCounter`：在计时器之后、
+        //      伪随机移位（asm:808-816）与 OperModeExecutionTree 之前。
+        //      **不能放到 step 末尾**：`PlayerEnemyCollision` 用 FrameCounter 的 d0 隔帧
+        //      （asm:11295-11297 `lda FrameCounter / lsr / bcs NoPUp`，奇数帧直接跳过）。
+        //      放末尾会让整帧奇偶反相——ROM 实测（tools/oracle_bbox.py）原版
+        //      t=192 时 FrameCounter 为偶并判碰撞、t=191 为奇跳过；本作 t=192 读到 191
+        //      就成了奇、反到 t=191 判，1-1 一直按右时玩家停点 295px vs 原版 297px。
+        stepFrameCount();
         // 1.55 伪随机寄存器移位（asm:803-816，NMI 每帧做一次）
         stepPseudoRandom();
         // 1.6 受伤闪烁子程序（asm:5745 PlayerInjuryBlink）
@@ -961,11 +1119,19 @@ public class World {
             stepDeath();
             return;
         }
+        // 1.75 关卡重进流水线（扣命之后、摆回出生点之前的那 165 帧）
+        if (reloadPhase != ReloadPhase.NONE) {
+            stepReload();
+            return;
+        }
         if (gameEngineSubroutine == SUB_PLAYER_LOSE_LIFE) {
             stepLoseLife();
             return;
         }
         // 2. 玩家状态机推进（物理积分 → 碰撞解算 → 状态转移）
+        //    滚动段（ScrollHandler）不在这一行之后跑，而是由 Player.step 插到「移动」与
+        //    「背景碰撞」之间——原版顺序见 World.stepScrollPhase() 的注释。
+        scrollPhaseDone = false;
         stepPlayer();
         // 2.5 管道进入与换区（asm:12271 HandlePipeEntry / asm:5684 VerticalPipeEntry /
         //     asm:5706 SideExitPipeEntry / asm:5494 PlayerEntrance）
@@ -983,15 +1149,16 @@ public class World {
         stepScroll();
         // 4.5 藤蔓生长并写可攀瓦片（asm:6706 VineObjectHandler）
         stepVines();
+        // 6. 玩家×敌人碰撞（asm:9068-9079 RunNormalEnemies 的顺序：包围盒 → 碰撞 → 移动）。
+        //    **必须排在 stepEnemies 之前**：原版每帧先拿敌人「本帧还没动」的坐标算包围盒，
+        //    判完玩家碰撞才执行 EnemyMovementSubs。若先移动再判，接触点会早一帧
+        //    （ROM 实测：1-1 一直按右的第二次死亡，本作在原版前 1 帧判死，停点 295 vs 297）。
+        stepEnemyCollision();
         // 5. 敌人逐只推进（各自计时器）
         stepEnemies();
         // 5.5 敌人×敌人碰撞（asm:11547 EnemiesCollision）：滑行壳撞死别的敌人 / 普通敌人互撞掉头。
         //     自己判隔帧，与原版一致（两处都看 FrameCounter 的 d0）。
         stepEnemyVsEnemyCollision();
-        // 6. 敌人碰撞判定 —— 隔帧生效（需求 R3.2）
-        if (shouldResolveEnemyCollision()) {
-            stepEnemyCollision();
-        }
         // 6.2 浮空数字推进（踩敌得分在 5 帧后才真正落账，asm:1284）
         stepFloateyNums();
         // 6.5 顶块反应（砖块击碎 / 问号块出物 / 金币）
@@ -1014,8 +1181,6 @@ public class World {
         stepFireworksBursts();
         // 11. 关卡计时递减
         stepTimer();
-        // 12. 帧计数 +1
-        stepFrameCount();
     }
 
     // ---- 以下各步骤拆开，便于自测验证「顺序」，也便于后续按需覆写 ----
@@ -1060,6 +1225,10 @@ public class World {
             }
             // asm:796-800 的区间计时器段（下标 $15-$23，每 $14 帧减 1）。
             // WorldEndTimer = $07a1 落在该段（$07a1-$0780 = $21），因此是每 21 帧减 1。
+            // ScreenTimer = $07a0（下标 $20）同在段内，asm 从 x=$23 往下扫，顺序上先于 $21。
+            if (screenTimer > 0) {
+                screenTimer--;
+            }
             if (worldEndTimer > 0) {
                 worldEndTimer--;
             }
@@ -1207,7 +1376,24 @@ public class World {
         }
     }
 
-    protected void stepCamera() {
+    /**
+     * 滚动段（asm:5379-5455 {@code ScrollHandler}）：相机跟随 + {@code ChkPOffscr} 夹边。
+     *
+     * <p><b>调用时机由 {@link Player#step} 决定，不是由 {@link #step} 决定</b>：原版把
+     * ScrollHandler 夹在 {@code PlayerMovementSubs}（asm:5592）与 {@code PlayerBGCollision}
+     * （asm:5610）之间，所以「撞墙当帧置的 {@code SideCollisionTimer}」要到<b>下一次</b>
+     * 滚动判定才生效（{@code ImpedePlayerMove} asm:12319 只被 PlayerBGCollision 调用：
+     * asm:11831/12015/12117）。若把滚动放在碰撞之后，撞墙当帧就被自己刚置的计时器挡住，
+     * 相机整段晚 1px——ROM 实测（1-1 右跑+周期跳）帧 199 原版 {@code cameraLeft}=195、本作 194。
+     *
+     * <p>只对「跑到常规物理」的帧生效；管道过场/滑杆/受伤闪烁/变身演出的帧不进
+     * PlayerCtrlRoutine（原版同样不调 ScrollHandler），由 {@link #stepCamera()} 兜底。
+     */
+    void stepScrollPhase() {
+        if (scrollPhaseDone) {
+            return;
+        }
+        scrollPhaseDone = true;
         // 演出期间滚动由 PlayerVictoryWalk 手动驱动（asm:1166 ScrollScreen），
         // 常规跟随必须停，否则会和手动滚动互相拉扯。
         if (victoryTask != VictoryTask.NONE) {
@@ -1216,6 +1402,23 @@ public class World {
         camera.update(player, tileMap, frame);
         clampPlayerToScreenEdges();
     }
+
+    protected void stepCamera() {
+        // 演出期间滚动由 PlayerVictoryWalk 手动驱动（asm:1166 ScrollScreen），
+        // 常规跟随必须停，否则会和手动滚动互相拉扯。
+        if (victoryTask != VictoryTask.NONE) {
+            camera.recordPlayerScreenX(player);
+            return;
+        }
+        // 兜底：Player.step 在本帧提前退出（管道过场/滑杆/闪烁/变身）时滚动段还没跑。
+        stepScrollPhase();
+        // 原版 Player_Pos_ForScroll 在渲染玩家时写（asm:14566），供下一帧的
+        // ScrollHandler 判定门限；这里等价地在帧末记一次（碰撞之后取最终位置）。
+        camera.recordPlayerScreenX(player);
+    }
+
+    /** 本帧滚动段是否已执行（每帧在 {@link #stepPlayer()} 之前复位，见 {@link #step}）。 */
+    private boolean scrollPhaseDone;
 
     /**
      * asm:5426-5455 {@code ChkPOffscr / KeepOnscr}：玩家整个跑出屏幕后夹回边界。
@@ -1259,9 +1462,26 @@ public class World {
     }
 
     protected void stepEnemies() {
+        // 生成与推进分两批：本帧刚生成出来的敌人<b>这一帧不推进</b>。
+        // 原版实测（tools/oracle_enemies.py，1-1 一直按右）首只 Goomba 在 t97
+        // 以 x=352 出现在槽 0，t98 才变成 351——生成帧位置原封不动。
+        // 本作原先对 enemies 全表 step 一遍，生成的同一帧就吃了一次 vx=-8，
+        // 于是从出生起恒少 1px（351 vs 352），并在第 759 帧导致玩家提前一帧
+        // 撞上它、停在 295 而不是原版的 297。
+        int alreadyActive = enemies.size();
         spawnDueEnemies();
-        for (Enemy e : enemies) {
-            if (e.alive()) {
+        // 主计时控制非零时全体敌人原地冻结，照 asm:9078-9080：
+        //     ldy TimerControl / bne SkipMove / jsr EnemyMovementSubs
+        // 帧序很关键——判死与受伤都在**同一帧更早的** PlayerEnemyCollision（asm:9077）
+        // 里走 SetKRout 置 TimerControl=$ff（asm:11416-11420），那一帧敌人一步都不该走。
+        // 本作原先无条件推进，判死帧多走一步；实测（tools/oracle_enemies.py 对比
+        // scratch/EnemyRight）1-1 一直按右时帧 192 起敌人 x 恒比原版少 1px（304 vs 305）。
+        // 生成（spawnDueEnemies）不受此管：原版投放走 ScrollHandler/ProcessEnemyData；
+        // 槽位回收与入场也照旧——原版 SkipMove 之后仍跳 OffscreenBoundsCheck。
+        boolean freezeMove = timerControl != 0;
+        for (int i = 0; i < alreadyActive; i++) {
+            Enemy e = enemies.get(i);
+            if (e.alive() && !freezeMove) {
                 e.step(this);
             }
         }
@@ -1300,14 +1520,21 @@ public class World {
     }
 
     /**
-     * 生成一把锤子（锤子兄弟投出）。
+     * 生成一把锤子（锤子兄弟 / 库巴投出）。
      *
      * @param pixelX 出生像素 x
      * @param pixelY 出生像素 y
      * @param dir    飞行方向，正数向右、负数向左
+     * @param owner  投掷者，锤子会先在它手上举 {@link Hammer#HOLD_FRAMES} 帧（原版按
+     *               {@code HammerEnemyOffset} 找回投掷者，asm:6909）；{@code null} 表示不举
      */
+    public void spawnHammer(int pixelX, int pixelY, int dir, Enemy owner) {
+        hammers.add(new Hammer(pixelX, pixelY, dir, owner));
+    }
+
+    /** 无投掷者的锤子（保留旧签名：立刻飞出，不在手上停留）。 */
     public void spawnHammer(int pixelX, int pixelY, int dir) {
-        hammers.add(new Hammer(pixelX, pixelY, dir));
+        spawnHammer(pixelX, pixelY, dir, null);
     }
 
     /** 推进所有锤子并回收消亡的（容器由 World 统一维护，同 {@link #stepBowserFlames()}）。 */
@@ -1440,10 +1667,13 @@ public class World {
     }
 
     /**
-     * 敌人碰撞是否在本帧判定。
+     * 敌人<b>×敌人</b>碰撞是否在本帧判定（asm:11547 {@code EnemiesCollision}）。
      *
-     * <p>原版<b>隔帧生效</b>（04-detailed-design.md §4.3）。做成每帧判定会让玩家
-     * 在某些帧「意外」受伤或「意外」踩到——这看起来像 bug，但它是原版真实行为。
+     * <p>原版隔帧生效（04-detailed-design.md §4.3），门是 FrameCounter 的 d0。
+     * 注意<b>玩家×敌人那条路径不再用这个门</b>：原版玩家碰撞同样是一道
+     * {@code lda FrameCounter / lsr / bcs}（asm:11295），但原版会掉帧、FrameCounter 会跳号，
+     * 用本作严格 +1 的 frame 复现不出同一相位（1-1 实测两次死亡的 FrameCounter 一偶一奇）。
+     * 那条路径改由「帧内顺序 + 贴边即接触」精确对齐，见 {@link #stepEnemyCollision()}。
      */
     protected boolean shouldResolveEnemyCollision() {
         return enemyCollisionOnFrame(frame);
@@ -1475,9 +1705,9 @@ public class World {
      *       {@code EnemyTurnAround} 的例外表，与玩家侧撞同一条规则。</li>
      * </ul>
      *
-     * <p><b>未实现的过滤</b>：asm:11583-11587 还要求两只都不在屏幕外
-     * （{@code EnemyOffscrBitsMasked} 为 0）。本工程整条「enemies 屏幕外冻结」都没做
-     * （见 {@code Goomba} 类注释），此处同样省略——同屏敌人本就都在相机附近。
+     * <p><b>离屏过滤</b>：asm:11583-11587 要求两只都不在屏幕外
+     * （{@code EnemyOffscrBitsMasked} 为 0），已由
+     * {@link #offscreenForCollision} 在 {@link #eligibleForEnemyCollision} 里实现。
      */
     protected void stepEnemyVsEnemyCollision() {
         if (!shouldResolveEnemyCollision()) {
@@ -1488,14 +1718,15 @@ public class World {
         }
 
         Map<Enemy, Set<Enemy>> nowContacts = new IdentityHashMap<>();
+        int leftBound = camera.leftBound();
         for (int i = 0; i < enemies.size(); i++) {
             Enemy first = enemies.get(i);
-            if (!eligibleForEnemyCollision(first)) {
+            if (!eligibleForEnemyCollision(first, leftBound)) {
                 continue;
             }
             for (int j = i + 1; j < enemies.size(); j++) {
                 Enemy second = enemies.get(j);
-                if (!eligibleForEnemyCollision(second)) {
+                if (!eligibleForEnemyCollision(second, leftBound)) {
                     continue;
                 }
                 if (!enemyBoxesOverlap(first, second)) {
@@ -1520,9 +1751,10 @@ public class World {
      *
      * <p>入口处挡掉：已被打败的对象（d5 置位，asm:11625-11629）、
      * ID ≥ {@code $15} 的对象（asm:11558 {@code cmp #$15 / bcs}，即库巴火及其后）、
-     * Lakitu 与食人花（asm:11560-11564 —— 它们是悬空/管内的，不该被壳撞飞）。
+     * Lakitu 与食人花（asm:11560-11564 —— 它们是悬空/管内的，不该被壳撞飞）、
+     * 以及本帧离屏的对象（asm:11566 / asm:11583 {@code EnemyOffscrBitsMasked}）。
      */
-    private static boolean eligibleForEnemyCollision(Enemy e) {
+    private static boolean eligibleForEnemyCollision(Enemy e, int leftBound) {
         if (!e.alive() || e.defeated()) {
             return false;
         }
@@ -1530,7 +1762,54 @@ public class World {
         if (id >= EnemySpawner.BOWSER_FLAME) {
             return false;
         }
-        return id != EnemySpawner.LAKITU && id != EnemySpawner.PIRANHA_PLANT;
+        if (id == EnemySpawner.LAKITU || id == EnemySpawner.PIRANHA_PLANT) {
+            return false;
+        }
+        return !offscreenForCollision(e, leftBound);
+    }
+
+    /** {@link #offscreenForCollision} 的「左侧出屏」阈值：左缘档 8 起（即出屏 8px 以上）。 */
+    static final int OFFSCR_LEFT_MARGIN = 8;
+
+    /** 右缘阈值：距右缘 7px 以内（右缘档 0）或已跨到下一页。 */
+    static final int OFFSCR_RIGHT_LIMIT = 248;
+
+    /** 底缘阈值：asm:14950 {@code YOffscreenBitsData} 的第 4 档起（224 行以下）。 */
+    static final int OFFSCR_BOTTOM_LIMIT = 224;
+
+    /**
+     * 本帧该敌人的「离屏掩码」是否非零，照 asm:8065 与 asm:12788-12824
+     * {@code GetMaskedOffScrBits} / asm:14910-14976 {@code GetXOffscreenBits}、
+     * {@code GetYOffscreenBits}。
+     *
+     * <p><b>它只是碰撞过滤，不是「冻结移动」</b>：原版 {@code EnemyOffscrBitsMasked}
+     * （{@code $03d8}）非零时，敌人照常走 {@code EnemyMovementSubs}、照常画，
+     * 只是跳过玩家碰撞（asm:11297）与敌人碰撞（asm:11566/11583）。
+     * 本工程此前整条省略（旧注释写「同屏敌人本就都在相机附近」），
+     * 后果是屏幕右缘还没真正进场的敌人、掉进坑里仍在坠落的敌人都能参与判定。
+     *
+     * <p><b>阈值从 8 档渐变表折算而来</b>（推导记在 docs/06 §4.3）。原版用
+     * {@code ScreenEdge_X_Pos - Enemy_X_Position} 的差除以 8 查
+     * {@code XOffscreenBitsData}，再用 {@code %0100} 掩码取位；折算成等价判定就是：
+     * <pre>
+     *   sx = Fixed.px(x) - leftBound          // 敌人左缘相对相机左边界的屏幕坐标
+     *   sx &lt;= -8     → 挡（左侧出屏 ≥ 8px：左缘档 9 起命中 %0100）
+     *   sx &gt;= 248    → 挡（距右缘 ≤ 7px 是右缘档 0；已跨页时档位翻到左侧满档）
+     *   Fixed.px(y) &gt;= 224 → 挡（底缘档 4 起命中 %0100）
+     * </pre>
+     * 注意 <b>{@code sx} 落在 {@code [-7, -1]} 与 {@code [0, 247]} 之间时不算离屏</b>：
+     * 出屏不足一格时精灵仍有一半可见，原版同样继续判定。
+     *
+     * <p>新投放的对象在原版由 asm:8065 直接置 1（出生即屏蔽），本作不加额外状态：
+     * 投放发生在 {@code spawnDueEnemies()}（{@code stepEnemies()} 内），
+     * 晚于本帧的 {@code stepEnemyCollision()}，下一帧几何判定接手——等价。
+     */
+    static boolean offscreenForCollision(Enemy e, int leftBound) {
+        int sx = Fixed.px(e.x()) - leftBound;
+        if (sx <= -OFFSCR_LEFT_MARGIN || sx >= OFFSCR_RIGHT_LIMIT) {
+            return true;
+        }
+        return Fixed.px(e.y()) >= OFFSCR_BOTTOM_LIMIT;
     }
 
     /** 两只敌人的碰撞盒是否相交（原版 {@code SprObjectCollisionCore} 的等价判定）。 */
@@ -1579,7 +1858,7 @@ public class World {
                 return;
             }
             // asm:11659-11668 ProcSecondEnemyColl：second 才是滑行壳 → 撞死 first。
-            awardShellChainKill(first);
+            awardShellChainKill(second, first);
             return;
         }
 
@@ -1596,21 +1875,27 @@ public class World {
             shellDefeatEnemy(first);
         }
         // asm:11643-11653 ShellCollisions：杀 second，按 first 的连撞计数加分，计数 +1。
-        awardShellChainKill(second);
+        awardShellChainKill(first, second);
     }
 
     /**
      * 壳撞死一只敌人，照 asm:11643-11653。
      *
      * <p>两步计分是原版行为、不是笔误：先 {@code ShellOrBlockDefeat}（内含敌人自身分值
-     * 100/200 分与 {@code Sfx_EnemySmack}），再按壳的连撞计数另记一个浮空数字
-     * （{@code $04 + ShellChainCounter}）。所以踢壳连杀时屏幕上会同时出现两个分数。
+     * 100/200 分与 {@code Sfx_EnemySmack}），再按<b>这颗壳自己的</b>连撞计数另记一个
+     * 浮空数字（{@code $04 + ShellChainCounter,x}）。所以踢壳连杀时屏幕上会同时出现两个分数。
+     *
+     * <p>计数按壳取（不是全局）：原版 {@code ShellChainCounter,x} 就在敌人槽里，
+     * 两颗滑行壳各自从 400 分重新起算。
+     *
+     * @param attacker 主动方，即滑行壳（计数器取自它）
+     * @param victim   被撞死的敌人
      */
-    private void awardShellChainKill(Enemy victim) {
+    private void awardShellChainKill(Enemy attacker, Enemy victim) {
         shellDefeatEnemy(victim);
-        makeFloateyNum(SHELL_CHAIN_POINT_BASE + shellChainCounter,
+        makeFloateyNum(SHELL_CHAIN_POINT_BASE + attacker.shellChainCount(),
                 Fixed.px(victim.x()), victim.y());
-        shellChainCounter++;
+        attacker.incShellChain();
     }
 
     /** 走 {@code ShellOrBlockDefeat} 并记账（击杀统计用前后对比，避免把缩壳算成击杀）。 */
@@ -1655,6 +1940,18 @@ public class World {
      */
     protected void stepEnemyCollision() {
         Tuning.requireApproved();
+        // 调用点固定在 stepEnemies() **之前**（见 step() 第 6 步）：原版 RunNormalEnemies
+        // 是「算包围盒(asm:9074) → EnemyToBGCollisionDet → EnemiesCollision →
+        // PlayerEnemyCollision(asm:9077) → EnemyMovementSubs(asm:9080)」，
+        // 敌人的移动排在这些之后，所以判玩家碰撞时敌人用的是**本帧未移动**的坐标。
+        //
+        // 这一帧序差是实测出来的：1-1 一直按右的两段死亡，原版分别停在
+        // t=192 与 t=759（tools/oracle_frames.py + tools/oracle_bbox.py 的实测帧表）；
+        // 「先移动敌人再判」会让第二段提前一帧（t=758 就接触，停点 295 vs 原版 297）。
+        // 而同两份死亡帧的 FrameCounter 一偶一奇（$5e / $65），说明原版那道
+        // `lsr / bcs` 隔帧门（asm:11295-11297）在本题上无法用固定相位复现
+        // （原版会掉帧，FrameCounter 会跳号），故玩家×敌人这条路径不套隔帧门，
+        // 由「贴边即算接触 + 敌人盒滞后一帧」精确对齐原版时间轴。
         if (player.life != Player.Life.ALIVE) {
             return;
         }
@@ -1685,16 +1982,26 @@ public class World {
             }
         }
 
-        // 锤子：同样是独立投射物，碰上即受伤。
+        // 锤子：同样是独立投射物，碰上即受伤。举在投掷者手上时不判
+        // （原版 PlayerHammerCollision 只在状态 0/1 的分支里调，asm:6953）。
         for (Hammer h : hammers) {
+            if (h.holding()) {
+                continue;
+            }
             if (h.hits(pL, pT, pR, pB)) {
                 hurtPlayer();
                 return;
             }
         }
 
+        int leftBound = camera.leftBound();
         for (Enemy e : enemies) {
             if (!e.alive()) {
+                continue;
+            }
+            // asm:11296-11299：EnemyOffscrBitsMasked 非零就当这只不存在。
+            // 与「敌人×敌人」那条路径共用同一判定，见 offscreenForCollision 的推导。
+            if (offscreenForCollision(e, leftBound)) {
                 continue;
             }
             int eL = Fixed.px(e.x());
@@ -1710,7 +2017,7 @@ public class World {
                 boolean wasDefeated = e.defeated();
                 e.stomp(this);
                 countKillIfNewlyDefeated(e, wasDefeated);
-                awardKickedShell(eL, eT);
+                awardKickedShell(e, eL, eT);
                 continue;
             }
 
@@ -1782,20 +2089,29 @@ public class World {
     static final int KICKED_SHELL_CTRL_BASE = 3;
 
     /**
+     * 壳快复活时按剩余计时器给分的表，asm:11326-11327 {@code KickedShellPtsData: dc.b $0a, $06, $04}。
+     *
+     * <p>下标就是壳的 {@code EnemyIntervalTimer}（0/1/2），即离复活只剩 0~2 个区间次时
+     * 再踢一脚给 8000/2000/1000 分——原版留的「趁壳快醒时踢」奖励。
+     */
+    static final int[] KICKED_SHELL_PTS_DATA = {0x0a, 0x06, 0x04};
+
+    /**
      * 踢壳计分，照 asm:11367-11374。
      *
-     * <p>原版点数控制码的正常来源是 {@code #$03 + StompChainCounter}（即 400 分起），
-     * 但若壳的复活计时器 {@code EnemyIntervalTimer}（{@code $0796}）已经减到
-     * {@code $03} 以下，改用 {@code KickedShellPtsData: $0a, $06, $04} 按计时器查表
-     * （asm:11326-11327、11370-11373）。
+     * <p>点数控制码的正常来源是 {@code #$03 + StompChainCounter}（即 400 分起）；
+     * 但若这颗壳的复活计时器 {@code EnemyIntervalTimer}（{@code $0796}）已经减到
+     * {@code $03} 以下，改用 {@link #KICKED_SHELL_PTS_DATA} 按计时器查表
+     * （asm:11370-11373：{@code cpy #$03 / bcs KSPts} 才保留 +3 的结果）。
      *
-     * <p><b>本移植只实现「+3」这一档</b>：壳的复活计时器还没做（{@link Koopa#timer()}
-     * 恒返回 0），若照搬查表逻辑，恒 0 的计时器会落进 {@code KickedShellPtsData[0] = $0a}
-     * ——那是 8000 分，明显不是原版意图（原版壳刚被踩出来时计时器是 {@code $10}，
-     * 只有快复活时才会小于 3）。所以这里显式走 +3 分支，等复活计时器落地后再补查表。
+     * @param shell 被踢的壳（只用来读它的复活计时器）
      */
-    private void awardKickedShell(int x, int y) {
-        makeFloateyNum(KICKED_SHELL_CTRL_BASE + stompChainCounter, x, y);
+    private void awardKickedShell(Enemy shell, int x, int y) {
+        int timer = shell.timer();
+        int ctrl = timer < KICKED_SHELL_PTS_DATA.length
+                ? KICKED_SHELL_PTS_DATA[timer]
+                : KICKED_SHELL_CTRL_BASE + stompChainCounter;
+        makeFloateyNum(ctrl, x, y);
     }
 
     /** 能踩踏的敌人里 ID 最小的「非常规」一档，asm:602 {@code Bloober = $07}。 */
@@ -2280,6 +2596,7 @@ public class World {
         enemies.clear();
         bowserFlames.clear();
         hammers.clear();
+        vines.clear();                                 // 藤占敌人槽 5，KillAllEnemies 一并清
         // 食人花在原始版本里是「画竖管时顺带生成」的，KillAllEnemies 把它们清掉之后，
         // 回卷重新解析到那些管时又会再种一遍。本工程不在对象流里建花，所以这里补种。
         spawnPiranhaPlants(level);
@@ -2302,6 +2619,16 @@ public class World {
     private void stepVines() {
         for (Vine v : vines) {
             v.step(frame);
+            // asm:6721-6723：藤高不到 8 像素时原版直接 rts，既不画也不算离屏位。
+            if (v.height() < Tuning.VINE_KILLABLE_HEIGHT) {
+                continue;
+            }
+            // asm:6726-6741 KillVine：离屏位 %00001100 非零 → 清掉所有藤对象、
+            // VineFlagOffset / VineHeight 归零，然后 WrCMTile 因高度为 0 而不再写瓦片。
+            if (offscreenForVine(v.column, camera.leftBound())) {
+                vines.clear();
+                return;
+            }
             int row = v.climbableRow();
             if (row < 0) {
                 continue;
@@ -2311,6 +2638,28 @@ public class World {
                 tileMap.setTile(v.column, row, Tuning.VINE_TILE, TileMap.Collision.PASSABLE);
             }
         }
+    }
+
+    /**
+     * 藤的「整片回收」判定，照 asm:6735-6741 {@code lda Enemy_OffscreenBits /
+     * and #%00001100 / beq WrCMTile}。
+     *
+     * <p>离屏字节的布局是 {@code (Y 位 << 4) | (X 位 >> 4)}（asm:14870-14884
+     * {@code GetOffScreenBitsSet}），掩码 {@code %00001100} 只看 X 位的高两位，
+     * 即 {@code XOffscreenBitsData}（asm:14903-14905）里的档 {@code 8/c/e/f}（左缘）
+     * 与档 {@code 7}（右缘）。把 {@code DividePDiff}（asm:14979-14995）的
+     * 「差值 / 8 取档、>= $38 走默认档」折算成几何判定：
+     * <ul>
+     *   <li><b>左缘</b>：{@code 16 位差值 = 0 - X >= 0}（即屏幕 X &lt;= 0）时进档 8，
+     *       档 8 就含 bit3 → 判离屏，且越往左档越高（全是 bit3 置位）；</li>
+     *   <li><b>右缘</b>：{@code 255 - X} 落在 0..7（即屏幕 X &gt;= 248）时进档 0，
+     *       位模式 {@code $7f} 含 bit2 → 判离屏；再往右越页 → {@code $ff}。</li>
+     * </ul>
+     * 注意这条比敌人碰撞用的 {@code %0100}（左缘 8 像素）更早：藤一贴到左边界就回收。
+     */
+    static boolean offscreenForVine(int column, int leftBound) {
+        int screenX = column * 16 - leftBound;
+        return screenX <= 0 || screenX >= 248;
     }
 
     /**
@@ -3031,6 +3380,16 @@ public class World {
         if (passed || walkStallFrames >= WALK_STALL_FRAMES) {
             exitPhase = ExitPhase.DONE;
             levelComplete = true;
+            // 走进城堡后玩家不再被 AutoControlPlayer 推动（原版 PlayerEndLevel 只读
+            // Player_CollisionBits 判停，位置已不再更新）。不清水平速度的话，残留的
+            // 右行惯性会把玩家一路推出关卡右端、掉坑判死 -> stepPlayer 把 exitPhase
+            // 重置成 NONE，升旗与切关流程再也起不来（UiSelfTest.nextAreaLoaded 实测）。
+            // 注：$52 挡砖在城堡区 row 10，大马里奥（盒顶 y=160）的侧探点在 y=168/184、
+            // 只覆盖 row 8/9，探不到 row 10，所以大马里奥是「穿过挡砖」靠 passed 判停，
+            // 比小马里奥更依赖这里清速。
+            player.xSpeedAbs = 0;
+            player.xMoveForce = 0;
+            player.vx = 0;
             emit(Event.Type.SOUND, "levelComplete");
             // asm:5847-5849：走进城堡后把 StarFlagTaskControl 从 0 置成 1，
             // 升旗流程从这里开始滚动。
@@ -3750,9 +4109,14 @@ public class World {
     /**
      * 扣命，照 asm:2907-2919 {@code PlayerLoseLife}。
      *
-     * <p>{@code dec NumberofLives} 后判负：还有命就重进关卡，没有就 Game Over。
+     * <p>{@code dec NumberofLives} 后判负：还有命就进关卡重进流水线（{@link #stepReload()}），
+     * 没有就 Game Over。<b>扣命当帧不动坐标、不动相机</b>——原版这一帧只做 {@code dec} 与
+     * {@code OperMode_Task} 清 0，摆位要等到 165 帧之后。
      */
     protected void stepLoseLife() {
+        // asm:2920-2941：半程判定用的是**扣命这一帧**的 ScreenLeft_PageLoc，
+        // 必须在流水线把相机清零之前记下来（见 deathCameraPage）。
+        deathCameraPage = camera.leftBound() >>> 8;
         lives--;
         if (lives < 0) {
             gameOver = true;
@@ -3760,7 +4124,168 @@ public class World {
             emit(Event.Type.SOUND, "gameover");
             return;
         }
-        respawn();
+        beginReload();
+    }
+
+    /**
+     * 进入关卡重进流水线：扣命当帧已过，下一帧从 {@link #RELOAD_INIT_AREA_FRAME} 起算。
+     *
+     * <p>照 asm:2911-2919 {@code ContinueGame} 把 {@code OperMode_Task} 清 0 之后，
+     * 原版会在 {@code OperMode=1} 下依次跑 {@code InitializeArea → ScreenRoutines →
+     * SecondaryGameSetup → GameCoreRoutine}。这一整段期间玩家坐标读作 0、操作无效。
+     */
+    private void beginReload() {
+        reloadElapsed = RELOAD_NONE;
+        reloadPhase = ReloadPhase.LOSE_LIFE;
+        screenTimer = 0;
+        // asm:2997 `sta TimerControl`：原版在 ContinueGame 里把主计时控制清零，计时器
+        // （含 IntervalTimerControl）从扣命当帧起就恢复递减。漏这一步会让区间计时器
+        // 多冻 40 多帧，中间屏窗口跟着变长（实测黑屏 199 帧 vs 原版 155 帧）。
+        timerControl = 0;
+        // 摆位帧要等中间屏等待结束才知道（区间计时器相位决定），这里先占一个「未知」。
+        reloadPlaceAt = RELOAD_PLACE_UNKNOWN;
+        // 死亡曲与区域 BGM 的切换等摆位帧（respawn）才做，这里只停住一切。
+        gameEngineSubroutine = SUB_PLAYER_CTRL;
+    }
+
+    /**
+     * 关卡重进流水线一帧，照原版 {@code OperMode_Task} 的推进顺序。
+     *
+     * <p>逐帧行为（帧号对应 {@link #RELOAD_INIT_AREA_FRAME} 起的下标）：
+     * <ul>
+     *   <li>{@link #RELOAD_INIT_AREA_FRAME}：屏幕左边界归零（{@code InitializeArea}），
+     *       玩家坐标仍保持死亡时的值；</li>
+     *   <li>{@link #RELOAD_SCREEN_ROUTINE_START}：玩家坐标清零（{@code ScreenRoutines} 首项
+     *       {@code MoveAllSpritesOffscreen}），此后 {@link #reloadScreenFrames()} 帧都读作 0；</li>
+     *   <li>{@link #RELOAD_SCREEN_HOLD_START}：{@code DisplayIntermediate} 把
+     *       {@code ScreenTimer} 复位成 {@code #$07}；</li>
+     *   <li>之后 {@code ScreenRoutineTask = 7} 一直等到 {@code ScreenTimer} 归零——因为它是
+     *       <b>区间计时器</b>，每 21 帧才减 1 格，所以这段窗口长度随相位浮动，
+     *       摆位帧由此算进 {@link #reloadPlaceAt}（见 {@link #RELOAD_SCREEN_HOLD_FRAMES}）；</li>
+     *   <li>{@link #reloadPlaceAt}：{@link #respawn()} 摆回出生点／半程点，恢复操作。</li>
+     * </ul>
+     * 中间帧不跑物理、敌人、游戏计时器——原版这段时间整个游戏核心都被 {@code OperMode_Task}
+     * 挡住；但区间计时器（asm:790-800 在 NMI 里）照转，所以 {@link #stepTimers()} 仍在流水线上跑。
+     */
+    private void stepReload() {
+        if (reloadPhase == ReloadPhase.LOSE_LIFE) {
+            // 扣命帧已在上一帧做完（只 dec 命数），本帧是 InitializeArea。
+            reloadElapsed = RELOAD_INIT_AREA_FRAME;
+            reloadPhase = ReloadPhase.INIT_AREA;
+            // asm:2966 InitializeArea → ScreenLeft_PageLoc/ScreenLeft_X_Pos 归零。
+            camera.setLeftBound(0);
+            return;
+        }
+        reloadElapsed++;
+        if (reloadPhase == ReloadPhase.INIT_AREA
+                && reloadElapsed == RELOAD_SCREEN_ROUTINE_START) {
+            // ScreenRoutines 第一件事是把所有精灵挪出屏幕；玩家占对象槽 0，
+            // 于是 Player_X_Position/Player_Y_Position 一并变成 0。
+            player.x = 0;
+            player.y = 0;
+            reloadPhase = ReloadPhase.SCREEN_ROUTINE;
+            return;
+        }
+        if (reloadPhase == ReloadPhase.SCREEN_ROUTINE) {
+            stepScreenRoutine();
+            if (reloadElapsed >= reloadPlaceAt - (RELOAD_SECONDARY_FRAMES + 1)) {
+                reloadPhase = ReloadPhase.SECONDARY;
+            }
+            return;
+        }
+        if (reloadElapsed >= reloadPlaceAt) {
+            reloadElapsed = RELOAD_NONE;
+            reloadPhase = ReloadPhase.NONE;
+            screenTimer = 0;
+            respawn();
+        }
+    }
+
+    /**
+     * 屏幕例程链（{@code ScreenRoutines}）一帧。
+     *
+     * <p>链内任务：0/1/2/3/4（写状态栏、清屏、建关卡数据）本移植不逐帧模拟——它们的效果
+     * 由 {@code Renderer} 直接按结果合成（见 {@code IntermediateScreen} 类注释）；
+     * 这里只模拟<b>会影响后续帧数</b>的那个：task 6 {@code DisplayIntermediate} 复位
+     * {@code ScreenTimer}，task 7 {@code ResetSpritesAndScreenTimer} 等它归零。
+     */
+    private void stepScreenRoutine() {
+        int chainFrame = reloadElapsed - RELOAD_SCREEN_ROUTINE_START;   // 0 起
+        int holdStart = RELOAD_SCREEN_HOLD_START - RELOAD_SCREEN_ROUTINE_START;
+        if (chainFrame < holdStart) {
+            return;
+        }
+        if (chainFrame == holdStart) {
+            // asm:1787 ResetScreenTimer：lda #$07 / sta ScreenTimer
+            screenTimer = IntermediateScreen.SCREEN_TIMER_TICKS;
+            return;
+        }
+        if (screenTimer > 0) {
+            // task 7：每 21 帧减 1 格，减到 0 的那一帧才知道窗口有多长。
+            return;
+        }
+        if (reloadPlaceAt == RELOAD_PLACE_UNKNOWN) {
+            // 归零这一帧：链里只剩 15 帧收尾任务，再 2 帧二级初始化 + 1 帧核心，才轮到摆位。
+            reloadPlaceAt = reloadElapsed + RELOAD_HOLD_END_TO_PLACE;
+        }
+    }
+
+    /**
+     * 是否正处在关卡重进流水线里（扣命之后、摆回出生点之前）。
+     *
+     * <p>UI 据此决定画中间屏、以及是否跳过玩家/敌人的绘制——这段时间坐标都是 0，
+     * 照常绘制会让玩家贴在左上角。
+     */
+    public boolean reloading() {
+        return reloadPhase != ReloadPhase.NONE;
+    }
+
+    /** 重进流水线当前阶段，供 UI 判断该画黑场还是中间屏。 */
+    public ReloadPhase reloadPhase() {
+        return reloadPhase;
+    }
+
+    /**
+     * 屏幕例程链已过帧数（0 表示还没进链）；不在链里返回 {@code -1}。
+     *
+     * <p>UI 用它判断中间屏何时开始显示：原版 {@code ScreenRoutineTask} 到 6
+     * （{@code DisplayIntermediate}）才复位计时器、到 7 才画「WORLD x-y ×N」，
+     * 即链内第 6 帧起、共 140 帧左右（实际长度随区间计时器相位浮动）。
+     */
+    public int reloadScreenFrames() {
+        if (reloadPhase != ReloadPhase.SCREEN_ROUTINE) {
+            return -1;
+        }
+        return reloadElapsed - RELOAD_SCREEN_ROUTINE_START;
+    }
+
+    /**
+     * 当前 {@code ScreenTimer}（{@code $07a0}）的值。
+     *
+     * <p>只在重进流水线的中间屏等待段（{@code ScreenRoutineTask = 7}）有意义：
+     * 它是 {@code Timers} 数组第 {@code $20} 项，每 21 帧减 1，见 {@link #stepTimers()}。
+     */
+    public int screenTimer() {
+        return screenTimer;
+    }
+
+    /** 本轮重进流水线的摆位帧号（elapsed）；由中间屏等待结束时的区间计时器相位决定。 */
+    public int reloadPlaceAt() {
+        return reloadPlaceAt;
+    }
+
+    /** 关卡重进的阶段，与原版 {@code OperMode_Task} 的可见时序一一对应。 */
+    public enum ReloadPhase {
+        /** 不在重进流程。 */
+        NONE,
+        /** 扣命当帧（{@code PlayerLoseLife}）：命已减，坐标与相机都不动。 */
+        LOSE_LIFE,
+        /** 关卡初始化帧（{@code InitializeArea}）：相机左边界归零，坐标仍不动。 */
+        INIT_AREA,
+        /** 屏幕例程链（{@code ScreenRoutines}）：坐标读作 0，中段是中间屏。 */
+        SCREEN_ROUTINE,
+        /** 二级初始化（{@code SecondaryGameSetup}）：2 帧。 */
+        SECONDARY,
     }
 
     /**
@@ -3775,7 +4300,12 @@ public class World {
      */
     public void respawn() {
         player.resetForRespawn();
+        // 原版重进会由 AreaParser 重建整区瓦片（asm:4531 InitializeArea 的链内任务 4）：
+        // 顶碎的砖、顶过的问号块、吃掉的金币一并复原。不重建就会把上一局的残状态
+        // 带进新的一局，同一位置的地形与原版不同（已由 jumpright 差分实测出顶点分叉）。
+        level.resetTerrain();
         int startPage = halfwayStartPage();
+        deathCameraPage = -1;                          // 半程页只用一次，避免串到下一次重生
         if (startPage == 0) {
             placePlayerAtStart(level.playerEntrance());
         } else {
@@ -3794,6 +4324,11 @@ public class World {
         // 否则玩家会在出生点被残留火焰直接烧死（且这些火没有归属关卡数据可依赖）。
         bowserFlames.clear();
         hammers.clear();
+        // 藤也是「上一轮关卡状态」：原版藤对象占敌人槽 5（asm:7353 ldx #$05），死亡重进
+        // 时随整区重建一起消失。不清就会把上一局的藤和它的种植序号带进新一局——
+        // 本作的藤高表下标取 vines.size()（World:2499），残留一根就让新局的第一根藤
+        // 变成 $60 上限的「第二根」。
+        vines.clear();
         // 食人花不来自敌人对象流（见 spawnPiranhaPlants 的说明），上面那句 clear()
         // 会把它们一起清掉；重载关卡时必须照构造器的做法重新按管位种回去，
         // 否则有竖管的关卡死一次后整关的花就永久消失了。
@@ -3839,7 +4374,9 @@ public class World {
         if (half == 0) {
             return 0;                                  // 世界 8、城堡关：无半程点
         }
-        int currentPage = camera.leftBound() >>> 8;    // asm ScreenLeft_PageLoc
+        // asm ScreenLeft_PageLoc：死亡这条路要用死亡当帧记下的页号（相机此时已被清零），
+        // 直接调 respawn() 的场合（关卡初始化）才回落到当前相机。
+        int currentPage = deathCameraPage >= 0 ? deathCameraPage : (camera.leftBound() >>> 8);
         return half <= currentPage ? half : 0;
     }
 

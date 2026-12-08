@@ -195,6 +195,22 @@ public final class Tuning {
     public static final int INIT_VERTICAL_FORCE_DOWN = 0x28;
 
     /**
+     * 死亡弹起用的重力分量（固定值，<b>不随形态/速度分档</b>）。
+     * 出处 smbdis.asm:5948-5953（{@code JumpSwimSub} 尾部）：
+     * <pre>
+     *   lda GameEngineSubroutine
+     *   cmp #$0b              ;死者子程序
+     *   bne ExitMov1
+     *   lda #$28
+     *   sta VerticalForce     ;死亡专用的重力分量
+     * </pre>
+     * 早先本作在死亡期沿用 {@code verticalForceDown}（{@code FallMForceData} 分档，
+     * 跑动中是 $70/$90），导致尸体减速快约 2.8 倍：原版 10 帧里竖向速度从 -4 变到 -2.5，
+     * 本作顶到 0，弹起高度只有 20px（原版 35px），整段死亡动画短 33 帧。
+     */
+    public static final int DEATH_VERTICAL_FORCE = 0x28;
+
+    /**
      * 水中上升到水面时的垂直力。
      * 出处 smbdis.asm:5943-5944 {@code lda #$18 / sta VerticalForce}
      * （条件：SwimmingFlag 且 Player_Y_Position &lt; $14）。
@@ -301,6 +317,12 @@ public final class Tuning {
     /** 藤高到这个像素数才开始写可攀瓦片。出处 smbdis.asm:6726 {@code cmp #$20}。 */
     public static final int VINE_CLIMBABLE_HEIGHT = 0x20;
 
+    /**
+     * 藤高到这个像素数才开始算离屏回收。出处 smbdis.asm:6721-6723
+     * {@code lda VineHeight / cmp #$08 / bcc ExitVH}——矮于 8 像素的藤原版直接跳过。
+     */
+    public static final int VINE_KILLABLE_HEIGHT = 0x08;
+
     /** 顶出藤蔓的砖块 metatile（原版 BlockCode 跳表下标 5 = VineBlock）。asm:7256、7283 */
     public static final int VINE_BRICK_METATILE_GROUND = 0x56;
 
@@ -344,8 +366,30 @@ public final class Tuning {
      */
     public static final int BBOX_CTRL_BIG = 0;
 
-    /** 大 Mario 蹲下 ctrl（asm:5599）。【映射待 ROM 实测确认】 */
+    /**
+     * 大 Mario 蹲下 ctrl = $02 → 行 {0,10,20,30}，盒 12×16。
+     *
+     * <p>出处 asm:5592-5599 {@code SizeChk}：{@code ldy #$01}（默认档）后
+     * {@code lda PlayerSize / bne ChkMoveDir}（PlayerSize 非零 = 小，保持 1），再
+     * {@code lda CrouchingFlag / beq ChkMoveDir / ldy #$02}。asm:5599 的注释
+     * "if big and crouching, load y with 2" 与分支结构一致，映射无需实测确认；
+     * 注意小 Mario 蹲下共用 ctrl 2（原版无独立档）。原「【映射待 ROM 实测确认】」标记已撤。
+     */
     public static final int BBOX_CTRL_BIG_CROUCH = 2;
+
+    /**
+     * 敌人 ctrl $09 行：UL(3,14) LR(13,20)，盒 10×6。出处 smbdis.asm:12777。
+     *
+     * <p>哪些敌人用这一行：asm:8141 {@code InitGoomba → jmp SmallBBox}，
+     * asm:8210 {@code SmallBBox: lda #$09}。即 Goomba 与其它「小盒」敌人（含被踩扁的）
+     * 都用它，而 {@code InitNormalEnemy} / {@code InitRedKoopa} 走 asm:8224
+     * {@code TallBBox: lda #$03}（行 {2,9,14,21}）。
+     *
+     * <p>硬证据（ROM 实测，tools/oracle_bbox.py 读 $04ac/$04ae 包围盒缓冲）：
+     * 玩家 x=294 时 Goomba x=305 → 玩家盒 [297,307]、Goomba 盒 [308,318]——
+     * 左右偏移正好 $03/$0d，宽 10。用 16px 全宽盒会让 1-1 撞那只 Goomba 早 1 帧。
+     */
+    public static final int[] BBOX_CTRL_SMALL_ENEMY = {3, 14, 13, 20};
 
     /** 按 ctrl 取碰撞盒行；越界即配置错误，不做静默兜底。 */
     public static int[] bboxRow(int ctrl) {
@@ -420,6 +464,17 @@ public final class Tuning {
     /** 撞头后的反弹速度。出处 smbdis.asm:11973-11974 {@code lda #$01 / sta Player_Y_Speed}。 */
     public static final int HEAD_BUMP_SPEED = 1;
 
+    /**
+     * 「实心块」判定阈值表，下标 = 瓦片号的高 2 位。
+     *
+     * <p>出处 smbdis.asm:12359 {@code CheckForSolidMTiles} + asm:12364 {@code SolidMTileUpperExt}：
+     * {@code 瓦片号 >= 表[瓦片号 >> 6]} 即为实心。语义是「撞上去只发声、方块本身不改」，
+     * 与「可顶块」（砖块、问号块）相对——后者走 {@code PlayerHeadCollision → BumpBlock}，
+     * 那里 asm:7316 {@code sta Player_Y_Speed} 写的是 <b>$00</b>（不是 $01），
+     * 玩家在顶点原地停住。这条区分丢了会让每次顶砖都比原版早一帧开始下落。
+     */
+    public static final int[] SOLID_MTILE_UPPER_EXT = {0x10, 0x61, 0x88, 0xc4};
+
     // ==================== 敌人 ====================
 
     /**
@@ -443,6 +498,76 @@ public final class Tuning {
 
     /** 敌人下落最大速度。出处 smbdis.asm:7645 {@code SetHiMax: lda #$03}。单位像素/帧。 */
     public static final int ENEMY_MAX_FALL_SPEED = 3;
+
+    /**
+     * 库巴／重物的缓降重力。出处 smbdis.asm:7636-7639
+     * {@code MoveEnemySlowVert: ldy #$0f / SetMdMax: lda #$02}：重力 0x0f/256 ≈ 0.059 px/帧²、
+     * 最大下落 2 像素/帧。
+     *
+     * <p><b>它与 {@link #ENEMY_GRAVITY} 不是一套</b>：0x3d（{@code MoveD_EnemyVertically}，
+     * asm:7600-7601）是普通敌人掉坑用的，库巴走 0x0f。库巴在
+     * {@code EnemyFrameTimer} 未到期时<b>完全不施重力</b>（原地站着），只有计时器归零
+     * 那段时间才调 {@code MoveEnemySlowVert}（asm:10216 {@code HammerChk} → asm:10218）。
+     */
+    public static final int BOWSER_GRAVITY = 0x0f;
+
+    /** 库巴／重物的最大下落速度，出处同 {@link #BOWSER_GRAVITY}（{@code lda #$02}）。 */
+    public static final int BOWSER_MAX_FALL_SPEED = 2;
+
+    /**
+     * 库巴计时器在这个纵向坐标（含）以下才重设。出处 smbdis.asm:10227-10229
+     * {@code lda Enemy_Y_Position,x / cmp #$80 / bcc}——库巴还在 {@code $80} 以上时
+     * 计时器保持 0，于是「归零窗口」一直延续到它落回 {@code $80} 以下为止。
+     *
+     * <p>这个窗口就是库巴丢锤子的时机（asm:10220-10225），也是它滞空的时间。
+     */
+    public static final int BOWSER_TIMER_RESET_Y = 0x80;
+
+    /**
+     * 库巴计时器重设值的候选表。出处 smbdis.asm:10132-10133
+     * {@code PRandomRange: dc.b $21, $41, $11, $31}，下标是
+     * {@code PseudoRandomBitReg,x & %00000011}（asm:10230-10233）。
+     * 即 17/65/33/49 帧，平均 41 帧一个起跳周期。
+     */
+    public static final int[] BOWSER_FRAME_TIMERS = {0x21, 0x41, 0x11, 0x31};
+
+    /**
+     * 库巴丢出的锤子相对库巴的横向/纵向偏移（像素）。
+     * 出处 smbdis.asm:6938-6950：{@code Enemy_X_Position + $02}、{@code Enemy_Y_Position - $0a}。
+     */
+    public static final int HAMMER_DX = 0x02;
+    public static final int HAMMER_DY = -0x0a;
+
+    /**
+     * 锤子的重力增量。出处 smbdis.asm:6923-6929：{@code lda #$10 / sta $00}（下行力）
+     * 与 {@code lda #$04 / sta $02}（最大速度）→ {@code ImposeGravity}（asm:7705）。
+     * 8.8 定点下 0x10/256 = 0.0625 px/帧²，最大下落 4 像素/帧。
+     */
+    public static final int HAMMER_GRAVITY = 0x10;
+
+    /** 锤子最大下落速度，出处同 {@link #HAMMER_GRAVITY}（{@code $02 = $04}）。 */
+    public static final int HAMMER_MAX_FALL_SPEED = 4;
+
+    /**
+     * 库巴每段吐息间隔的候选表。出处 smbdis.asm:10313-10314
+     * {@code FlameTimerData: dc.b $bf, $40, $bf, $bf, $bf, $40, $40, $bf}，
+     * 下标是 {@code BowserFlameTimerCtrl & %00000111}（取用后自增，asm:10316-10323）。
+     * 即闭嘴吐火之后的等待帧数是 191 或 64。
+     */
+    public static final int[] BOWSER_FLAME_TIMERS = {0xbf, 0x40, 0xbf, 0xbf, 0xbf, 0x40, 0x40, 0xbf};
+
+    /**
+     * 吐息计时器翻转嘴部开关时置的固定值。出处 smbdis.asm:10248-10249
+     * {@code lda #$20 / sta BowserFireBreathTimer}（同一处也把 {@code EnemyFrameTimer} 置 $20）。
+     */
+    public static final int BOWSER_MOUTH_FRAMES = 0x20;
+
+    /**
+     * 库巴火的出生偏移（像素）：嘴在库巴 X-14 / Y+8。
+     * 出处 smbdis.asm:8589-8600 {@code SpawnFromMouth}：{@code sbc #$0e}、{@code adc #$08}。
+     */
+    public static final int BOWSER_FLAME_DX = -0x0e;
+    public static final int BOWSER_FLAME_DY = 0x08;
 
     /** Goomba 被踩扁后保持「扁」的帧数。原版由 {@code ChkKillGoomba}(asm:9361) 按计时器 ${0x0e} 判定。 */
     public static final int GOOMBA_FLAT_FRAMES = 0x0e;

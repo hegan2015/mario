@@ -62,7 +62,15 @@ public final class TitleMenu {
          * {@code DemoTimer} 重设为 {@code $18}、{@code ScreenRoutines} 重画整屏。
          * 本作把这两步合成一步，等价于「换一个全新的标题状态」。
          */
-        RESET_TITLE
+        RESET_TITLE,
+        /**
+         * 秘技续关（原版 {@code A + Start}，asm:1039-1041）。
+         *
+         * <p>原版判据是「Start 按着 <b>且</b> {@code A_ButtonState} 非 0」，两者同时成立才读
+         * {@code ContinueWorld}；{@code ContinueWorld} 为 0 时退回普通开局（{@code InitPlay}）。
+         * 本类不知道存档存在与否，所以只报「玩家请求续关」，由调用方查存档决定落到哪个世界。
+         */
+        CONTINUE_GAME
     }
 
     /** 0 = 单人，1 = 双人。原版 {@code NumberOfPlayers} 就是这么记的（asm:1005-1007）。 */
@@ -130,6 +138,16 @@ public final class TitleMenu {
      * @param selectPressed 本帧是否按下 Select（同上）
      */
     public Action step(boolean startPressed, boolean selectPressed) {
+        return step(startPressed, selectPressed, false);
+    }
+
+    /**
+     * 推进一帧菜单，带「A 键是否按着」的信息（原版 {@code A_ButtonState}）。
+     *
+     * @param aHeld 本帧 A（跑/跳）键是否按着；与 Start 同帧成立即秘技续关，
+     *              见 {@link Action#CONTINUE_GAME}
+     */
+    public Action step(boolean startPressed, boolean selectPressed, boolean aHeld) {
         if (started) {
             return Action.NONE;
         }
@@ -142,8 +160,13 @@ public final class TitleMenu {
             if (demoTimer == 0) {
                 return Action.RESET_TITLE;
             }
-            // asm:1043-1050：原版在这里还会处理「A + Start 秘技续关」，
-            // 那依赖 ContinueWorld（存档），本作暂无存档，故直接开 1-1 并清 DemoTimer。
+            // asm:1039-1041：Start 与 A 同按读到 ContinueWorld 就走 GoContinue；
+            // 存档里没有可续进度时由调用方退回普通开局（原版 ContinueWorld==0 → InitPlay）。
+            if (aHeld) {
+                started = true;
+                demoTimer = 0;
+                return Action.CONTINUE_GAME;
+            }
             started = true;
             demoTimer = 0;
             return Action.START_GAME;

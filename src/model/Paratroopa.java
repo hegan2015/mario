@@ -29,8 +29,9 @@ package model;
  * {@link #stomp} 把实例替换成 {@link Koopa}，而不是在 {@link Koopa} 里再加一个
  * 「我有翅膀」的开关——状态机差别比绿/红/铁头大得多。
  *
- * <p><b>已知未实现</b>：两只飞龟落地后是否原地复活翅膀、以及踩踏时是否播
- * {@code Sfx_Kick}（原版无独立符号，属听感近似）。
+ * <p><b>两处历史疑问均已定调（见 {@link #stomp}）</b>：①落地后<b>不会</b>原地复活翅膀——
+ * 原版只有 asm:11482-11500 {@code ChkForDemoteKoopa} 单向降级，无回改路径；②踩踏音效
+ * 用 {@code Sfx_EnemyStomp}（asm:11444，对所有可踩敌人统一发），不是 {@code Sfx_Kick}。
  *
  * <p>地形不存字段：{@link #step(World)} 每帧都拿得到 {@code w.tileMap}，
  * 存一份引用只会多一条「map 和 World 不同步」的隐患。

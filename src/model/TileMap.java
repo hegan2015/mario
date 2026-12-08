@@ -60,6 +60,27 @@ public final class TileMap {
         collision[i] = col;
     }
 
+    /**
+     * 用另一份同尺寸的瓦片地图整块覆盖本图。
+     *
+     * <p>用途是复刻原版「关卡重进时重新解析本区数据、重铺一遍瓦片」的效果
+     * （asm:4531 {@code InitializeArea} 之后 ScreenRoutineTask 4 建关卡数据）。
+     * 原版重进会把<b>顶碎的砖、顶过的问号块、吃掉的金币全部复原</b>；本作
+     * {@link World#respawn()} 早先只把玩家摆回出生点、瓦片留着上一局的残状态，
+     * 于是同一位置的地形与原版不同——实测 1-1 中段问号块已被顶成「已用块」
+     * （实心），重进后跳顶上沿时本作 {@code vy} 被弹成 1、原版按可顶块置 0，
+     * 跳跃顶点少停一帧，逐帧差分从该帧起一路分叉。
+     */
+    public void copyFrom(TileMap src) {
+        if (src.width != width || src.height != height) {
+            throw new IllegalArgumentException(
+                    "瓦片地图尺寸不符：" + src.width + "x" + src.height
+                            + " ≠ " + width + "x" + height);
+        }
+        System.arraycopy(src.tiles, 0, tiles, 0, tiles.length);
+        System.arraycopy(src.collision, 0, collision, 0, collision.length);
+    }
+
     private boolean inBounds(int tx, int ty) {
         return tx >= 0 && tx < width && ty >= 0 && ty < height;
     }

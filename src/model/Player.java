@@ -101,7 +101,14 @@ public final class Player {
 
     /** 原版 {@code PlayerFacingDir}：1=右，2=左，3=左右同按（原版直接存按键位）。 */
     public int facingDir = 1;
-    /** 原版 {@code Player_MovingDir}：1=向右，2=向左。由上一帧速度符号决定。 */
+    /**
+     * 原版 {@code Player_MovingDir}：1=向右，2=向左。由上一帧速度符号决定。
+     *
+     * <p>初值必须是 <b>0</b>（既非左也非右）——原版这个单元格在 BSS 里，整份 asm 只在
+     * asm:5605 {@code SetMoveDir} 和 asm:6218 {@code ProcSkid} 写它、<b>从不初始化</b>，
+     * 所以开局是 0。RAM 实测 1-1 开局那一帧：{@code $45}(MovingDir)=0、{@code $33}(FacingDir)=1。
+     *
+     */
     public int movingDir = 1;
 
     /** 原版 {@code RunningTimer}，按 B 时置 {@link Tuning#RUN_TIMER}，每帧自减。 */
@@ -246,6 +253,20 @@ public final class Player {
     public static final int MOVING_LEFT = 2;
 
     /**
+     * {@code ImpedePlayerMove} 的入参「撞在哪一侧」，取值直接照抄原版临时变量
+     * {@code $00} 的两档（asm:12321 {@code ldx $00 / dex / bne RImpd}）：
+     * <b>$02 = 撞左、$01 = 撞右</b>。
+     *
+     * <p>它不是运动方向：侧面探点里第一个探点（{@code adder+3}，玩家左缘 x+2）命中记为
+     * 「撞左」，第二个探点（{@code adder+5}，右缘 x+13）记为「撞右」；脚部那条路则直接把
+     * {@code Player_MovingDir}（同样 1=右/2=左）塞进 {@code $00}（asm:12013-12014）。
+     * 搞混会把人朝右跑时蹭到身后方块误判成正面撞墙。
+     */
+    public static final int SIDE_LEFT = 0x02;
+    /** 见 {@link #SIDE_LEFT}（原版 {@code $00} 的 1 档）。 */
+    public static final int SIDE_RIGHT = 0x01;
+
+    /**
      * 单帧推进。顺序见 04-detailed-design.md §2.4：
      * 先水平后垂直，各自独立解算。逻辑层不接受 dt（固定 1/60）。
      *
@@ -273,15 +294,27 @@ public final class Player {
         }
 
         // 2) 垂直：攀爬走上/下键选档的 ClimbingSub，其余走重力。
-        //    两条路径互斥——原版 asm:5887-5898 ProcMove 用 Player_State 做跳表，
-        //    PlayerPhysicsSub 里状态 3 也已经提前 rts（asm:6046-6067）。
+        //    三条路径互斥——原版 asm:5887-5898 ProcMove 用 Player_State 做跳表。
+        //    状态 $00 走 asm:5904 {@code OnGroundStateSub}，**完全不碰垂直方向**
+        //    （不选力、不积分、不改位置）；只有 $01 JumpSwimSub 与 $02 FallingSub
+        //    才 jmp MovePlayerVertically。
+        //    少了这条「地面不走重力」的门，走出平台边缘的那一帧就会先掉一格：
+        //    原版要等同一帧末尾的 BG 碰撞（asm:11911 SetFallS）把状态改成下落，
+        //    下一帧才开始积分（ROM 实测：离开 y=144 的砖后首帧 vyF 仍是 $00 而不是 $60）。
         if (playerState == STATE_CLIMB) {
             climbSub(in);
-        } else {
+        } else if (playerState != STATE_GROUND) {
             updateVertical(in, prev);
         }
 
         // 3) 碰撞：先水平后垂直（顺序不可改，否则墙跳 bug 复现不出来）
+        //    asm:5606 PlayerSubs: jsr ScrollHandler —— 原版滚动段夹在「移动」（asm:5592
+        //    PlayerMovementSubs）与「背景碰撞」（asm:5610 PlayerBGCollision）之间，
+        //    故本帧撞墙置的 SideCollisionTimer（asm:12319 ImpedePlayerMove）不影响本帧滚动。
+        //    放到碰撞之后会让相机在撞墙当帧少滚 1px（ROM 实测：1-1 跳跃脚本帧 199 差 1）。
+        if (w != null) {
+            w.stepScrollPhase();
+        }
         resolveCollisions(w.tileMap);
 
         // 4) 状态转移
@@ -985,6 +1018,18 @@ public final class Player {
     /** 本帧头顶撞到的方块行（-1 表示未撞）。 */
     public int headBumpTy = -1;
 
+    /**
+     * asm:12359 {@code CheckForSolidMTiles}：按瓦片号高 2 位选阈值判「实心」。
+     *
+     * <p>注意判据是<b>瓦片号</b>而不是本作的 {@link TileMap.Collision}：本作把
+     * 问号块（$5f/$60/$c0/$c1）也算成了 {@code SOLID}（它们确实挡人），但原版这几个
+     * 值落在阈值之下，走的是可顶块那条路（速度写 $00 而不是 $01）。
+     */
+    static boolean solidMetatile(int tile) {
+        int t = tile & 0xff;
+        return t >= Tuning.SOLID_MTILE_UPPER_EXT[t >> 6];
+    }
+
     private void checkHead(TileMap map, int adder) {
         int sizeIdx = form == Form.SMALL ? 0 : 1;
         if (Fixed.px(y) < Tuning.PLAYER_BG_UPPER_EXTENT[sizeIdx]) {
@@ -1000,8 +1045,22 @@ public final class Player {
         if (vy >= 0) {
             return;      // asm:11953-11954：没在上升，撞头无意义
         }
-        vy = Tuning.HEAD_BUMP_SPEED;
-        vyFraction = 0;
+        // asm:11956-11958 `ldy $04 / cpy #$04 / bcc DoFootCheck`：$04 是 BlockBufferCollision
+        // 按「撞头」口径返回的 Player_Y_Position 低 4 位（asm:13094 RetYC `and #%00001111`），
+        // 小于 4 就不算撞头。少了这条，半嵌在块里的玩家会提前被判撞头。
+        if ((Fixed.px(y) & 0x0f) < 4) {
+            return;
+        }
+        // asm:11960-11976 分两条路，对垂直速度的处理不同：
+        //  ① CheckForSolidMTiles 命中（实心块、$26 可爬块）→ asm:11974 {@code NYSpd} 写 $01；
+        //  ② 否则（砖块/问号块等可顶块）→ asm:11968 PlayerHeadCollision → asm:7316
+        //     {@code BumpBlock} 的 `sta Player_Y_Speed` 写的是 <b>$00</b>：玩家停在原地，
+        //     靠小数余量继续累积才重新下落，顶点因此比「写 $01」多停 2-3 帧（ROM 实测帧 252-253）。
+        // 另外水下关（asm:11965-11966 `ldy AreaType / beq NYSpd`）一律走 $01。
+        // 两条路都**不碰** Player_Y_MoveForce：`sta Player_Y_Speed` 只写整数部分，
+        // 清掉小数余量会让顶点位置偏离原版（ROM 实测该帧 vyF 仍是 $2c 而非 0）。
+        boolean solidAbove = solidMetatile(probeTile(map, adder));
+        vy = (solidAbove || swimming) ? Tuning.HEAD_BUMP_SPEED : 0;
         // 不碰 collisionBits：原版只有 ImpedePlayerMove 会清位，且只清 bit0/bit1（左右）。
         // 上下方向的位永远是 1，所以 asm:6049 的 `and Player_CollisionBits` 对上下键是空操作。
         // 记录撞中的方块，供 World 做「击碎/出物」（asm:11953 DoHeadCheck）。
@@ -1043,8 +1102,10 @@ public final class Player {
             land();      // asm:12008 LandPlyr
             return;
         }
-        // asm:12010-12012：不是落在方块顶面，而是贴住侧面 → 推开
-        impedePlayerMove();
+        // asm:12010-12014：不是落在方块顶面，而是贴住侧面 → 按<b>运动方向</b>推开。
+        // 原版这里 `lda Player_MovingDir / sta $00` 直接拿 MovingDir 当「撞哪一侧」
+        // （1=右/2=左，与 SIDE_* 同值），所以不是「按方向推」而是「假装撞在朝前那侧」。
+        impedePlayerMove(movingDir == MOVING_RIGHT ? SIDE_RIGHT : SIDE_LEFT);
     }
 
     /** 该瓦片能不能站：实心与单向平台都能，可破坏块在未击碎前也算实心。 */
@@ -1068,7 +1129,9 @@ public final class Player {
         landedThisFrame = true;
         vy = 0;
         vyFraction = 0;
-        yDummy = 0;
+        // asm:12016-12023 LandPlyr 只清 Player_Y_Speed / Player_Y_MoveForce / StompChainCounter，
+        // **不碰** Player_YMF_Dummy。清掉会让「走出平台边缘后开始下落」的帧号整体提前 1 帧
+        // （ROM 实测：站在 y=144 的砖上时 dummy 是 $6c，落下首帧的进位因此不同）。
         playerState = STATE_GROUND;
         // 同 checkHead：原版不清上下方向位（永远为 1），落地不碰 collisionBits。
     }
@@ -1084,7 +1147,7 @@ public final class Player {
         if (py < 0x20 || py >= 0xe4) {
             return;      // asm:12034-12038：在状态栏或屏幕底部之外，不判侧面
         }
-        for (int i = 3; i <= 6; i++) {
+        for (int i = 3; i <= 5; i++) {
             checkCoinTile(map, adder + i);     // asm:12070 侧面
             // asm:12049-12069 CheckSideMTiles：先看是不是可攀瓦片，是就抓上去，
             // 不要再走「挡住」——藤本身不挡人，抓杆/抓藤全靠这一处侧面探点触发。
@@ -1098,7 +1161,9 @@ public final class Player {
             if (trySidePipeEntry(map, adder + i)) {
                 return;        // 横管口：交给换区，不再挡人
             }
-            impedePlayerMove();
+            // 归属方向按<b>探点位置</b>定，不按 MovingDir：adder+3/+4 是玩家左缘（x+2），
+            // adder+5 是右缘（x+13）。原版把这两侧分别记成 $00=2/$00=1（见 SIDE_LEFT）。
+            impedePlayerMove(i <= 4 ? SIDE_LEFT : SIDE_RIGHT);
             return;
         }
     }
@@ -1197,32 +1262,47 @@ public final class Player {
      * <p>三步：速度清零、往反方向推 1 像素、记碰撞位。
      * 「推 1 像素」不是修饰——不推的话玩家会嵌进墙里，下一帧仍判命中，
      * 于是永远卡死；推出来才能下一帧自然脱离。
+     *
+     * <p><b>往哪边推由「撞在哪一侧」定，不是由运动方向定</b>（见 {@link #SIDE_LEFT}）。
+     * 原版的分支口径是 asm:12321-12332：<b>$00</b> 存的是撞到的侧（侧面探点循环里
+     * 1=右、2=左；脚部路径里直接塞 MovingDir），然后：
+     * <pre>
+     *   $00=2（撞左）: ldy Player_X_Speed / cpy #$01 / bpl ExIPM  → 速度≥+1 只清位不推
+     *   $00=1（撞右）: ldy Player_X_Speed / cpy #$00 / bmi ExIPM  → 速度&lt;0   只清位不推
+     * </pre>
+     * 「只清位不推」是给<b>擦着背面过</b>的情形：人朝右跑、左缘蹭到身后的方块角。
+     * 早先这里拿 {@code movingDir} 当「撞哪一侧」，于是这种擦背被当成正面撞墙，
+     * 每帧回推 1px —— 实测 stomp 脚本第 172-181 帧 x 从 266 一路被推到 255、
+     * 相机跟着停住，而原版同一段 x 正常 267→277 前进。
+     *
+     * @param side 撞到的侧面：{@link #SIDE_LEFT} 或 {@link #SIDE_RIGHT}
      */
-    private void impedePlayerMove() {
-        // asm:12321-12332：按运动方向决定往哪边推。
-        int push;
-        if (movingDir == MOVING_RIGHT) {
-            if (vx < 0) {
-                return;      // 已经在往左走，这是背面，不挡
+    private void impedePlayerMove(int side) {
+        int push = 0;
+        if (side == SIDE_LEFT) {
+            if (vx < 1) {
+                push = 1;    // asm:12327 bpl ExIPM：速度 ≥ +1 说明在往右走，只是擦背
             }
-            push = -1;
-        } else {
-            if (vx > 0) {
-                return;
-            }
-            push = 1;
+        } else if (vx >= 0) {
+            push = -1;       // asm:12330 bmi ExIPM：速度 < 0 说明在往左走，只是擦背
         }
-
-        sideCollisionTimer = Tuning.SIDE_COLLISION_TIMER;
-        vx = 0;
-        xMoveForce = 0;
-        x += push * Fixed.PIXEL;
-        xSpeedAbs = 0;
         // asm:12350-12351 ExIPM：txa / eor #$ff / and Player_CollisionBits —— 是<b>清</b>位。
         // 原版 $0490 的口径是「位 = 1 表示该方向未被挡住」，所以撞到哪一侧就把哪一侧
         // 的位清掉；早先这里写成 |= 置位，等于把「刚撞过的方向」标成「畅通」，
         // 于是顶着墙按方向键时 ImposeFriction 仍走加速分支（asm:6229 应为 0 → 走摩擦）。
-        collisionBits &= ~(push < 0 ? COLLIDE_RIGHT : COLLIDE_LEFT);
+        // X 取 $01（撞右）/ $02（撞左）后 eor #$ff，故清的就是同侧那位。
+        collisionBits &= ~(side == SIDE_LEFT ? COLLIDE_LEFT : COLLIDE_RIGHT);
+        if (push == 0) {
+            return;          // asm:12324/12331 跳到 ExIPM：只清位
+        }
+
+        sideCollisionTimer = Tuning.SIDE_COLLISION_TIMER;
+        // asm:12337 `sty Player_X_Speed`——只清<b>高字节</b>，不碰 Player_X_MoveForce（$0705）。
+        // 这条区分是逐帧实测逼出来的（docs/06 §4.1）：撞墙期间亚分数余量原版一直留着，
+        // 计时器走完后的第一帧接着累加，于是原版比「从 0 重新累积」早 1px 出发。
+        vx = 0;
+        x += push * Fixed.PIXEL;
+        xSpeedAbs = 0;
     }
 
     /**
@@ -1339,11 +1419,13 @@ public final class Player {
      * 少了这条「跳过碰撞」，尸体会站在地上不动，永远等不到扣命。
      */
     public void stepDeathPhysics() {
-        // asm:5923-5925：重力大小由 JumpSwimSub 按 vy 正负选，死亡不吃可变跳跃高度，
-        // 恒用下落重力。必须在这里显式钉住——selectVerticalForce 只在活人状态机里跑，
-        // 死亡期间不跑，verticalForce 会残留死前的值（开局直接判死时就是 0），
-        // 于是尸体带着 vy=-4 匀速飞出屏幕，永远够不到 DEATH_FALL_LIMIT_PX。
-        verticalForce = verticalForceDown;
+        // asm:5948-5953：尸体走的是 JumpSwimSub 尾部的特判——只要
+        // GameEngineSubroutine == $0b，就无条件 `lda #$28 / sta VerticalForce`，
+        // **不读 VerticalForceDown**。所以死亡期的重力是恒定的 $28，
+        // 与形态、跑动速度档（FallMForceData 的 $70/$90）都无关。
+        // 早先这里写 verticalForce = verticalForceDown，减速快约 2.8 倍，
+        // 弹起高度只有 20px（原版 35px），整段死亡动画短 33 帧。
+        verticalForce = Tuning.DEATH_VERTICAL_FORCE;
         imposeGravity();
     }
 

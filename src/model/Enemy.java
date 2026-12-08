@@ -100,6 +100,20 @@ public interface Enemy {
         return !alive();
     }
 
+    /**
+     * 壳体连撞计数，照原版 {@code ShellChainCounter,x}（{@code $0492}，<b>按敌人槽寻址</b>）。
+     *
+     * <p>原版这颗计数器就存在敌人对象自己的槽里，同屏两颗滑行壳各记各的——第一颗连撞
+     * 三个敌人记 400/500/800，第二颗从头再记 400/500/800。默认 0 表示「与壳无关」。
+     */
+    default int shellChainCount() {
+        return 0;
+    }
+
+    /** 连撞计数 +1，照 asm:11653 {@code inc ShellChainCounter,x}。默认空实现。 */
+    default void incShellChain() {
+    }
+
     /** 推进一帧，自己决定怎么动。 */
     void step(World w);
 
@@ -212,10 +226,44 @@ public interface Enemy {
     }
 
     /**
+     * 碰撞盒左边界（世界像素）。
+     *
+     * <p>默认盒从精灵左上角起、铺满 {@link #boxWidth()}，这是<b>近似</b>；
+     * 原版每个物体都有自己的包围盒偏移（asm:12767 {@code BoundBoxCtrlData}），
+     * 与精灵尺寸并不相等。需要精确对齐原版的敌人覆写本方法与
+     * {@link #hitboxRight()}，不要改 {@link #boxWidth()}——那个是地形探测用的精灵尺寸。
+     */
+    default int hitboxLeft() {
+        return Fixed.px(x());
+    }
+
+    /** 碰撞盒右边界（世界像素）。见 {@link #hitboxLeft()}。 */
+    default int hitboxRight() {
+        return Fixed.px(x()) + boxWidth();
+    }
+
+    /** 碰撞盒上边界（世界像素）。默认取精灵顶边；原版有包围盒偏移的敌人覆写。 */
+    default int hitboxTop() {
+        return Fixed.px(y());
+    }
+
+    /** 碰撞盒下边界（世界像素）。默认取精灵底边；原版有包围盒偏移的敌人覆写。 */
+    default int hitboxBottom() {
+        return Fixed.px(y()) + boxHeight();
+    }
+
+    /**
      * 本帧是否碰到玩家判定盒（像素坐标，左上闭右下开）。
      *
-     * <p>默认实现就是「单盒 AABB」：{@code (x, y, boxWidth, boxHeight)} 与玩家盒判交。
-     * 多段物体必须覆写——{@link Firebar} 是绕支点旋转的一串火球，用单个大盒会让
+     * <p>默认实现就是「单盒 AABB」：与玩家盒判交。四边都取 {@code hitbox*}()
+     * （可按原版包围盒表覆写），默认盒即精灵矩形。
+     *
+     * <p><b>贴边就算接触</b>（这里是 {@code >=} / {@code <=}，不是严格不等）：原版
+     * asm:12941-12949 的比较是 {@code cmp → beq CollisionFound}，两盒边缘刚好相等也算
+     * 撞上。1-1 那只 Goomba 就是靠这条提前一帧接触——改成严格不等会让整个死亡/重进
+     * 时间轴后移一帧（ROM 实测：t=758 玩家盒右缘 308 与敌盒左缘 308 相等）。
+     *
+     * <p>多段物体必须覆写——{@link Firebar} 是绕支点旋转的一串火球，用单个大盒会让
      * 玩家在火棒当帧扫不到的那半圆里隔空受伤。
      *
      * <p>抽成接口方法而不是在 {@code World} 里 {@code instanceof} 分派：碰撞判定是
@@ -223,9 +271,8 @@ public interface Enemy {
      * 一个巨大的分支表。
      */
     default boolean overlapsPlayer(int pLeft, int pTop, int pRight, int pBottom) {
-        int l = Fixed.px(x());
-        int t = Fixed.px(y());
-        return pRight > l && pLeft < l + boxWidth()
-                && pBottom > t && pTop < t + boxHeight();
+        int t = hitboxTop();
+        return pRight > hitboxLeft() && pLeft < hitboxRight()
+                && pBottom > t && pTop < hitboxBottom();
     }
 }

@@ -5,6 +5,8 @@
 #   ./run.sh --test        跑全部无头自测（model + probe + ui + audio），退出码即结论
 #   ./run.sh --probe       跑差分比对器自测（probe 层）
 #   ./run.sh --diff A.csv B.csv   比对两份帧表（基准 vs 本作），分叉时退出码 1
+#   ./run.sh --oracle [N] [script]  逐帧对照原版 ROM：nes-py 真跑一遍导出基准表，再跑本作探针，
+#                          最后分段比对（默认 3000 帧）。需要 nes-py，见下方说明。
 #   ./run.sh --music       单独试听地面关 BGM
 #   ./run.sh --clean       清理 out/
 #   ./run.sh --help        本说明
@@ -51,12 +53,55 @@ run_probe_tests() {
 
 run_ui_tests() {
   echo "=== 渲染自测（无头） ==="
-  java -Djava.awt.headless=true -cp "$OUT" ui.UiSelfTest
+  # 存档必须隔离：UI 自测会造出 Game Over 并把 ContinueWorld 落盘，
+  # 不指定 -Dsmb.save 就会写到用户真实的 ~/.mario-java-save 上（污染玩家进度）。
+  # 用一次性临时目录，跑完即删。
+  local savedir rc=0
+  savedir="$(mktemp -d "${TMPDIR:-/tmp}/smb-uitest-XXXXXX")"
+  java -Djava.awt.headless=true -Dsmb.save="$savedir/save.txt" -cp "$OUT" ui.UiSelfTest || rc=$?
+  rm -rf "$savedir"
+  return $rc
 }
 
 run_audio_tests() {
   echo "=== 音乐层自测 ==="
   java -cp "$OUT" audio.AudioSelfTest
+}
+
+# 逐帧对照原版 ROM。三段式：原版基准表 → 本作帧表 → 分段比对，任一段失败即整体失败。
+#
+# 依赖 nes-py（纯 Python 后端的 NES 模拟器，能直接读 2KB RAM）。只这个子命令需要它，
+# 编译/自测/游戏本体都不碰；没装不会影响别的功能。装一次即可：
+#   python3 -m venv .tmp/nesenv && .tmp/nesenv/bin/pip install nes-py
+# 放在 .tmp/ 下是故意的：这个 venv 只是本机对照用的工具，不进仓库。
+run_oracle_diff() {
+  local frames="${1:-3000}" script="${2:-right}" py rc=0
+  py="${NESPY_PY:-.tmp/nesenv/bin/python}"
+  if [ ! -x "$py" ]; then
+    if python3 -c 'import nes_py' >/dev/null 2>&1; then
+      py=python3
+    else
+      echo "[oracle] 找不到 nes-py（只此子命令需要，不影响编译/自测/游戏）。" >&2
+      echo "  装一次：python3 -m venv .tmp/nesenv && .tmp/nesenv/bin/pip install nes-py" >&2
+      echo "  或指向已有环境：NESPY_PY=/path/to/python ./run.sh --oracle" >&2
+      return 2
+    fi
+  fi
+  build
+  mkdir -p .tmp
+  echo "=== ① 原版基准表（nes-py 真跑 ROM，$frames 帧，脚本 $script）==="
+  "$py" tools/oracle_frames.py -o ".tmp/oracle-$script.csv" --frames "$frames" --input "$script" || {
+    echo "[oracle] 原版基准导出失败，先单独跑它看报错：$py tools/oracle_frames.py" >&2
+    return 2
+  }
+  echo
+  echo "=== ② 本作帧表（probe.FrameTable，同一份 $script 脚本）==="
+  java -cp "$OUT" probe.FrameTable "$frames" "$script" ".tmp/act-$script-$frames.csv" || return 2
+  echo
+  echo "=== ③ 逐帧比对（tools/diff_frames.py）==="
+  # 退出码原样透出：0 一致 / 1 分叉 / 2 用法或读文件失败。
+  python3 tools/diff_frames.py ".tmp/oracle-$script.csv" ".tmp/act-$script-$frames.csv" || rc=$?
+  return $rc
 }
 
 JVM_ARGS=()
@@ -158,6 +203,10 @@ case "$1" in
     build
     exec java ${JVM_ARGS[@]+"${JVM_ARGS[@]}"} -cp "$OUT" audio.MusicDemo
     ;;
+  --oracle)
+    shift
+    run_oracle_diff "${1:-3000}" "${2:-right}"
+    ;;
   "")
     build
     if ! user_gave_chr; then
@@ -179,7 +228,7 @@ case "$1" in
     exec java ${JVM_ARGS[@]+"${JVM_ARGS[@]}"} -cp "$OUT" ui.MarioGame
     ;;
   *)
-    echo "未知参数：$1（可用：--test / --probe / --diff / --music / --clean / --help）" >&2
+    echo "未知参数：$1（可用：--test / --probe / --diff / --oracle / --music / --clean / --help）" >&2
     exit 2
     ;;
 esac

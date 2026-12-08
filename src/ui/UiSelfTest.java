@@ -8,6 +8,7 @@ import java.util.List;
 import java.util.Map;
 
 import model.AreaDecoder;
+import model.BrickChunk;
 import model.Camera;
 import model.Fixed;
 import model.Firework;
@@ -57,6 +58,7 @@ public final class UiSelfTest {
         metatilesLookDifferent();
         tileScaling();
         brickEffectsDrawn();
+        brickChunkSpritesUseChrTable();
         gameAdvancesWhenImplemented();
         hudLayout();
         fontAbstraction();
@@ -65,6 +67,7 @@ public final class UiSelfTest {
         fireworksUseChrTable();
         victoryMessageDrawn();
         warpZoneBannerDrawn();
+        intermediateScreenRendered();
         gameOverOverlayDrawn();
         restartAfterGameOver();
         pauseFreezesWorld();
@@ -89,6 +92,7 @@ public final class UiSelfTest {
         titleScreenRendered();
         titleModeGate();
         titleAttractDemo();
+        saveAndContinue();
 
         System.out.println();
         System.out.println("  合计：通过 " + passed + " / 失败 " + failed);
@@ -1045,14 +1049,139 @@ public final class UiSelfTest {
         g.tickWithElapsed(16_666_667L);
         check("回车离开标题", !g.onTitle(), "onTitle=true");
         check("回车后换了一局", g.currentWorld() != before, "仍是同一个 World");
-        // 开局那一帧只做「换区」，世界推进从下一帧开始
+        // 开局也要过开场过渡黑屏（原版 1-1 开局同样有 WORLD 1-1 那一屏），
+        // 过渡期间世界不推进，走完之后才开始跑。
         g.setKey(java.awt.event.KeyEvent.VK_ENTER, false);
         g.tickWithElapsed(16_666_667L);
-        check("回车后世界开始推进", g.currentWorld().frame() > 0,
+        check("开局先进过渡黑屏", g.intermediate() != null, "没进过渡阶段");
+        check("过渡期间世界不推进", g.currentWorld().frame() == 0,
+                "frame=" + g.currentWorld().frame());
+        int waitFrames = 0;
+        while (g.intermediate() != null && waitFrames++ < 1000) {
+            g.tickWithElapsed(16_666_667L);
+        }
+        // 过渡结束那一帧只负责收尾（清状态机 + 排曲，对应原版 inc OperMode_Task），
+        // 世界从下一帧起才跑，所以再推一帧。
+        g.tickWithElapsed(16_666_667L);
+        check("回车后过渡走完世界开始推进", g.currentWorld().frame() > 0,
                 "frame=" + g.currentWorld().frame());
 
         MarioGame plain = new MarioGame(ChrSheet.placeholder(256));
         check("默认构造不经过标题", !plain.onTitle(), "onTitle=true");
+    }
+
+    /**
+     * 存档 + 秘技续关（原版 A+Start）跨进程往返。
+     *
+     * <p>为什么必须在 UI 层测：落盘的正确性依赖三处联动——
+     * Game Over 那一刻把 {@code WorldNumber} 写进 ContinueWorld（{@code tickWithElapsed}）、
+     * 最高分每帧取大（同上）、标题画面把 A+Start 翻译成 {@link model.TitleMenu.Action#CONTINUE_GAME}
+     * 并在有存档时换起始世界。任何一处断了，现象都只是「续关没反应」，看不出断在哪。
+     *
+     * <p>用两个独立的 MarioGame 实例模拟两次启动：存档的价值在于「关掉再开还在」，
+     * 同一个实例内读写根本测不出落盘。
+     */
+    private static void saveAndContinue() {
+        System.out.println("[Save] 落盘与秘技续关");
+        ChrSheet sheet = ChrSheet.placeholder(256);
+        java.nio.file.Path dir = null;
+        try {
+            dir = java.nio.file.Files.createTempDirectory("smb-ui-save");
+            java.nio.file.Path file = dir.resolve("save.txt");
+
+            // ① 首次启动：没有文件 → 最高分 0、无可续进度
+            MarioGame first = new MarioGame(sheet, false);
+            first.savePath(file);
+            check("首次启动没有可续进度", !first.save().hasContinue(),
+                    "" + first.save());
+
+            // ② 打到第 3 世界，Game Over → ContinueWorld 落盘
+            first.restartGame(3);
+            check("换到第 3 世界", first.currentWorld().level.world() == 3,
+                    "world=" + first.currentWorld().level.world());
+            first.currentWorld().score = 7300;
+            first.currentWorld().gameOver = true;
+            first.tickWithElapsed(16_666_667L);
+            check("Game Over 记下世界号", first.save().continueWorld == 3,
+                    "" + first.save());
+            check("Game Over 记下最高分", first.save().topScore == 7300,
+                    "" + first.save());
+
+            // ③ 「关掉再开」：新实例从同一文件读回
+            MarioGame second = new MarioGame(sheet, true);
+            second.savePath(file);
+            check("重开后读回世界号", second.save().continueWorld == 3, "" + second.save());
+            check("重开后读回最高分", second.save().topScore == 7300, "" + second.save());
+
+            // ④ 普通开局（只按 Start）必须仍从 1-1 起，不能被存档带跑
+            second.setKey(java.awt.event.KeyEvent.VK_ENTER, true);
+            second.tickWithElapsed(16_666_667L);
+            second.setKey(java.awt.event.KeyEvent.VK_ENTER, false);
+            check("普通开局从 1-1 起", second.currentWorld().level.world() == 1,
+                    "world=" + second.currentWorld().level.world());
+
+            // ⑤ A+Start 秘技续关：从存档的世界号起
+            MarioGame third = new MarioGame(sheet, true);
+            third.savePath(file);
+            third.setKey(java.awt.event.KeyEvent.VK_Z, true);       // A 键按着
+            third.setKey(java.awt.event.KeyEvent.VK_ENTER, true);   // 同帧 Start
+            third.tickWithElapsed(16_666_667L);
+            check("A+Start 离开标题", !third.onTitle(), "onTitle=true");
+            check("A+Start 续到第 3 世界", third.currentWorld().level.world() == 3,
+                    "world=" + third.currentWorld().level.world());
+            check("A+Start 续关清分数",
+                    third.currentWorld().score == 0, "score=" + third.currentWorld().score);
+            check("A+Start 续关给满命数",
+                    third.currentWorld().lives == 2, "lives=" + third.currentWorld().lives);
+            third.setKey(java.awt.event.KeyEvent.VK_Z, false);
+            third.setKey(java.awt.event.KeyEvent.VK_ENTER, false);
+
+            // ⑥ 存档里没有进度时 A+Start 退回普通开局（原版 ContinueWorld==0 → InitPlay）
+            java.nio.file.Path empty = dir.resolve("empty.txt");
+            MarioGame fourth = new MarioGame(sheet, true);
+            fourth.savePath(empty);
+            fourth.setKey(java.awt.event.KeyEvent.VK_Z, true);
+            fourth.setKey(java.awt.event.KeyEvent.VK_ENTER, true);
+            fourth.tickWithElapsed(16_666_667L);
+            check("无存档时 A+Start 仍开局", !fourth.onTitle(), "onTitle=true");
+            check("无存档时 A+Start 从 1-1 起",
+                    fourth.currentWorld().level.world() == 1,
+                    "world=" + fourth.currentWorld().level.world());
+            fourth.setKey(java.awt.event.KeyEvent.VK_Z, false);
+            fourth.setKey(java.awt.event.KeyEvent.VK_ENTER, false);
+
+            // ⑦ 最高分只升不降：后来的低分不得把盘上的最高分改小
+            MarioGame fifth = new MarioGame(sheet, false);
+            fifth.savePath(file);
+            check("最高分跨实例保留", fifth.save().topScore == 7300, "" + fifth.save());
+            fifth.restartGame(1);
+            fifth.currentWorld().score = 100;
+            fifth.currentWorld().gameOver = true;
+            fifth.tickWithElapsed(16_666_667L);
+            check("低分不覆盖最高分", fifth.save().topScore == 7300, "" + fifth.save());
+
+            // ⑧ 文件内容仍是人眼可读的单行
+            String text = java.nio.file.Files.readString(file);
+            check("存档是可读单行", text.startsWith("world=") && text.endsWith("\n")
+                            && text.indexOf('\n') == text.length() - 1,
+                    "[" + text.replace("\n", "\\n") + "]");
+        } catch (java.io.IOException e) {
+            check("存档测试自身不该踩 IO 异常", false, e.toString());
+        } finally {
+            if (dir != null) {
+                try (var walk = java.nio.file.Files.walk(dir)) {
+                    walk.sorted(java.util.Comparator.reverseOrder()).forEach(p -> {
+                        try {
+                            java.nio.file.Files.deleteIfExists(p);
+                        } catch (java.io.IOException ignored) {
+                            // 清理失败不影响断言
+                        }
+                    });
+                } catch (java.io.IOException ignored) {
+                    // 同上
+                }
+            }
+        }
     }
 
     /**
@@ -1312,6 +1441,87 @@ public final class UiSelfTest {
         check("小马里奥顶砖：砖块整体上移而非消失",
                 countDiff(b0, b1) > 300 && small.tileMap.tileAt(bx, by) == 0x51,
                 "变化像素=" + countDiff(b0, b1) + " tile=" + small.tileMap.tileAt(bx, by));
+    }
+
+    /**
+     * 碎砖必须走 CHR 图块 {@code $84}，而不是一块橙色矩形。
+     *
+     * <p>判据设计：合成 CHR 里只把 tile {@code $84} 点成「左上角一个亮点」，
+     * 其余 511 块全 0。这样：
+     * <ul>
+     *   <li>碎砖若真走了 CHR，8×8 盒内会<b>恰好</b>有 1 个该 palette 的亮点；</li>
+     *   <li>退回实心矩形时盒内没有任何该颜色的像素（实心块用 {@code BRICK_CHUNK_COLOR}）；</li>
+     *   <li>四个翻转组合下亮点位置分别是 (0,0)/(7,0)/(0,7)/(7,7)，
+     *       把 asm:14176-14182 的 d2→横翻、d3→竖翻两路都验到了。</li>
+     * </ul>
+     * 全 0 的其余图块同时也让玩家/敌人/HUD 都画不出点，盒内不会混进别人的像素。
+     *
+     * <p><b>取样从第 4 帧开始</b>：第 0 帧时两片碎砖几乎重合（镜像偏置只有
+     * {@code +6}，都在 x=40/46），右片的亮点会落进左片的 8×8 盒里，变成 2 个。
+     * 4 帧后左片左移 4px、右片右移 4px 已完全分开；到第 16 帧翻转组合回到
+     * (0,0)，正好把第 0 帧那个组合也验一遍。
+     */
+    private static void brickChunkSpritesUseChrTable() {
+        System.out.println("[Renderer] 碎砖走 CHR 图块表");
+
+        check("碎砖图块号 $84（asm:14172）", BrickChunkGfx.TILE == 0x84,
+                "tile=" + BrickChunkGfx.TILE);
+        // asm:14170 的 $03 是 OAM 属性低 2 位，按本项目口径是第 4+3=7 组；
+        // 写成 3 会落到背景第 3 组，碎砖会变成水管绿。
+        check("碎砖调色板 = 4 + 属性 $03 = 7", BrickChunkGfx.ATTR == 0x03
+                        && BrickChunkGfx.PALETTE == 7,
+                "ATTR=" + BrickChunkGfx.ATTR + " PALETTE=" + BrickChunkGfx.PALETTE);
+        check("翻转节拍取 FrameCounter 的 bit2/bit3",
+                !BrickChunkGfx.flipH(0) && BrickChunkGfx.flipH(4)
+                        && !BrickChunkGfx.flipH(8) && BrickChunkGfx.flipH(12)
+                        && !BrickChunkGfx.flipV(0) && !BrickChunkGfx.flipV(4)
+                        && BrickChunkGfx.flipV(8) && BrickChunkGfx.flipV(12),
+                "节拍不是 4 帧/8 帧");
+        boolean[] combos = new boolean[4];
+        for (int f = 0; f < BrickChunkGfx.FLIP_PERIOD; f++) {
+            combos[(BrickChunkGfx.flipH(f) ? 1 : 0) | (BrickChunkGfx.flipV(f) ? 2 : 0)] = true;
+        }
+        check("16 帧内四种翻转组合都出现（翻滚感）",
+                combos[0] && combos[1] && combos[2] && combos[3], "组合不全");
+
+        byte[] blank = new byte[512 * ChrSheet.TILE_BYTES];
+        blank[BrickChunkGfx.TILE * ChrSheet.TILE_BYTES] = (byte) 0x80;  // 像素 (0,0) = 颜色 1
+        Renderer r = new Renderer(ChrSheet.fromBytes(blank, "chunk"));
+
+        World w = new World(level(Level.Background.OVERWORLD));
+        w.brickChunks.addAll(List.of(BrickChunk.shatter(40, 128)));
+        int ink = NesPalette.color(Renderer.paletteFor(w.level), BrickChunkGfx.PALETTE, 1);
+
+        for (int k = 1; k <= 4; k++) {
+            for (int i = 0; i < 4; i++) {
+                w.step(Input.NONE);
+            }
+            if (w.brickChunks.isEmpty()) {
+                check("第 " + w.frame() + " 帧碎砖还在（不该这么早回收）", false, "已回收");
+                return;
+            }
+            BufferedImage img = r.render(w);
+            BrickChunk c = w.brickChunks.get(0);
+            int sx = c.leftPieceX() - w.camera.leftBound();
+            int sy = c.topPx();
+            int hits = 0;
+            int hx = -1;
+            int hy = -1;
+            for (int dy = 0; dy < 8; dy++) {
+                for (int dx = 0; dx < 8; dx++) {
+                    if (img.getRGB(sx + dx, sy + dy) == ink) {
+                        hits++;
+                        hx = dx;
+                        hy = dy;
+                    }
+                }
+            }
+            int expX = BrickChunkGfx.flipH(w.frame()) ? 7 : 0;
+            int expY = BrickChunkGfx.flipV(w.frame()) ? 7 : 0;
+            check("第 " + w.frame() + " 帧碎砖亮点落在 (" + expX + "," + expY + ")",
+                    hits == 1 && hx == expX && hy == expY,
+                    "该色像素=" + hits + "，实到(" + hx + "," + hy + ")");
+        }
     }
 
     private static int countDiff(BufferedImage a, BufferedImage b) {
@@ -2548,6 +2758,117 @@ public final class UiSelfTest {
     }
 
     /**
+     * 开场过渡黑屏的两个画面阶段：纯黑场，以及「WORLD x-y ×命数」+ 玩家图标。
+     *
+     * <p>为什么必须单测：这段的<b>全部</b>可观测内容就是版面坐标。坐标差一格、
+     * 世界号画到连字符位上、图标画成 32 像素高（空 tile 没跳过），画面上都只是
+     * 「看着有点歪」——没有逐格断言就只能靠肉眼，而肉眼看不出格。
+     *
+     * <p>版面常量来自 asm 的 VRAM 地址换算（{@code Renderer} 里的
+     * {@code INTER_ROW}/{@code INTER_COL} 一族），这里按换算结果核位置。
+     */
+    private static void intermediateScreenRendered() {
+        System.out.println("[Intermediate] 过渡黑屏版面");
+        Renderer r = new Renderer(ChrSheet.placeholder(256));
+        World w = new World(LevelLoader.load(1, 1));
+
+        int black = NesPalette.argb(0x0f);
+
+        // ---- 阶段一：纯黑场。状态栏照画（原版 InitScreen 清名字表但状态栏还在）----
+        model.IntermediateScreen dark0 = new model.IntermediateScreen(1, 1, 2);
+        BufferedImage dark = r.renderIntermediate(dark0, w);
+        check("黑场阶段文字还没出现", !dark0.textVisible(), "textVisible 已是 true");
+
+        boolean statusBarInk = false;
+        for (int y = 0; y < 32; y++) {
+            for (int x = 0; x < Renderer.SCREEN_W; x++) {
+                if (dark.getRGB(x, y) != black) {
+                    statusBarInk = true;
+                }
+            }
+        }
+        check("黑场阶段仍有状态栏", statusBarInk, "顶部 4 行全是黑，状态栏没画");
+
+        int strayX = -1;
+        int strayY = -1;
+        for (int y = 32; y < Renderer.SCREEN_H && strayX < 0; y++) {
+            for (int x = 0; x < Renderer.SCREEN_W; x++) {
+                if (dark.getRGB(x, y) != black) {
+                    strayX = x;
+                    strayY = y;
+                    break;
+                }
+            }
+        }
+        check("黑场阶段状态栏以下是纯黑（没有文字也没有图标）", strayX < 0,
+                "第一个非黑像素在 (" + strayX + "," + strayY + ")");
+
+        // ---- 阶段二：147 帧后文字与图标出现 ----
+        model.IntermediateScreen lit0 = new model.IntermediateScreen(1, 1, 2);
+        for (int i = 0; i < model.IntermediateScreen.HOLD_FRAMES; i++) {
+            lit0.step();
+        }
+        check("147 帧后文字出现", lit0.textVisible(), "仍在黑场阶段");
+        BufferedImage lit = r.renderIntermediate(lit0, w);
+
+        // 差异必须落在两块文字所占的字符格里：行 10 的「WORLD 1-1」（y 80..87）与
+        // 行 14 的「×3」（y 112..119），横跨列 11..19（x 88..159）。
+        // 不断言「贴合到格边」——字模本身四周留白，像素范围比格子小一圈（实测 89..158）。
+        int[] box = diffBox(lit, dark);
+        check("差异落在文字区 x88..159、y80..119 之内",
+                box != null && box[0] >= 88 && box[2] <= 159
+                        && box[1] >= 80 && box[3] <= 119,
+                box == null ? "两图完全相同" : "actual=" + java.util.Arrays.toString(box));
+        check("行 10 与行 14 都落了墨（两段文字都在）",
+                box != null && box[1] < 88 && box[3] >= 112,
+                box == null ? "两图完全相同" : "actual=" + java.util.Arrays.toString(box));
+
+        // ---- 逐格核对：偏移一格就会整体错位 ----
+        check("「WORLD」首字母 W 在行 10 列 11", cellDiffers(lit, dark, 11, 10), "col11 无墨");
+        check("「WORLD」末字母 D 在行 10 列 15", cellDiffers(lit, dark, 15, 10), "col15 无墨");
+        check("世界号 1 在行 10 列 17", cellDiffers(lit, dark, 17, 10), "col17 无墨");
+        check("连字符在行 10 列 18", cellDiffers(lit, dark, 18, 10), "col18 无墨");
+        check("关卡号 1 在行 10 列 19", cellDiffers(lit, dark, 19, 10), "col19 无墨");
+        check("列 10 在「WORLD」左侧之外", !cellDiffers(lit, dark, 10, 10), "col10 有墨");
+        check("列 16 是「D」与世界号之间的空档", !cellDiffers(lit, dark, 16, 10), "col16 有墨");
+        check("列 20 在关卡号右侧之外", !cellDiffers(lit, dark, 20, 10), "col20 有墨");
+        check("乘号在行 14 列 15", cellDiffers(lit, dark, 15, 14), "col15 无墨");
+        check("命数 2+1=3 在行 14 列 18", cellDiffers(lit, dark, 18, 14), "col18 无墨");
+        check("行 14 列 14 在乘号左侧之外", !cellDiffers(lit, dark, 14, 14), "col14 有墨");
+
+        // ---- 玩家图标：asm 站位 $60,$58，小体型只占下半两行（上半是空 tile $fc）----
+        // 用手绘占位表画不出精灵（blitSprite 在未加载 CHR 时直接返回），
+        // 所以另建一张只有精灵表有内容的 CHR：背景图块全零 → 文字与状态栏不落墨，
+        // 于是「黑场 vs 文字阶段」的差异就只剩图标本身。
+        // 精灵 pattern table 在 CHR 的 $0000（asm:678 的 PPU 控制字 bit3=0），
+        // 背景在 $1000（{@link ChrSheet} 的 bgTileBase）——别只填后一半，
+        // 结果是精灵全空、文字也不落墨，两次渲染一模一样，断言只会报「没画图标」。
+        byte[] chr = new byte[8192];
+        for (int i = 0; i < 4096; i++) {
+            chr[i] = (byte) 0xff;
+        }
+        Renderer spr = new Renderer(ChrSheet.load(chr));
+        BufferedImage sd = spr.renderIntermediate(new model.IntermediateScreen(1, 1, 2), w);
+        model.IntermediateScreen sl = new model.IntermediateScreen(1, 1, 2);
+        for (int i = 0; i < model.IntermediateScreen.HOLD_FRAMES; i++) {
+            sl.step();
+        }
+        BufferedImage si = spr.renderIntermediate(sl, w);
+        int[] icon = diffBox(si, sd);
+        check("图标占 x 96..111、y 104..119（上半 $fc 空 tile 必须跳过）",
+                icon != null && icon[0] == 0x60 && icon[1] == 0x68
+                        && icon[2] == 0x60 + 15 && icon[3] == 0x58 + 31,
+                icon == null ? "没有画图标" : "actual=" + java.util.Arrays.toString(icon));
+
+        // ---- 渲染只读：不能推进状态机 ----
+        check("渲染不推进过渡状态", lit0.textVisible() && !lit0.done(),
+                "done=" + lit0.done());
+        int[] again = diffBox(r.renderIntermediate(lit0, w), lit);
+        check("同一状态重复渲染结果一致", again == null,
+                again == null ? "" : "两帧不同 " + java.util.Arrays.toString(again));
+    }
+
+    /**
      * 造一个「第 0 页就跨过传输区入口」的简化世界，其余数据全空。
      *
      * <p>入口列取 4：{@code 4 >>> 4 == 0}，开局相机右缘页也是 0，所以
@@ -3070,6 +3391,13 @@ public final class UiSelfTest {
         }
         check("已经扣了一命", w.lives == livesBefore - 1, "lives=" + w.lives);
         check("死亡动画期间切成了死亡曲", sawDeathMusic, "整段死亡动画都没播死亡曲");
+
+        // 扣命只是流水线的第一帧，「复活」在 164 帧后的摆位帧才发生，
+        // respawn 事件（→ 换回区域曲）也是那时才发。只等扣命会读到还没复活的状态。
+        for (int i = 0; i < 400 && w.reloadPhase() != World.ReloadPhase.NONE; i++) {
+            w.step(Input.NONE);
+            g.playPendingEvents();
+        }
         check("复活后换回区域曲（不再静音）", g.music().segmentCount() == 33,
                 "segments=" + g.music().segmentCount());
     }
@@ -3133,6 +3461,22 @@ public final class UiSelfTest {
         check("命数跨关保留", n.lives == livesBefore, "lives=" + n.lives);
         check("形态跨关保留（不变小）", n.player.form == Player.Form.FIRE,
                 "form=" + n.player.form);
+
+        // 换关后先进开场过渡黑屏（原版 ScreenRoutines，asm:1541 DisplayIntermediate）:
+        // 这期间关卡是冻住的、BGM 也还没排（原版 GetAreaMusic 在 OperMode_Task=2，
+        // asm:2743）。先把过渡跑完，再看配乐/关卡。
+        check("换关后先进过渡黑屏", g.intermediate() != null, "没进过渡阶段");
+        check("过渡期间不放区域曲",
+                g.music().currentSong() != audio.MusicPlayer.Song.AREA_UNDERGROUND.source(),
+                "过渡期间就排了地下曲");
+        int interFrames = 0;
+        while (g.intermediate() != null && interFrames++ < 1000) {
+            g.tickWithElapsed(16_666_667L);
+        }
+        check("过渡黑屏会自己走完", g.intermediate() == null,
+                "跑了 " + interFrames + " 帧还没走完");
+        check("过渡时长 = 两段 7×21 帧", interFrames == 2 * 147,
+                "实际 " + interFrames + " 帧");
 
         // 1-2 是地下关，BGM 必须跟着换。
         // 断言到「曲目身份」而不只是「段数不是 33」：后者对任何非地面曲都成立，

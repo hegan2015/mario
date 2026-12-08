@@ -70,6 +70,21 @@ public final class Goomba implements Enemy {
 
     @Override public int boxHeight() { return BOX_H; }
 
+    /**
+     * 碰撞盒左右边界——<b>不是</b>精灵尺寸。
+     *
+     * <p>原版 Goomba 走 asm:8141 {@code InitGoomba → jmp SmallBBox}，
+     * asm:8210 {@code SmallBBox: lda #$09}，即用 {@code BoundBoxCtrlData} 索引 9
+     * （asm:12777）＝ UL(3,14) LR(13,20)：水平只占 x+3..x+13（宽 10px），
+     * 而不是 16px 全宽。
+     *
+     * <p>为什么必须逐像素对齐：盒宽 16 会让玩家在 1-1 撞那只 Goomba 时
+     * 提前 1 帧判碰撞（ROM 实测玩家 x=294 时两盒还差 1px 不重叠）。
+     */
+    @Override public int hitboxLeft() { return Fixed.px(x()) + Tuning.BBOX_CTRL_SMALL_ENEMY[0]; }
+
+    @Override public int hitboxRight() { return Fixed.px(x()) + Tuning.BBOX_CTRL_SMALL_ENEMY[2]; }
+
     @Override
     public void stomp(World w) {
         if (flatTimer > 0) {
@@ -110,14 +125,24 @@ public final class Goomba implements Enemy {
 
         TileMap map = w.tileMap;
 
-        // 1. 水平移动 + 撞墙转身
-        int newX = x + vx;
-        int probeX = Fixed.px(newX) + (vx < 0 ? 0 : BOX_W);
+        // 1. 撞墙转身 + 水平移动
+        //    探点用**本帧移动前**的 X：asm:9072-9080 RunNormalEnemies 的顺序是
+        //    EnemyToBGCollisionDet（内含 DoEnemySideCheck）在 EnemyMovementSubs 之前，
+        //    侧向探测看到的是上一帧走完的位置。探点像素照 BlockBuffer_X_Adder：
+        //    左探 +$00、右探 +$10（=BOX_W）；BlockBuffer_Y_Adder 两个方向都是 +$14。
+        //    Y 口径实测（.tmp/bbprobe.py 读原版 $0500 Block_Buffer）：原版站地 Goomba
+        //    Enemy_Y=$b8，+$14 后 &$f0-$20 = $a0 → 行 10 是**空**，脚下行 11 才是 $54
+        //    地面；行 10 对应本作世界 y 160..175，即盒中心那一行，故探点取 y+BOX_H/2。
+        //    撞墙时 EnemyTurnAround（asm:11683 → RXSpd）只把 X_Speed 取反，X_MoveForce
+        //    原样保留，同一帧的 EnemyMovementSubs 立刻按新速度走一步——所以取反后要马上
+        //    x += vx，一帧都不丢。ROM 实测（1-1 撞墙那只 Goomba）像素 x 719 → 720 → 719：
+        //    它在 720 那帧才转身，正是「探点用移动前 X」的直接证据（用移动后的位置探，
+        //    会停在 719 上不动，永远走不出 720）。
+        int probeX = Fixed.px(x) + (vx < 0 ? 0 : BOX_W);
         if (solidAt(map, probeX, Fixed.px(y()) + BOX_H / 2)) {
             vx = -vx;
-        } else {
-            x = newX;
         }
+        x += vx;
 
         // 2. 重力（照 ImposeGravity，上限 ENEMY_MAX_FALL_SPEED）
         vy8 += Tuning.ENEMY_GRAVITY;

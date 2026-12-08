@@ -57,14 +57,15 @@ public final class Spiny implements Enemy {
         }
         TileMap map = w.tileMap;
 
-        // 1. 水平移动 + 撞墙转身
-        int newX = x + vx;
-        int probeX = Fixed.px(newX) + (vx < 0 ? 0 : BOX_W);
+        // 1. 撞墙转身 + 水平移动
+        //    探点用本帧移动前的 X（asm:9072-9080 EnemyToBGCollisionDet 先于
+        //    EnemyMovementSubs），Y 取盒中心那一行（原版 +$14 落行 10，实测定案为
+        //    空行，见 Goomba.step 注释）。
+        int probeX = Fixed.px(x) + (vx < 0 ? 0 : BOX_W);
         if (solidAt(map, probeX, Fixed.px(y()) + BOX_H / 2)) {
             vx = -vx;
-        } else {
-            x = newX;
         }
+        x += vx;
 
         // 2. 重力
         vy8 += Tuning.ENEMY_GRAVITY;

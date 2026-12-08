@@ -62,6 +62,14 @@ public final class MarioGame extends JPanel {
     /** 已消费到的事件序号，避免同一事件被重复触发配乐。 */
     private int eventCursor;
 
+    /**
+     * 开场过渡黑屏的状态机；{@code null} 表示没有过渡、关卡正常在跑。
+     *
+     * <p>非空期间 {@link #tickWithElapsed} 不推进 {@link World}——
+     * 原版这一阶段 {@code OperMode_Task} 还是 1，{@code GameCoreRoutine}（asm:5302）不被调用。
+     */
+    private model.IntermediateScreen intermediate;
+
     /** 最近一条 VictoryMode 文案号（{@code $0c}-{@code $12}），{@code -1} 表示没有。 */
     private volatile int victoryMessageNo = -1;
 
@@ -109,8 +117,19 @@ public final class MarioGame extends JPanel {
     /** 上一帧是否按着 Select（取按下沿）。 */
     private boolean prevSelect;
 
-    /** 最高分（原版 {@code TopScoreDisplay}）。存档未实现前恒为 0，见 {@link #renderer} 的注释。 */
+    /** 最高分（原版 {@code TopScoreDisplay}）。启动时从存档读入，见 {@link #save}。 */
     private int topScore;
+
+    /**
+     * 存档内容（原版 {@code ContinueWorld} + {@code TopScoreDisplay}）。
+     *
+     * <p>写盘时机只有两处：Game Over（原版 asm:2982-2983 把 {@code WorldNumber} 写进
+     * {@code ContinueWorld}）和最高分刷新时。每帧写文件既没必要又会把磁盘刷坏。
+     */
+    private model.SaveData save = model.SaveData.fresh();
+
+    /** 存档文件路径（{@code -Dsmb.save} 可覆盖，见 {@link model.SaveStore}）。 */
+    private java.nio.file.Path savePath = model.SaveStore.defaultPath();
 
     /**
      * 暂停标志（需求 S-07），对应原版 {@code GamePauseStatus} 的 bit0。
@@ -120,6 +139,9 @@ public final class MarioGame extends JPanel {
      * （asm:783-785），所以暂停时敌人、地形动画、倒计时全部停住。
      */
     private boolean paused;
+
+    /** Game Over 的 ContinueWorld 是否已经写过盘（每局只写一次，见 {@link #tickWithElapsed}）。 */
+    private boolean gameOverSaved;
 
     /** 暂停去抖计数，对应原版 {@code GamePauseTimer}（asm:861-872）。 */
     private int pauseTimer;
@@ -207,11 +229,39 @@ public final class MarioGame extends JPanel {
         this.world = new World(LevelLoader.load(1, 1));
         this.music = audio.MusicPlayer.forSong(areaSongOf(world.level));
         this.onTitle = withTitle;
+        // 上电读存档：最高分与可续世界号都不该因为「关掉窗口」而丢。
+        // 读不到（首次启动、文件坏了、目录只读）一律当作没有存档，见 SaveStore 的降级策略。
+        this.save = model.SaveStore.load(savePath);
+        this.topScore = save.topScore;
         if (withTitle) {
             // 版面取自 ROM 自身（asm:645 $1ec0 起的脚本）；无 CHR 时是内置占位版面。
             this.titleLayout = TitleScreen.of(chr);
         }
         installKeyBindings();
+    }
+
+    /** 当前存档内容（包内可见，供自测核对落盘结果）。 */
+    model.SaveData save() {
+        return save;
+    }
+
+    /** 改存档路径（包内可见，供自测重定向到临时文件）。 */
+    void savePath(java.nio.file.Path path) {
+        this.savePath = path;
+        this.save = model.SaveStore.load(path);
+        this.topScore = save.topScore;
+    }
+
+    /**
+     * 把当前存档写盘（Game Over 时调用）。
+     *
+     * <p>为什么集中在 Game Over：原版就是在那一步写 {@code ContinueWorld}
+     * （asm:2982-2983），而且一局里 `WorldNumber` 只有在开局/换关时才变，
+     * 逐帧写盘纯属浪费并会让磁盘反复落盘。
+     */
+    void persistSave() {
+        save = new model.SaveData(save.continueWorld, Math.max(save.topScore, topScore));
+        model.SaveStore.save(savePath, save);
     }
 
     /** 是否停在标题画面上（包内可见，供自测核对开局前后的模式切换）。 */
@@ -369,15 +419,24 @@ public final class MarioGame extends JPanel {
      * </ul>
      */
     void restartGame() {
+        restartGame(1);
+    }
+
+    /**
+     * 从指定世界的第一关开一局：普通开局传 1，秘技续关传存档里的世界号。
+     *
+     * <p>续关只改起始世界，分数/金币/命数一律重来：原版 {@code GoContinue} 后紧跟
+     * {@code InitScores}（asm:1053-1055），命数由 {@code InitializeGame} 重新给 3 条
+     * （asm:2723）。换新 World 天然满足这一点，不必额外清。
+     */
+    void restartGame(int startWorld) {
+        int w = Math.max(1, Math.min(model.SaveData.MAX_WORLD, startWorld));
         // asm:1042-1043：开局把 Hidden1UpFlag 置位（连同屏幕外的那个），
         // 所以 1-1 有那个「顶出 1-up」的隐藏块；它一旦落下就被清零，不会带到 1-2。
-        world = new World(LevelLoader.load(1, 1, true), true);
-        eventCursor = 0;
-        victoryMessageNo = -1;
-        clock.reset();
-        music.stop();
-        music = audio.MusicPlayer.forSong(areaSongOf(world.level));
-        music.start();
+        // 走 installArea 而不是自己再拼一遍：开局和换区都要过同一套「挂过渡黑屏 + 排曲」，
+        // 两处各写一份必然漏掉其中一处（原版开局也确实会放 WORLD 1-1 黑屏）。
+        installArea(new World(LevelLoader.load(w, 1, true), true));
+        gameOverSaved = false;
         repaint();
     }
 
@@ -456,8 +515,41 @@ public final class MarioGame extends JPanel {
         victoryMessageNo = -1;
         clock.reset();
         music.stop();
+        // BGM 不在换区时起：原版区域曲是 SecondaryGameSetup（asm:2743，即
+        // OperMode_Task = 2）才 jsr GetAreaMusic 排进队列的，而它排在 ScreenRoutines
+        // 之后——也就是 WORLD x-y 黑屏<b>走完之后</b>才响。这里同样推迟到
+        // endIntermediate()，所以黑屏期间是静音的。
+        if (model.IntermediateScreen.shouldShow(next)) {
+            intermediate = new model.IntermediateScreen(
+                    next.level.world(), next.level.stage(), next.lives);
+        } else {
+            intermediate = null;
+            startAreaMusic();
+        }
+    }
+
+    /** 起当前区域曲。黑屏结束与不该放黑屏的换区都走这里，保证只有一处排曲。 */
+    private void startAreaMusic() {
+        music.stop();
         music = audio.MusicPlayer.forSong(areaSongOf(world.level));
         music.start();
+    }
+
+    /**
+     * 过渡黑屏走完：清掉状态机、排区域曲，从下一帧起关卡才真正开始跑。
+     *
+     * <p>对应原版 {@code ScreenRoutineTask} 走到第 14 项 {@code WriteTopScore}
+     * （asm:1629）里的 {@code IncModeTask_B}（asm:1632）：{@code inc OperMode_Task}
+     * 把模式推进到 {@code SecondaryGameSetup}，那一步才排曲。
+     */
+    private void endIntermediate() {
+        intermediate = null;
+        startAreaMusic();
+    }
+
+    /** 当前是否停在开场过渡黑屏上（包内可见，供自测断言）。 */
+    model.IntermediateScreen intermediate() {
+        return intermediate;
     }
 
     /** 一帧推进。包内可见供 {@link UiSelfTest} 驱动「按键 → tick → 重开」链路。 */
@@ -487,6 +579,18 @@ public final class MarioGame extends JPanel {
         // Game Over 之后 World 自己停住（见 World#step），这里只等一次回车再重开。
         // gameComplete（打通 8 世界）不算——那条路径停在通关画面上，不重开。
         if (world.gameOver && !world.gameComplete) {
+            // asm:2982-2983：Game Over 时把 WorldNumber 写进 ContinueWorld，供标题画面
+            // A+Start 续关。只在掉进这一刻写一次，别每帧刷盘。
+            if (!gameOverSaved) {
+                gameOverSaved = true;
+                // 最高分在这里也取一次大：死的那一刻拿到的分（含 Game Over 前最后一击）
+                // 走不到下面 advanceWorld 之后的比大分支。
+                if (world.score > topScore) {
+                    topScore = world.score;
+                }
+                save = save.withContinueWorld(world.level.world()).withTopScore(topScore);
+                persistSave();
+            }
             if (confirm && !prevConfirm) {
                 restartGame();
             }
@@ -509,8 +613,28 @@ public final class MarioGame extends JPanel {
 
 
         int steps = clock.advance(elapsed);
+
+        // 开场过渡黑屏（原版 OperMode_Task = 1 的 ScreenRoutines，asm:5296）。
+        // 这一串跑完之前 GameCoreRoutine（asm:5302）根本不执行，所以在这里把整个
+        // 游戏逻辑挡在门外：玩家不动、敌人不刷、计时器不走，与「黑屏期间关卡是冻住的」一致。
+        // 按键在这一阶段也不消费——原版没有「跳过黑屏」的按键。
+        if (intermediate != null) {
+            for (int i = 0; i < steps && intermediate != null; i++) {
+                if (intermediate.step()) {
+                    endIntermediate();
+                }
+            }
+            repaint();
+            return;
+        }
+
         Input in = new Input(left, right, up, down, run, jump);
         advanceWorld(world, steps, in);
+        // 原版每帧比较 ScoreAndCoinDisplay 与 TopScoreDisplay 并取大（GameCoreRoutine）。
+        // 这里只比不写盘：盘上的最高分在 Game Over 时一并落盘。
+        if (world.score > topScore) {
+            topScore = world.score;
+        }
         playPendingEvents();
         // 过关（旗杆/斧头演出全部走完）→ 自动进下一关。gameComplete 是打通 8 世界，
         // 停在通关画面上不切，理由见 loadNextArea 注释。
@@ -545,7 +669,14 @@ public final class MarioGame extends JPanel {
             return;
         }
 
-        model.TitleMenu.Action action = menu.step(startEdge, selectEdge);
+        model.TitleMenu.Action action = menu.step(startEdge, selectEdge, jump);
+        if (action == model.TitleMenu.Action.CONTINUE_GAME) {
+            onTitle = false;
+            // 原版 GoContinue：WorldNumber = ContinueWorld（asm:1057-1060）。
+            // 存档里没有可续进度时退回普通开局（ContinueWorld==0 → InitPlay）。
+            restartGame(save.hasContinue() ? save.continueWorld : 1);
+            return;
+        }
         if (action == model.TitleMenu.Action.START_GAME) {
             onTitle = false;        // 原版 inc OperMode（asm:1046）
             restartGame();          // 原版 OperMode=1、OperMode_Task=0，从 1-1 开始
@@ -773,6 +904,10 @@ public final class MarioGame extends JPanel {
             if (onTitle && demo == null) {
                 bg.drawImage(renderer.renderTitle(titleLayout,
                         menu.numberOfPlayers(), topScore), 0, 0, null);
+            } else if (intermediate != null) {
+                // 开场过渡：黑场 + 状态栏，后半段才出 WORLD x-y 与命数。
+                // 演示期间不会出现（演示是直接构造 World 跑的，不走 installArea）。
+                bg.drawImage(renderer.renderIntermediate(intermediate, world), 0, 0, null);
             } else {
                 bg.drawImage(renderer.render(world, victoryMessageNo), 0, 0, null);
                 String reason = blockedReason;

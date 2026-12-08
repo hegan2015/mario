@@ -34,7 +34,7 @@ public final class Level {
     private final Exit exit;
     private final boolean forceScroll;
 
-    /** 时间限制（倒计时初值）。【待 ROM 核准】 */
+    /** 时间限制（倒计时初值）。值来自 {@code GameTimerData}（smbdis.asm:2830），见 {@code LevelLoader.timeLimitSeconds}。 */
     private final int timeLimit;
 
     /**
@@ -293,6 +293,30 @@ public final class Level {
     public boolean hasHidden1UpBlock() { return hidden1UpBlock; }
 
     public TileMap tileMap() { return tileMap; }
+
+    /**
+     * 按本区原始数据<b>重新铺一遍瓦片</b>，照原版「关卡重进由 AreaParser 重建关卡数据」
+     * 的效果（asm:4531 {@code InitializeArea} 的链内任务 4）。
+     *
+     * <p>为什么必须有：原版死亡重进会把整个区重新解析一遍，于是<b>顶碎的砖、顶过的
+     * 问号块、吃掉的金币全部复原</b>；本作的 {@link World#respawn()} 早先只把玩家摆回
+     * 出生点、瓦片留着上一局的残状态。实测后果（1-1 jumpright 第 2 段）：段首问号块已是
+     * 「已用」实心块，玩家跳到顶点用头顶它时本作走实心分支把 vy 弹成 {@code $01}，
+     * 原版走可顶块分支置 {@code $00} → 顶点少停一帧 → 从那帧起逐帧分叉。
+     *
+     * <p>手工构造的测试关卡（{@code rawObjectTable} 为空）直接返回 {@code false}，
+     * 其瓦片由测试自己填，不该被覆盖。
+     *
+     * @return 是否真的重建了（手工关卡返回 false）
+     */
+    public boolean resetTerrain() {
+        if (rawObjectTable.isEmpty()) {
+            return false;
+        }
+        AreaDecoder.Result r = AreaDecoder.decode(rawObjectTable.get(0), areaType, hidden1UpBlock);
+        tileMap.copyFrom(r.tileMap);
+        return true;
+    }
 
     /** 可进入竖管的位置，供 {@code PiranhaPlant} 生成（asm:3849-3861）。 */
     public List<AreaDecoder.PipeSpot> pipes() { return pipes; }

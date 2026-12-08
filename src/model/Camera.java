@@ -29,7 +29,15 @@ public final class Camera {
     /** 本关的锁屏类型，由关卡数据决定。 */
     private final ScrollLock scrollLockType;
 
-    /** 边界锁的停止位置（像素），仅 {@link ScrollLock#BOUNDARY} 有意义。【待 ROM 核准】 */
+    /**
+     * 边界锁的停止位置（像素），仅 {@link ScrollLock#BOUNDARY} 有意义。
+     *
+     * <p><b>实际是死路径</b>：原版没有「滚到某个 x 就停」这种静态表——锁屏全部由
+     * {@code ScrollLockObject}（对象 39/40/41）沿对象流翻转 {@code ScrollLock} 位实现
+     * （asm:3582-3585），本作对应 {@link #lockedByData()}。32 关实测下来
+     * {@code ScrollLock.BOUNDARY} 一次也用不到，{@link #setBoundaryStop} 除自测外无调用者。
+     * 留着是为 04 文档 §3.2 的四种锁类型留接口，不要误当成「原版有这张表」。
+     */
     private int boundaryStop;
 
     /**
@@ -99,7 +107,9 @@ public final class Camera {
             return;                                   // asm:5383-5384 锁定态直接跳过整个滚动段
         }
         int screenX = Fixed.px(p.x) - leftBound;
-        int amount = scrollAmount(p, screenX);
+        // 门限判定用上一帧帧末的屏幕相对位置（Player_Pos_ForScroll 的时序，见字段注释）
+        int judgeX = prevScreenX >= 0 ? prevScreenX : screenX;
+        int amount = scrollAmount(p, judgeX);
         if (amount <= 0) {
             return;
         }
@@ -117,9 +127,11 @@ public final class Camera {
      *
      * <p>顺序要害：先判「玩家在屏幕哪一侧」，再按位移量递减——
      * 位移 $01 时原样用，$02 及以上才减 1（{@code dey / iny / cpy #$02 / bcc}）。
+     *
+     * @param judgeX 玩家的屏幕相对位置，取<b>上一帧帧末</b>的值（{@code Player_Pos_ForScroll}）
      */
-    private int scrollAmount(Player p, int screenX) {
-        if (screenX < Tuning.SCROLL_NEAR_LEFT) {
+    private int scrollAmount(Player p, int judgeX) {
+        if (judgeX < Tuning.SCROLL_NEAR_LEFT) {
             return 0;                                 // 玩家还在屏幕左侧，不滚
         }
         if (p.sideCollisionTimer != 0) {
@@ -130,7 +142,27 @@ public final class Camera {
             return 0;                                 // 向左或零位移，不滚
         }
         int amount = raw == 1 ? 1 : raw - 1;
-        return screenX >= Tuning.SCROLL_MID ? raw : amount;
+        return judgeX >= Tuning.SCROLL_MID ? raw : amount;
+    }
+
+    /**
+     * 上一帧帧末的玩家屏幕相对位置（像素）。
+     *
+     * <p>对应原版 {@code Player_Pos_ForScroll}（$0755）：它由 `RenderPlayerSub`
+     * （asm:14566 `sta Player_Pos_ForScroll`）在**渲染玩家时**写入，而 `ScrollHandler`
+     * （asm:5386/5398 两处 `lda Player_Pos_ForScroll`）跑在这之前，所以滚动判定
+     * 用的是**上一帧**的屏幕相对位置，不是本帧移动后的实时值。
+     *
+     * <p>差这 1 帧会让摄像机整段提前 1 像素起滚（实测 1-1 从静止按右，原版第 48 帧
+     * 相机仍为 0、第 49 帧才滚 1；用实时值本作第 48 帧就滚了）。
+     *
+     * <p>{@code -1} 表示「还没记录过」，此时退化为用实时值（只影响第一帧）。
+     */
+    private int prevScreenX = -1;
+
+    /** 每帧末记录玩家的屏幕相对位置，供下一帧的滚动判定使用（见 {@link #prevScreenX}）。 */
+    void recordPlayerScreenX(Player p) {
+        prevScreenX = Fixed.px(p.x) - leftBound;
     }
 
     /** 仅用于测试与关卡加载。 */

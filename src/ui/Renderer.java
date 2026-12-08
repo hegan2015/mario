@@ -918,29 +918,41 @@ public final class Renderer {
     }
 
     /**
-     * 画道具（蘑菇/火之花/星星/1-up）。
-     *
-     * <p>{@code Item.x/y} 是<b>世界像素</b>且与 TileMap 同一逻辑空间
-     * （行 11 的砖块顶 = 208），所以屏幕 y 直接取 {@code topPx()}。
-     */
-    /**
      * 某块被顶碎时飞出的 4 片碎砖。
      *
-     * <p>碎砖在原版是独立的 block object 精灵（tile {@code $84}、调色板 3，
+     * <p>碎砖在原版是独立的 block object 精灵（tile {@code $84}、palette 位 {@code $03}，
      * asm:14163 {@code DrawBrickChunks}），不在瓦片表里，所以单独画一遍。
-     * 颜色沿用砖块的橙色，尺寸 8×8（一块砖的四分之一）。
+     * 一个 {@link BrickChunk} 画左右两份（镜像摆放，见该类注释），4 个精灵共用
+     * 同一份翻转属性——asm 也是 {@code DumpFourSpr} 把同一个属性字节灌进 4 个槽。
+     *
+     * <p>翻转节拍来自 {@code FrameCounter}（asm:14176-14182），所以这里读
+     * {@link World#frame()} 而<b>不能</b>自己计数：渲染必须无状态，否则同一世界
+     * 渲染两次会出现不同画面。
      */
     private void drawBrickChunks(BufferedImage img, World world) {
         int left = world.camera.leftBound();
+        boolean hflip = BrickChunkGfx.flipH(world.frame());
+        boolean vflip = BrickChunkGfx.flipV(world.frame());
         for (BrickChunk c : world.brickChunks) {
             int y = c.topPx();
-            drawChunkPiece(img, c.leftPieceX() - left, y);
-            drawChunkPiece(img, c.rightPieceX() - left, y);
+            drawChunkPiece(img, c.leftPieceX() - left, y, hflip, vflip);
+            drawChunkPiece(img, c.rightPieceX() - left, y, hflip, vflip);
         }
     }
 
-    /** 画 8×8 的一片碎砖。 */
-    private void drawChunkPiece(BufferedImage img, int sx, int sy) {
+    /**
+     * 画 8×8 的一片碎砖。
+     *
+     * <p>有真实 CHR 时走 sprite tile {@link BrickChunkGfx#TILE}（斜向锯齿的碎砖角）；
+     * 无 CHR（{@link ChrSheet#placeholder}）时退回橙色实心块——那只是占位表现，
+     * 不是为了「像原版」。
+     */
+    private void drawChunkPiece(BufferedImage img, int sx, int sy,
+                                boolean hflip, boolean vflip) {
+        if (drawSpriteOrNull(img, BrickChunkGfx.TILE, sx, sy,
+                BrickChunkGfx.PALETTE, hflip, vflip)) {
+            return;
+        }
         for (int y = 0; y < 8; y++) {
             int ty = sy + y;
             if (ty < 0 || ty >= SCREEN_H) {
@@ -959,6 +971,12 @@ public final class Renderer {
     /** 碎砖颜色（砖块橙色）。 */
     private static final int BRICK_CHUNK_COLOR = 0xffc84c0c;
 
+    /**
+     * 画道具（蘑菇/火之花/星星/1-up）。
+     *
+     * <p>{@code Item.x/y} 是<b>世界像素</b>且与 TileMap 同一逻辑空间
+     * （行 11 的砖块顶 = 208），所以屏幕 y 直接取 {@code topPx()}。
+     */
     private void drawItems(BufferedImage img, World world) {
         int left = world.camera.leftBound();
         for (Item it : world.items) {
@@ -1093,6 +1111,124 @@ public final class Renderer {
         blitSprite(img, POLE_FLAG_TILE_LEFT, x, y, POLE_FLAG_PALETTE, false, false);
         blitSprite(img, POLE_FLAG_TILE_RIGHT, x + 8, y, POLE_FLAG_PALETTE, false, false);
         blitSprite(img, POLE_FLAG_TILE_LEFT, x + 8, y + 8, POLE_FLAG_PALETTE, false, false);
+    }
+
+    // ---- 开场过渡黑屏（asm:1541 DisplayIntermediate）的版面常量 ----
+    // 全部由 asm:1647-1655 WorldLivesDisplay 的 VRAM 缓冲脚本解出，
+    // 每个字节的来历都写在注释里，别凭「看起来该在这儿」改坐标。
+
+    /** 「WORLD  - 」段起点：asm:1651 {@code $21,$4b}。名字表偏移 $14b = 331 → 行 10、列 11。 */
+    private static final int INTER_ROW = 331 / 32;               // = 10
+    private static final int INTER_COL = 331 % 32;               // = 11
+    /** 世界号写入位：{@code VRAM_Buffer1+19} 是本段第 7 个 tile（19-13=6），列 11+6。 */
+    private static final int INTER_WORLD_COL = INTER_COL + 6;    // = 17
+    /** 连字符位：段内第 6 个 tile 是 {@code $28}（'-'），列 11+7。 */
+    private static final int INTER_DASH_COL = INTER_COL + 7;     // = 18
+    /** 关卡号写入位：{@code VRAM_Buffer1+21} 是本段第 9 个 tile（21-13=8），列 11+8。 */
+    private static final int INTER_LEVEL_COL = INTER_COL + 8;    // = 19
+
+    /** 「×」段起点：asm:1649 {@code $21,$cd}。偏移 $1cd = 461 → 行 14、列 13。 */
+    private static final int INTER_X_ROW = 461 / 32;             // = 14
+    private static final int INTER_X_COL = 461 % 32;             // = 13
+    /** 乘号本身是段内第 3 个 tile（前面两个是空格），列 13+2。 */
+    private static final int INTER_TIMES_COL = INTER_X_COL + 2;  // = 15
+    /** 命数写入位：{@code VRAM_Buffer1+8} 是本段第 6 个 tile（8-3=5），列 13+5。 */
+    private static final int INTER_LIVES_COL = INTER_X_COL + 5;  // = 18
+
+    /**
+     * 过渡黑屏上玩家图标的站位与帧：asm:14537 {@code IntermediatePlayerData}。
+     *
+     * <p>{@code $58,$01,$00,$60,$ff,$04} 依次写进 {@code $02..$07}，即
+     * 纵坐标 {@code $58}、朝向 {@code $01}、属性 {@code $00}、横坐标 {@code $60}、
+     * 行数 {@code $04}。
+     *
+     * <p>不论玩家此刻是火球还是大马里奥，这里画出来的都是小体型站姿——
+     * asm:1394 {@code SetupIntermediate} 先把 {@code PlayerStatus} 存栈、置 {@code #$00}
+     * （小且非火球），画完才恢复。{@code $b8} 即 {@code GFX_TBL[15]}，
+     * 见 {@link PlayerSprite#Y_GROW}。
+     */
+    private static final int INTER_PLAYER_X = 0x60;
+    private static final int INTER_PLAYER_Y = 0x58;
+    private static final int INTER_PLAYER_GFX = 0xb8;
+    /** 属性字节 {@code $00} → 精灵子调色板 4（asm:1394 段内的 {@code jsr GetPlayerColors}）。 */
+    private static final int INTER_PLAYER_PALETTE = 4;
+
+    /**
+     * 画开场过渡黑屏。
+     *
+     * <p>原版这是 {@code OperMode_Task = 1} 的 ScreenRoutines 链（asm:1366-1378）逐帧
+     * 往 VRAM 缓冲里写出来的；本移植按同样的数据一次性合成，时序交给
+     * {@link model.IntermediateScreen}。两个阶段的差别只有 {@code textVisible()}：
+     * 第一个 147 帧是纯黑场（名字表已被 {@code InitScreen} 清空），之后才出现
+     * WORLD 文字、命数与玩家图标。
+     *
+     * <p>只读入参，不改任何逻辑状态——与 {@link #render(World)} 同一条约定。
+     *
+     * @param screen 过渡状态机（管时序与要显示的关卡号/命数）
+     * @param world  当前局面，用来取分数与金币
+     */
+    public BufferedImage renderIntermediate(model.IntermediateScreen screen, World world) {
+        int black = NesPalette.argb(0x0f);   // asm:1394 把底色压成 $0f 黑
+        BufferedImage img = new BufferedImage(SCREEN_W, SCREEN_H, BufferedImage.TYPE_INT_ARGB);
+        for (int y = 0; y < SCREEN_H; y++) {
+            for (int x = 0; x < SCREEN_W; x++) {
+                img.setRGB(x, y, black);
+            }
+        }
+
+        Font font = hudFont();
+        // 状态栏：分数与金币沿用当前局面，关卡号是本关，计时器画 000——
+        // 区域计时器要等 AreaParserTask 之后才初始化，黑屏这时的 TIME 确实是 000。
+        Hud.draw(img, font, world.score, world.coins,
+                screen.worldNumber + "-" + screen.levelNumber, 0);
+
+        if (!screen.textVisible()) {
+            return img;                      // 纯黑场
+        }
+
+        text(img, font, "WORLD", INTER_ROW, INTER_COL);
+        text(img, font, Integer.toString(screen.worldNumber), INTER_ROW, INTER_WORLD_COL);
+        text(img, font, "-", INTER_ROW, INTER_DASH_COL);
+        text(img, font, Integer.toString(screen.levelNumber), INTER_ROW, INTER_LEVEL_COL);
+        text(img, font, "\u00d7", INTER_X_ROW, INTER_TIMES_COL);
+        text(img, font, Integer.toString(screen.displayedLives()), INTER_X_ROW, INTER_LIVES_COL);
+
+        drawIntermediatePlayer(img);
+        return img;
+    }
+
+    /**
+     * 按<b>字符</b>在名字表格 {@code (row, col)} 上画一串字。
+     *
+     * <p>只画前景点、不填底色（同 {@link Font#drawTile} 的约定），所以能叠在黑场上。
+     * 参数顺序是 {@code (row, col)} 而不是 Hud 那边的 {@code (col, row)}——
+     * 本类所有版面常量都以「行、列」成对命名，跟着常量走不易接反。
+     */
+    private void text(BufferedImage img, Font font, String s, int row, int col) {
+        for (int i = 0; i < s.length(); i++) {
+            font.draw(img, s.charAt(i), (col + i) * GLYPH_W, row * GLYPH_W, 0xFFFFFFFF);
+        }
+    }
+
+    /**
+     * 过渡黑屏上那个站着的小马里奥（asm:14540 {@code DrawPlayer_Intermediate}）。
+     *
+     * <p>站位 {@code $60,$58} 是<b>目标方块的左上角</b>，四行两列共 8 个精灵槽里
+     * 上半两行是 {@code $fc} 空位（小体型只占下面 16×16），{@link PlayerSprite#isEmpty}
+     * 跳过后画面上的实际墨迹是 {@code x96..111 / y104..119}——UI 自测按这个范围断言。
+     */
+    private void drawIntermediatePlayer(BufferedImage img) {
+        for (int row = 0; row < 4; row++) {
+            int[] tiles = PlayerSprite.rowTiles(INTER_PLAYER_GFX, row);
+            for (int col = 0; col < 2; col++) {
+                int tile = tiles[col];
+                if (PlayerSprite.isEmpty(tile)) {
+                    continue;                // $fc 是空位，CHR 里本来就是全透明
+                }
+                blitSprite(img, tile, INTER_PLAYER_X + col * 8, INTER_PLAYER_Y + row * 8,
+                        INTER_PLAYER_PALETTE, false, false);
+            }
+        }
     }
 
     /**

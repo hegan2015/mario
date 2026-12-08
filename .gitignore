@@ -29,8 +29,9 @@ probe/out/
 # extract_levels.py（1-1 版面校验用）。数据类生成物禁止手改，改脚本重生成。
 scratch/
 
-# 一次性诊断探针（与 scratch/ 同性质），避免误入库。probe/ 下入库的只有
-# DiffCli / DiffRunner / ProbeSelfTest 三个差分测试入口。
+# 一次性诊断探针（与 scratch/ 同性质），避免误入库。probe/ 下入库的是
+# DiffCli / DiffRunner / ProbeSelfTest / FrameTable 四个入口——FrameTable 是
+# run.sh --oracle 的「本作帧表」生成端，跟基准导出一起构成逐帧差分闭环。
 probe/VineHeightProbe.java
 probe/VineProbe2.java
 
