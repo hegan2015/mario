@@ -279,18 +279,29 @@ public final class Player {
 
         // --- 以下为 P1 起逐步填充的实现骨架，全部依赖 Tuning 中待核准的常量 ---
 
+        // asm:5560-5591 SaveJoypadData → Left_Right_Buttons：选帧也要读（asm:14608）。
+        // 含 asm:5583-5590 的「地面 + 下 + 左右同按 → 方向位作废」（蹲下锁左右）。
+        //
+        // **必须排在起跳之前**：原版这段在 asm:5591 {@code jsr PlayerMovementSubs} 之前跑，
+        // 那时 Player_State 还是起跳前的 $00，作废条件成立；起跳要等
+        // PlayerMovementSubs → PlayerPhysicsSub → InitJS（asm:6094-6095）才把 state 置 1。
+        // 顺序颠倒则起跳当帧 state 已是 1，「地面上」不成立 → 方向位不许作废 → 蹲着起跳的
+        // 那一帧多施加一次水平加速。实测（pipe 脚本，常按下+右+跑，A 脉冲起跳，
+        // 基准来自 tools/oracle_frames.py 真跑 ROM）：颠倒时原版帧 2 的
+        // Player_X_MoveForce 停在 0、本作被推成 152，位置从帧 81 起逐帧多 1px。
+        // 注意修正后它并不等于 pipe 差分全对——本作缺开局那一帧 PlayerEntrance，
+        // 起跳后首帧不判 SKID，位置改从帧 9 起少 1px，成因见 docs/06 §4。
+        lastLRButtons = leftRightButtons(joypadBits(in));
+        aHeld = (joypadBits(in) & Tuning.PAD_A) != 0;
+
         // 0) asm:6042 PlayerPhysicsSub：帧计时器自减 + 跳跃启动。
         //    必须排在水平之前——起跳会把 Player_State 改成 1，而 X_Physics 要用它选档。
         playerPhysicsSub(in, prev);
 
-        // asm:7236-7247 SaveJoypadData 算出的 Left_Right_Buttons，选帧也要读（asm:14608）。
-        // 含 asm:5573-5582 的「地面 + 下 + 左右同按 → 方向位作废」，选帧读的是同一份。
-        lastLRButtons = leftRightButtons(joypadBits(in));
-        aHeld = (joypadBits(in) & Tuning.PAD_A) != 0;
-
-        // 1) 水平：加速/摩擦/转向（SKID），夹到 MAX_RIGHT_SPEED / MAX_LEFT_SPEED
+        // 1) 水平：加速/摩擦/转向（SKID），夹到 MAX_RIGHT_SPEED / MAX_LEFT_SPEED。
+        //    传上面按「起跳前」状态算好的 lr：X_Physics 读的就是那份 Left_Right_Buttons。
         if (playerState != STATE_CLIMB) {
-            updateHorizontal(in);
+            updateHorizontal(in, lastLRButtons);
         }
 
         // 2) 垂直：攀爬走上/下键选档的 ClimbingSub，其余走重力。
@@ -430,7 +441,7 @@ public final class Player {
     }
 
     /**
-     * 原版 {@code Left_Right_Buttons}：含 asm:5573-5582 的「地面 + 下 + 左右同按
+     * 原版 {@code Left_Right_Buttons}：含 asm:5583-5590 的「地面 + 下 + 左右同按
      * → 方向位全部作废」。水平物理与选帧必须读同一份，否则会出现「画面在滑步、
      * 人在往前走」。
      */
@@ -532,6 +543,17 @@ public final class Player {
      * 「朝向≠运动方向」判定用的是<b>上一帧</b>的 MovingDir。
      */
     void updateHorizontal(Input in) {
+        updateHorizontal(in, leftRightButtons(joypadBits(in)));
+    }
+
+    /**
+     * 同上，但由调用方传入本帧的 {@code Left_Right_Buttons}。
+     *
+     * <p>{@link #step} 走这一版，传的是**起跳之前**按 {@code Player_State} 算出的值——原版
+     * asm:5583-5590 的作废判定早于 asm:5591 {@code jsr PlayerMovementSubs}，见那里的注释。
+     * 自测直调单参版时没有起跳这一步，两者等价。
+     */
+    void updateHorizontal(Input in, int lr) {
         // asm:790-800 DecTimers：RunningTimer 属帧计时器组（Timers=$0780，偏移 3），每帧自减。
         // 原版在主循环最前面做，故「读」之前先「减」。step() 每帧只调本方法一次。
         if (runningTimer != 0) {
@@ -539,7 +561,6 @@ public final class Player {
         }
 
         final int pad = joypadBits(in);
-        int lr = leftRightButtons(pad);
 
         computeSpeedLimits(pad, lr);
 

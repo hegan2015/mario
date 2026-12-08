@@ -88,7 +88,7 @@ RAM 探测地址（V3）也已补齐；剩下的只有三件：**跳跃/踩敌/�
 | # | 缺什么 | 现状（file:line） | 补齐步骤 | 不补的后果 |
 | --- | --- | --- | --- | --- |
 | V1 | **CHR 图块位图** | **背景层 + 玩家 + 敌人 + 道具 + HUD 已可接真实 CHR**：`./run.sh -Dsmb.chr=xxx.nes` 即可，`ChrSheet.fromBytes` 按 iNES 头切出 CHR 段。背景走 PT1（+256，见 §2 末行）；**玩家**（`PlayerGraphicsTable`，asm:14400）、**敌人**（`EnemyGraphicsTable` + `EnemyGfxTableOffsets`，asm:13552/13597，`src/ui/EnemyGfx.java`）、**道具**（`PowerUpGfxTable`，asm:13476，`src/ui/PowerUpGfx.java`）都走 PT0（`ChrSheet.spriteIndices`，**不叠** +256）；**HUD 字形走 `ChrFont`**（`Renderer.hudFont()`）。**火球与火球爆炸已接入**（`ExplosionTiles` + `DrawFirebar` 翻转位，asm:14237-14300，`src/ui/FireballGfx.java`）。**烟花爆炸已接入**（与火球爆炸同一套 `ExplosionTiles = $68,$67,$66`，asm:14256，`Renderer.drawFireworks`）。**砖块碎片已接入**（`DrawBrickChunks`，tile `$84`/palette `$03`，翻转位取 `FrameCounter` 的 bit2/bit3，asm:14163-14182，`src/ui/BrickChunkGfx.java`）。**两面旗帜已接入**：杆上三角旗（`FlagpoleFlagObject`，3 sprite `$7e/$7f/$7e` 调色板 1，asm:3984/13260）与城堡星旗（`StarFlagObject`，4 sprite `$54-$57` 调色板 2，asm:3748-3764/10444-10554），均走 PT0。`Tuning.ROM_ASSETS_APPROVED` 仍为 `false`（`Tuning.java:38`） | 上述已接入的部分：直接给 `.nes`。砖块碎片：已搬 `DrawBrickChunks` 的 tile/palette/翻转（`UiSelfTest.brickChunkSpritesUseChrTable()` 覆盖四种翻转组合）。敌人 CHR 路径（`Renderer.drawEnemyChr`）现有 `UiSelfTest.specialEnemyGfxRows()` 覆盖「偏移映射 + 3 行 24px 纵向对齐」；**云龟 `$90`/刺猬 `$24`/锤子兄弟 `$a8` 已接通**（此前漏接，会被静默画成 Goomba/占位） | **碎砖已是原版像素**（与旗帜、烟花同路径，见左） |
-| V2 | **差分测试基准 CSV** | **已补齐**：不再依赖 FCEUX+Lua，改由 `nes-py`（纯 Python 后端的 NES 模拟器，可直接读 2KB RAM）真跑 ROM 导出基准表——`tools/oracle_frames.py`（原版）+ `probe/FrameTable.java`（本作）+ `tools/diff_frames.py`（分段比对），一条命令 `./run.sh --oracle [N]` 跑完三段（`run.sh:66` `run_oracle_diff`）。**1-1 一直按右跑 3000 帧：3 段共 1632 帧逐帧一致，分叉 0** | 复现：`./run.sh --oracle 3000`，退出码 0 即通过。需一次性装 nes-py（`python3 -m venv .tmp/nesenv && .tmp/nesenv/bin/pip install nes-py`）——**只此子命令需要**，编译/自测/游戏本体都不碰 | 已覆盖 1-1 的「右跑 + 三次死亡重进」；跳跃另有 `jumpright` 脚本（§4.1：第 1 段 726 帧 0 分叉；第 2 段剩 208 帧，根因是原版 `PlayerEnemyCollision` 的 `FrameCounter` 隔帧门叠上原版掉帧相位，**未修**，另见该节末「死亡停点的隔帧门」）；主动踩敌人另有 `stomp` 脚本（§4.2：修掉「撞到哪一侧 ≠ 玩家朝哪走」后分叉从 228 降到 22，剩余 22 帧是同一个 `FrameCounter` 隔帧门，**未修**）；**未覆盖**进管、其余 31 关 |
+| V2 | **差分测试基准 CSV** | **已补齐**：不再依赖 FCEUX+Lua，改由 `nes-py`（纯 Python 后端的 NES 模拟器，可直接读 2KB RAM）真跑 ROM 导出基准表——`tools/oracle_frames.py`（原版）+ `probe/FrameTable.java`（本作）+ `tools/diff_frames.py`（分段比对），一条命令 `./run.sh --oracle [N]` 跑完三段（`run.sh:66` `run_oracle_diff`）。**1-1 一直按右跑 3000 帧：3 段共 1632 帧逐帧一致，分叉 0** | 复现：`./run.sh --oracle 3000`，退出码 0 即通过。需一次性装 nes-py（`python3 -m venv .tmp/nesenv && .tmp/nesenv/bin/pip install nes-py`）——**只此子命令需要**，编译/自测/游戏本体都不碰 | 已覆盖 1-1 的「右跑 + 三次死亡重进」；跳跃另有 `jumpright` 脚本（§4.1：第 1 段 726 帧 0 分叉；第 2 段剩 208 帧，根因是原版 `PlayerEnemyCollision` 的 `FrameCounter` 隔帧门叠上原版掉帧相位，**未修**，另见该节末「死亡停点的隔帧门」）；主动踩敌人另有 `stomp` 脚本（§4.2：修掉「撞到哪一侧 ≠ 玩家朝哪走」后分叉从 228 降到 22，剩余 22 帧是同一个 `FrameCounter` 隔帧门，**未修**）；进管另有 `pipe` 脚本（§4.3：修掉「方向位作废早于起跳」后 901 帧分叉 795→773，**未收敛**，首个根因是本作缺开局 `PlayerEntrance` 帧）；**未覆盖**其余 31 关 |
 | V3 | **RAM 探测地址** | **已补齐**：地址表在 `tools/oracle_frames.py:42-61` 的 `ADDR`（`player_x=$86`、`player_y=$CE`、`player_y_high=$B5`、`player_page=$6D`、`screen_left_page=$71A`、`screen_left_x=$71C`、`oper_mode=$770`、`saved_joy1=$6FC`、`player_state=$1D`、`world_number=$75F`、`level_number=$75C`，另加 `player_x_sub=$705`、`player_y_sub=$433`、`player_x_speed=$57`、`player_y_speed=$9F`、`frame_counter=$09` 五个键，与 `docs/01` R2.1 的量表一一对应；速度两个是 `read()` 原样返回的 0..255，取符号要自己减 256），已由 3000 帧 + 301 帧实测证明可用（两侧列格式一致、分叉 0）。`docs/04` §9.2 的 5 处 `【待 ROM 核准】` 已全部填实 | 已无需补齐；新增导出量时在同一 `ADDR` 表加键即可 | — |
 | V4 | **ROM SHA-1** | `Tuning.ROM_SHA1 = ""`（`Tuning.java:44`） | 用户提供 ROM 后填入，防止用错版本基线 | 换了 ROM 版本做基线会得到假分叉 |
 | V5 | **ctrl 值到姿态的映射** | **已定调**：`BBOX_CTRL_SMALL=1` / `BIG=0` / `BIG_CROUCH=2` 三者由 asm:5592-5599 `SizeChk` 的分支结构直接确定（`PlayerSize` 非零 = 小，见 asm:2721，另有三处同极性佐证 asm:14682/14701/6136），原「【映射待 ROM 实测确认】」标记已在 `Tuning.java` 撤掉 | 无需补齐；若将来实机抓 `$0200-$02xx` 走到相反结论，`SelfTest.ctrl` 组的 3 条 bbox 断言会先报红 | 逻辑不受影响（盒高只影响碰撞边界 1~2 帧） |
@@ -133,8 +133,8 @@ RAM 探测地址（V3）也已补齐；剩下的只有三件：**跳跃/踩敌/�
 并自己跑演示画面，本作停在 game over 冻结态，故基准多出的尾段不参与比对。
 
 验收门槛沿用 `04-detailed-design.md` §9.3：**1-1 跑 3000 帧逐帧完全相同**（已达成）。
-但「一直按右」只走了右跑与死亡重进这条路径，**进管、其余 31 关仍是空白**（跳跃见 §4.1、
-踩敌见 §4.2，两节各留一小段未收敛，根因同一条）——扩覆盖面时按「同一按键脚本喂两侧」的方式加，
+但「一直按右」只走了右跑与死亡重进这条路径，**其余 31 关仍是空白**（跳跃见 §4.1、
+踩敌见 §4.2、进管见 §4.3，三节各留一小段未收敛）——扩覆盖面时按「同一按键脚本喂两侧」的方式加，
 不要靠肉眼。
 
 ### 4.1 跳跃覆盖（右侧新增 `jumpright` 脚本，2026-12-08）
@@ -293,7 +293,39 @@ jmp ImpedePlayerMove`）——落地贴到方块侧边时，按移动方向把�
 
 ---
 
-## 5. 维护规则（防止数据被改坏）
+### 4.3 进管脚本 `pipe`：方向位作废的时机（2026-12-09）
+
+`pipe` 脚本是「右 + B + ↓ 常按，A 按周期脉冲」（`tools/oracle_frames.py` 的 `PIPE_PERIOD/HOLD/PHASE`
+与 `probe.FrameTable.pipe` 必须逐字一致）。常按 ↓ 意味着**地面上方向位会被作废**（蹲下锁左右），
+所以玩家的水平加速只在起跳后的空中帧发生——这让「作废判定读的是哪一帧的 `Player_State`」变得可观测。
+
+**修复的 bug**：`Player.step` 里先跑 `playerPhysicsSub`（起跳，会把 `Player_State` 置 1），
+再算 `lastLRButtons`。而原版作废段 asm:5583-5590 在 asm:5591 `jsr PlayerMovementSubs`
+**之前**，那时 `Player_State` 还是 $00，作废成立。顺序颠倒后起跳当帧 state 已是 1 →
+作废失效 → 蹲着起跳那一帧多施加一次水平加速。修法：把 `lr` 提前到起跳前算好，
+经 `updateHorizontal(in, lr)` 传入（单参重载保留给自测直调，两者在无起跳时等价）。
+
+| 验收 | 命令 | 结果 |
+| --- | --- | --- |
+| 起跳帧亚分数 | `.tmp/oracle_xsub.py` 与本作探针同列对齐 | 修复前本作帧 2 的 `Player_X_MoveForce` 被推成 152，原版停在 **0** |
+| pipe 分叉数 | `./run.sh --oracle 900 pipe` | 修复前 795 → 修复后 **773** |
+| 无回归 | `./run.sh --test` | 通过 1610 / 25 / 508 / 294，失败 **0** |
+| 右跑仍满分 | `./run.sh --oracle 600 right` | 第 1 段 403 帧 **0 分叉** |
+
+**修复只做了一半，剩下的是另一层，不要再用「多加速一次」去凑**：修复后 pipe 的首处差分
+从帧 81 前移到**帧 9**（x 少 1px）。原因是原版帧 3 一次性施加 **+304**（= FrictionData
+$98 左移一位的 SKID 双倍，因为 `PlayerFacingDir(1) != Player_MovingDir(0)`），本作只施加 152。
+而本作 `Player_MovingDir` 在那一刻已是 1 —— 因为 **ROM 开局有一帧 `PlayerEntrance`**
+（RAM 实测：pipe 脚本 f=0 `GameEngineSubroutine=7`、f=1 的 `FrictionAdderLow=0` 说明
+`X_Physics` 根本没跑），本作 `World` 构造即 `SUB_PLAYER_CTRL`（`World.java:330`），
+第 1 帧就跑完整 step，`getPlayerAnimSpeed` 走 ProcSkid 把 `movingDir` 从 0 置成 1。
+
+把构造初值改成 `SUB_PLAYER_ENTRANCE` 试过：该帧不跑控制，与原版时序等价，但会打断
+**13 项** model 自测（它们假定「构造后首帧即可控」，如金币拾取、踩敌、HUD 金币满百），
+属架构级改动，本轮回滚未做。另注：`Player.movingDir` 初值写成 1（而非 RAM 实测的 0）
+是**刻意的**——改成 0 会让 1-1 首帧判 SKID 双倍加速，`SelfTest` 里两条带 ROM 实测值的
+相机制动断言（帧 198 相机 = 194）立刻失败，所以初值不能动。
+
 
 - **`src/model/LevelData.java` 与 `src/audio/SongData.java` 禁止手改**。它们是生成物，
   改了下次重跑生成器就被覆盖。要改数据，改生成器或反汇编来源。
