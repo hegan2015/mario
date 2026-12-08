@@ -2150,6 +2150,7 @@ public final class SelfTest {
 
         // 两笔金币账不能混：HUD 的 coins 满 100 归零，这份累计不归零（否则门槛永远过不了）
         World w = new World(LevelLoader.load(1, 2));
+        w.skipEntranceFrame();
         TileMap m = w.tileMap;
         int cx = 40;
         int cy = 10;
@@ -2243,6 +2244,7 @@ public final class SelfTest {
         // 常规状态：每 GAME_TIMER_CTRL(24) 帧减 1
         Level w11 = LevelLoader.load(1, 1);
         World normal = new World(w11);
+        normal.skipEntranceFrame();
         Asserts.eq("常规子程序号是 PlayerCtrlRoutine", normal.gameEngineSubroutine,
                 World.SUB_PLAYER_CTRL);
         int t0 = normal.timeLeft;
@@ -3085,6 +3087,7 @@ public final class SelfTest {
         System.out.println("[World] 金币瓦片可拾取");
 
         World w = new World(LevelLoader.load(1, 2));
+        w.skipEntranceFrame();
         TileMap m = w.tileMap;
 
         int before = w.coins;
@@ -3115,6 +3118,7 @@ public final class SelfTest {
         // 走过金币格时也应拾取。1-2 的金币都在 ty3/ty6 的高处，站着走不到，
         // 所以在贴着地面的那一行（站立时侧面探点落在 ty10）放一枚再走过去。
         World w2 = new World(LevelLoader.load(1, 2));
+        w2.skipEntranceFrame();
         int cx = 40;
         int cy = 10;
         Asserts.that("测试格下方是地面",
@@ -3160,6 +3164,7 @@ public final class SelfTest {
         StringBuilder misses = new StringBuilder();
         for (Level lv : LevelLoader.all()) {
             World world = new World(lv);
+            world.skipEntranceFrame();
             TileMap m = world.tileMap;
             int total = 0;
             int hit = 0;
@@ -5520,7 +5525,9 @@ public final class SelfTest {
         Level lv = new Level(3, 4, Level.Background.CASTLE,
                 model.Camera.ScrollLock.NONE, Level.Exit.AXE, false,
                 400, java.util.List.<byte[]>of(), map);
-        return new World(lv);
+        World w = new World(lv);
+        w.skipEntranceFrame();
+        return w;
     }
 
     /**

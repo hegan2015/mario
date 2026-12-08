@@ -320,11 +320,49 @@ $98 左移一位的 SKID 双倍，因为 `PlayerFacingDir(1) != Player_MovingDir
 `X_Physics` 根本没跑），本作 `World` 构造即 `SUB_PLAYER_CTRL`（`World.java:330`），
 第 1 帧就跑完整 step，`getPlayerAnimSpeed` 走 ProcSkid 把 `movingDir` 从 0 置成 1。
 
-把构造初值改成 `SUB_PLAYER_ENTRANCE` 试过：该帧不跑控制，与原版时序等价，但会打断
-**13 项** model 自测（它们假定「构造后首帧即可控」，如金币拾取、踩敌、HUD 金币满百），
-属架构级改动，本轮回滚未做。另注：`Player.movingDir` 初值写成 1（而非 RAM 实测的 0）
-是**刻意的**——改成 0 会让 1-1 首帧判 SKID 双倍加速，`SelfTest` 里两条带 ROM 实测值的
-相机制动断言（帧 198 相机 = 194）立刻失败，所以初值不能动。
+**第二层（同日第二轮）：开局入场帧 + `movingDir` 初值，两者必须一起改**
+
+第一层修完后首分叉从帧 81 前移到帧 9，形态是「本作 x 恒少 1px」。用
+`.tmp/probe_start.py`（原版，nes-py 读 `$86`/`$705`/`$57`/`$45`/`$33`/`$0e`）与
+`.tmp/StartXsubProbe.java`（本作同列）逐帧对照，得到：
+
+| 帧 | 原版 xsub / speed / movingDir / ges | 本作（修前）xsub / speed / movingDir |
+| --- | --- | --- |
+| 0 | 0 / 0 / 0 / **7** | 0 / 0 / 1 |
+| 1 | 0 / 0 / 0 / 8 | **152** / 0 / 1 |
+| 2 | 0 / 0 / 0 / 8 | 48 / 1 / 1 |
+| 3 | **48** / 1 / 1 / 8 | 200 / 1 / 1 |
+| 4 | 200 / 1 / 1 / 8 | 96 / 2 / 1 |
+
+两处偏差同源：关卡第一帧原版跑的是 `GameEngineSubroutine=$07`（`PlayerEntrance`，
+asm:5494），走到 `PlayerRdy` 只做「子程序置 $08、朝向置 1、清三个控制位」，**那一帧不跑玩家物理**；
+于是 `Player_MovingDir`（BSS，asm:280，全反汇编只在 asm:5605/6218 写）还停在初值 **0**。
+到第一次真正跑 `X_Physics` 时 `PlayerFacingDir(1) != Player_MovingDir(0)`，
+asm:6186-6188 的 `asl/rol` 把摩擦档翻倍成 `$0130`(304)，所以原版首帧增量是 304 而不是 152。
+
+修法两条，缺一不可：
+1. `World.gameEngineSubroutine` 初值 `SUB_PLAYER_ENTRANCE`（`src/model/World.java:344`）；
+2. `Player.movingDir` 初值改回 **0**（`src/model/Player.java:112`）。
+
+为什么不能只改一条：只加入场帧 → 首帧不动了，但第二帧是单倍 152（原版 304），
+`right` 脚本从帧 8 起恒落后 1px；只改 `movingDir` → 首帧就吃到双倍，比原版**早**一帧，
+`right` 同样分叉（实测 `SelfTest` 的相机制动断言报 `expected=194 actual=195`）。
+两条一起改后 `right` 3000 帧重新回到 1632 帧 0 分叉。
+
+入场帧的代价是「构造后首帧不可控」，14 处自测因此失败（金币拾取、全关金币、HUD 金币满百、
+计时器门控、踩敌宽容判定、侧向撞击、屏幕外冻结等）。这些用例测的不是入场时序，
+统一在构造后调 `World.skipEntranceFrame()`（包内可见，只把子程序置回 `$08`）跳过那一帧；
+真游戏流程不调它。
+
+| 验收 | 命令 | 结果 |
+| --- | --- | --- |
+| 全量自测 | `./run.sh --test` | 1610 / 25 / 508 / 294，失败 **0** |
+| 右跑无回归 | `./run.sh --oracle 3000 right` | 1632 帧 0 分叉 |
+| pipe 收敛 | `./run.sh --oracle 900 pipe` | 773 → **221** 帧分叉，首分叉从帧 9 后移到 **680** |
+| jumpright 段2 | `./run.sh --oracle 1500 jumpright` | 98 帧分叉（第 2 段，首帧 1397） |
+| stomp | `./run.sh --oracle 460 stomp` | 23 帧分叉（首帧 195） |
+
+`pipe` 剩余首分叉在帧 680（原版 `917,112` / 本作 `916,113`），落在进管过场段，是下一层的议题。
 
 
 - **`src/model/LevelData.java` 与 `src/audio/SongData.java` 禁止手改**。它们是生成物，

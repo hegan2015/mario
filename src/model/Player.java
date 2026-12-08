@@ -109,7 +109,7 @@ public final class Player {
      * 所以开局是 0。RAM 实测 1-1 开局那一帧：{@code $45}(MovingDir)=0、{@code $33}(FacingDir)=1。
      *
      */
-    public int movingDir = 1;
+    public int movingDir = 0;
 
     /** 原版 {@code RunningTimer}，按 B 时置 {@link Tuning#RUN_TIMER}，每帧自减。 */
     public int runningTimer;

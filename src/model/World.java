@@ -326,8 +326,21 @@ public class World {
      */
     static final int[] FLOATEY_POINTS = {0, 100, 200, 400, 500, 800, 1000, 2000, 4000, 5000, 8000};
 
-    /** 当前子程序号，初值即常规控制。 */
-    public int gameEngineSubroutine = SUB_PLAYER_CTRL;
+    /**
+     * 当前子程序号，初值即入场帧 {@link #SUB_PLAYER_ENTRANCE}。
+     *
+     * <p>原版进关后 {@code GameEngineSubroutine} 被置为 {@code $07}（asm:5520-5524
+     * {@code PlayerRdy} 之外的入口路径都由 asm:2669 一带的 {@code jmp PlayerEntrance} 起头），
+     * 于是<b>关卡的第一帧不跑玩家物理</b>：{@code PlayerEntrance} 走到 {@code PlayerRdy}
+     * 那一支只做三件事——把子程序置回 {@code $08}、{@code PlayerFacingDir} 置 1、清
+     * {@code AltEntranceControl}/{@code DisableCollisionDet}/{@code JoypadOverride}。
+     *
+     * <p>这一帧必须留：RAM 实测 1-1 开局 {@code $0e}(ges)=7、下一帧该帧末才变 8；
+     * 随之 {@code $45}(Player_MovingDir) 在头两帧都停在 BSS 初值 0，到第一次真正跑
+     * {@code X_Physics} 那帧才因 {@code facing(1) != moving(0)} 吃到 $0130 的双倍加速。
+     * 少了这一帧，本作会把双倍档提前一帧，从第 3 帧起 xsub 恒超前 152。
+     */
+    public int gameEngineSubroutine = SUB_PLAYER_ENTRANCE;
 
     /**
      * 替代进入方式（原版 {@code AltEntranceControl}，$0752）：
@@ -3986,6 +3999,19 @@ public class World {
      * 起点 Y 是 {@code PlayerStarting_Y_Pos[$08] = $f0}，每帧上移 1px，
      * 升到 Y &lt; {@code $91} 才交还常规控制。其余进入方式当帧就交还。
      */
+    /**
+     * 跳过进关的入场帧，让世界立刻进入常规控制。
+     *
+     * <p>只为自测与探针准备：这些用例大多「摆好玩家 -> 跑一帧 -> 断言」，而关卡的第一帧
+     * 按原版是不跑玩家物理的（见 {@link #gameEngineSubroutine} 的注释）。真游戏流程
+     * 绝不会调它——那会让本作与原版差一帧。
+     */
+    void skipEntranceFrame() {
+        if (gameEngineSubroutine == SUB_PLAYER_ENTRANCE) {
+            gameEngineSubroutine = SUB_PLAYER_CTRL;
+        }
+    }
+
     private void stepPlayerEntrance() {
         if (altEntranceControl != 2) {
             gameEngineSubroutine = SUB_PLAYER_CTRL;    // asm:5497-5505：其余模式直接进常规范畴
