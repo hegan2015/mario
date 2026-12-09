@@ -7416,33 +7416,67 @@ public final class SelfTest {
     private static void saveData() {
         System.out.println("[Save] 编码与解码");
 
-        SaveData d = new SaveData(4, 12345);
-        Asserts.eq("encode 单行", d.encode(), "world=4;topScore=12345\n");
+        SaveData d = new SaveData(4, 3, 12345);
+        Asserts.eq("encode 单行", d.encode(), "world=4;stage=3;topScore=12345\n");
         Asserts.eq("往返 world", SaveData.decode(d.encode()).continueWorld, 4);
+        Asserts.eq("往返 stage", SaveData.decode(d.encode()).continueStage, 3);
         Asserts.eq("往返 topScore", SaveData.decode(d.encode()).topScore, 12345);
 
         // fresh：无进度，hasContinue 为 false
         Asserts.that("fresh 没有可续进度", !SaveData.fresh().hasContinue(), "fresh 不该有进度");
+        Asserts.eq("fresh 关卡号是第 1 关", SaveData.fresh().continueStage, SaveData.FIRST_STAGE);
         Asserts.eq("fresh 最高分 0", SaveData.fresh().topScore, 0);
         Asserts.eq("NO_CONTINUE 为 0", SaveData.NO_CONTINUE, 0);
 
-        // 只升不降：withTopScore 取大值
+        // 关卡号上限必须与关卡表一致：改了 LevelLoader.STAGES 忘了改这里，
+        // 夹紧就会静默截掉最后一个关卡的续关点（表现为「在 1-4 死光、续关回到 1-3」）。
+        Asserts.eq("MAX_STAGE 与关卡表一致",
+                SaveData.MAX_STAGE, model.LevelLoader.STAGES);
+
+        // 只升不降：withTopScore 取大值，且不许把续关点弄丢
         Asserts.eq("最高分只升", d.withTopScore(999).topScore, 12345);
         Asserts.eq("最高分可升", d.withTopScore(20000).topScore, 20000);
+        Asserts.eq("取大最高分不丢关卡号", d.withTopScore(20000).continueStage, 3);
+        Asserts.eq("取大最高分不丢世界号", d.withTopScore(20000).continueWorld, 4);
 
-        // 越界夹紧：世界号 0-8
+        // 续关点：withContinuePoint 同时改 world+stage
+        Asserts.eq("续关点带关卡号",
+                SaveData.fresh().withContinuePoint(2, 4).continueStage, 4);
+        Asserts.eq("续关点带世界号",
+                SaveData.fresh().withContinuePoint(2, 4).continueWorld, 2);
+        // 旧签名只给世界号 → 关卡号退回第 1 关（等价原版 GoContinue 的 AreaNumber=0）
+        Asserts.eq("withContinueWorld 关卡号归 1",
+                d.withContinueWorld(6).continueStage, SaveData.FIRST_STAGE);
+
+        // 越界夹紧：世界号 0-8、关卡号 1-4
         Asserts.eq("world 99 夹到 8", SaveData.decode("world=99").continueWorld, 8);
         Asserts.eq("world -3 夹到 0", SaveData.decode("world=-3").continueWorld, 0);
+        Asserts.eq("stage 99 夹到 4", SaveData.decode("stage=99").continueStage, SaveData.MAX_STAGE);
+        Asserts.eq("stage 0 夹到 1", SaveData.decode("stage=0").continueStage, SaveData.FIRST_STAGE);
+        Asserts.eq("stage -5 夹到 1", SaveData.decode("stage=-5").continueStage, SaveData.FIRST_STAGE);
         Asserts.eq("topScore 负数夹到 0", SaveData.decode("topScore=-7").topScore, 0);
 
         // 宽容策略：坏字段跳过、缺字段用默认、完全读不懂 → fresh
         Asserts.eq("缺 world 用 0", SaveData.decode("topScore=50").continueWorld, 0);
+        // 旧版存档（没有 stage 字段）必须照样能读，且续到第 1 关
+        Asserts.eq("旧格式缺 stage 用 1",
+                SaveData.decode("world=3;topScore=99\n").continueStage, SaveData.FIRST_STAGE);
+        Asserts.eq("旧格式其余字段不受影响",
+                SaveData.decode("world=3;topScore=99\n").continueWorld, 3);
         Asserts.eq("坏字段跳过，好字段生效",
                 SaveData.decode("world=abc;topScore=77").topScore, 77);
+        Asserts.eq("stage 坏值不影响 world",
+                SaveData.decode("world=5;stage=xyz").continueWorld, 5);
         Asserts.eq("null → fresh", SaveData.decode(null).continueWorld, SaveData.NO_CONTINUE);
         Asserts.eq("空串 → fresh", SaveData.decode("").topScore, 0);
         Asserts.eq("乱码 → fresh", SaveData.decode("###").topScore, 0);
-        Asserts.eq("只有换行的多行也认", SaveData.decode("world=3\ntopScore=9\n").topScore, 9);
+        Asserts.eq("只有换行的多行也认",
+                SaveData.decode("world=3\nstage=2\ntopScore=9\n").topScore, 9);
+        Asserts.eq("多行也认 stage",
+                SaveData.decode("world=3\nstage=2\ntopScore=9\n").continueStage, 2);
+        // 键顺序无关，且未知键忽略（将来加字段不破坏旧程序）
+        Asserts.eq("键顺序无关",
+                SaveData.decode("topScore=1;stage=4;world=8;foo=9").continueStage, 4);
 
         System.out.println("[Save] 落盘往返");
 
@@ -7455,15 +7489,19 @@ public final class SelfTest {
             Asserts.eq("无文件 → fresh",
                     SaveStore.load(file).continueWorld, SaveData.NO_CONTINUE);
 
-            Asserts.that("写入成功", SaveStore.save(file, new SaveData(5, 4242)),
+            Asserts.that("写入成功", SaveStore.save(file, new SaveData(5, 3, 4242)),
                     "临时目录应可写");
             SaveData back = SaveStore.load(file);
             Asserts.eq("读回 world", back.continueWorld, 5);
+            Asserts.eq("读回 stage", back.continueStage, 3);
             Asserts.eq("读回 topScore", back.topScore, 4242);
 
             // 覆盖写：旧值 5 必须被 3 取代（不是追加）
             SaveStore.save(file, new SaveData(3, 4242));
             Asserts.eq("覆盖写生效", SaveStore.load(file).continueWorld, 3);
+            // 两参构造的 stage 是 1，读回应把上一轮的 3 顶掉——证明覆盖写没把旧行留着
+            Asserts.eq("覆盖写也换掉关卡号",
+                    SaveStore.load(file).continueStage, SaveData.FIRST_STAGE);
             Asserts.eq("文件仍是单行",
                     java.nio.file.Files.readString(file).trim().indexOf('\n'), -1);
 

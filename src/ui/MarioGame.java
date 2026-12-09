@@ -288,7 +288,7 @@ public final class MarioGame extends JPanel {
      * 逐帧写盘纯属浪费并会让磁盘反复落盘。
      */
     void persistSave() {
-        save = new model.SaveData(save.continueWorld, Math.max(save.topScore, topScore));
+        save = save.withTopScore(topScore);
         model.SaveStore.save(savePath, save);
     }
 
@@ -300,9 +300,10 @@ public final class MarioGame extends JPanel {
      * （见 {@link #advanceWorld} 之后那段），但没人把它写出去。原版靠上电清内存
      * 天然不存最高分，本作是文件存档，没有硬件理由让玩家白打（见 SaveData 类注释）。
      *
-     * <p><b>刻意不做的事</b>：不在这里更新可续世界号。原版 {@code ContinueWorld}
+     * <p><b>刻意不做的事</b>：不在这里更新续关点（world+stage）。原版 {@code ContinueWorld}
      * 只在 Game Over 那一刻写（asm:2982-2983），中途关窗照样不能续到打到的那一关；
      * 若这里也写，续关就退化成「随时存档」，与原版取舍相反。
+     * 注意 {@code persistSave} 只取大 topScore、不碰续关点，正是为此。
      *
      * <p>{@code EXIT_ON_CLOSE} 在本监听器分发完之后才真正退出，所以写得完；
      * 且 {@code persistSave} 对 topScore 取 Math.max，重复调用幂等。
@@ -485,17 +486,31 @@ public final class MarioGame extends JPanel {
     /**
      * 从指定世界的第一关开一局：普通开局传 1，秘技续关传存档里的世界号。
      *
-     * <p>续关只改起始世界，分数/金币/命数一律重来：原版 {@code GoContinue} 后紧跟
-     * {@code InitScores}（asm:1053-1055），命数由 {@code InitializeGame} 重新给 3 条
-     * （asm:2723）。换新 World 天然满足这一点，不必额外清。
+     * <p>这是 {@link #restartGame(int, int)} 的关卡号为 1 的特例。
      */
     void restartGame(int startWorld) {
+        restartGame(startWorld, 1);
+    }
+
+    /**
+     * 从指定世界的指定关卡开一局：普通开局是 1-1，秘技续关是存档里的 world-stage。
+     *
+     * <p>续关只改起始关，分数/金币/命数一律重来：原版 {@code GoContinue} 后紧跟
+     * {@code InitScores}（asm:1053-1055），命数由 {@code InitializeGame} 重新给 3 条
+     * （asm:2723）。换新 World 天然满足这一点，不必额外清。
+     *
+     * <p>关卡号是<b>本作偏离</b>：原版 {@code GoContinue} 把 {@code AreaNumber} 清 0
+     * （asm:1057-1060），只续到那个世界的第一关。这里续到 Game Over 那一刻的关卡，
+     * 理由见 {@link model.SaveData} 类注释。
+     */
+    void restartGame(int startWorld, int startStage) {
         int w = Math.max(1, Math.min(model.SaveData.MAX_WORLD, startWorld));
+        int s = Math.max(1, Math.min(model.SaveData.MAX_STAGE, startStage));
         // asm:1042-1043：开局把 Hidden1UpFlag 置位（连同屏幕外的那个），
         // 所以 1-1 有那个「顶出 1-up」的隐藏块；它一旦落下就被清零，不会带到 1-2。
         // 走 installArea 而不是自己再拼一遍：开局和换区都要过同一套「挂过渡黑屏 + 排曲」，
         // 两处各写一份必然漏掉其中一处（原版开局也确实会放 WORLD 1-1 黑屏）。
-        installArea(new World(LevelLoader.load(w, 1, true), true));
+        installArea(new World(LevelLoader.load(w, s, true), true));
         gameOverSaved = false;
         repaint();
     }
@@ -648,7 +663,8 @@ public final class MarioGame extends JPanel {
                 if (world.score > topScore) {
                     topScore = world.score;
                 }
-                save = save.withContinueWorld(world.level.world()).withTopScore(topScore);
+                save = save.withContinuePoint(world.level.world(), world.level.stage())
+                        .withTopScore(topScore);
                 persistSave();
             }
             if (confirm && !prevConfirm) {
@@ -738,9 +754,11 @@ public final class MarioGame extends JPanel {
         model.TitleMenu.Action action = menu.step(startEdge, selectEdge, jump);
         if (action == model.TitleMenu.Action.CONTINUE_GAME) {
             onTitle = false;
-            // 原版 GoContinue：WorldNumber = ContinueWorld（asm:1057-1060）。
-            // 存档里没有可续进度时退回普通开局（ContinueWorld==0 → InitPlay）。
-            restartGame(save.hasContinue() ? save.continueWorld : 1);
+            // 原版 GoContinue：WorldNumber = ContinueWorld、AreaNumber = 0（asm:1057-1060）。
+            // 本作把 AreaNumber 换成存档里的关卡号（偏离，理由见 model.SaveData 类注释）。
+            // 存档里没有可续进度时退回普通开局（ContinueWorld==0 → InitPlay）：
+            // fresh 的 continueStage 是 1，所以这里不必分叉，直接带上即可。
+            restartGame(save.hasContinue() ? save.continueWorld : 1, save.continueStage);
             return;
         }
         if (action == model.TitleMenu.Action.START_GAME) {

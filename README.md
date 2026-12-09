@@ -67,11 +67,16 @@ asm:988 `jmp RunDemo` 继续跑——因为 `DemoEngine` 每帧把脚本位直�
 ### 存档与续关
 
 不需要手动存档：Game Over 与关窗时自动落盘到 `~/.mario-java-save`
-（单行纯文本 `world=<0-8>;topScore=<N>`，可手改；用 `-Dsmb.save=/path` 换位置）。
+（单行纯文本 `world=<0-8>;stage=<1-4>;topScore=<N>`，可手改；用
+`-Dsmb.save=/path` 换位置。旧版没有 `stage` 字段的存档照样能读，按第 1 关处理）。
 
 续关的操作口径照原版：**在标题画面按住 Z 不放，再按 Enter**，屏幕上会显示
-`PRESS A AND START TO CONTINUE`。续关只保留起始世界，分数与命数重来（原版
-`GoContinue` + `InitScores` 就是这个取舍，见 `docs/06-verification-status.md`）。
+`PRESS A AND START TO CONTINUE`。续关保留起始关卡（Game Over 那一刻所在的
+`world-stage`），分数与命数重来。**这一条是本作偏离**：原版 `GoContinue` 只把
+`WorldNumber` 设为 `ContinueWorld`、`AreaNumber` 一律清 0（asm:1057-1060），也就是
+只续到那个世界的第一关；本作多存一个关卡号，免得把玩家踢回一整段已经打过的内容。
+落盘时机仍与原版一致——只有 Game Over 写 `world`+`stage`，中途关窗不更新续关点。
+取舍登记见 `docs/06-verification-status.md` §6。
 
 死光命后按 Enter 是**回标题画面**（原版 asm:2985 `TerminateGame`），
 所以一个进程里就能反复「死掉 → 回标题 → 续关」，不必重启游戏。

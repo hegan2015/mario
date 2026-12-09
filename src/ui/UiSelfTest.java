@@ -1202,13 +1202,14 @@ public final class UiSelfTest {
         g.tickWithElapsed(16_666_667L);
         g.setKey(KeyEvent.VK_ENTER, false);
         check("普通开局离开标题", !g.onTitle(), "onTitle=true");
-        g.restartGame(3);                            // 打到第 3 世界
+        g.restartGame(3, 4);                            // 打到 3-4
         World w = g.currentWorld();
         w.score = 5000;
         w.gameOver = true;
 
         g.tickWithElapsed(16_666_667L);              // 掉进 Game Over → 落盘
         check("Game Over 已落盘世界号", g.save().continueWorld == 3, "" + g.save());
+        check("Game Over 已落盘关卡号", g.save().continueStage == 4, "" + g.save());
         check("Game Over 已落盘最高分", g.save().topScore == 5000, "" + g.save());
 
         // 按下沿：Enter → 应回标题，而不是就地重开 1-1
@@ -1240,6 +1241,11 @@ public final class UiSelfTest {
         check("同进程 A+Start 续到第 3 世界",
                 g.currentWorld().level.world() == 3,
                 "world=" + g.currentWorld().level.world());
+        // 关卡号必须真生效：只改存档字段、不改 restartGame 的 load(w, 1) 时，
+        // world 这条仍绿、只有这条会红。
+        check("同进程 A+Start 续到 3-4 的关卡号",
+                g.currentWorld().level.stage() == 4,
+                "stage=" + g.currentWorld().level.stage());
         check("续关后分数归零（原版 InitScores）",
                 g.currentWorld().score == 0, "score=" + g.currentWorld().score);
 
@@ -1252,11 +1258,13 @@ public final class UiSelfTest {
         g.setKey(KeyEvent.VK_ENTER, false);
         g.setKey(KeyEvent.VK_Z, false);
         g.tickWithElapsed(16_666_667L);
-        g.restartGame(5);
+        g.restartGame(5, 2);
         g.currentWorld().gameOver = true;
         g.tickWithElapsed(16_666_667L);
         check("第二次 Game Over 再次落盘（闸门已复位）",
                 g.save().continueWorld == 5, "" + g.save());
+        check("第二次 Game Over 落盘新的关卡号",
+                g.save().continueStage == 2, "" + g.save());
         g.setKey(KeyEvent.VK_ENTER, true);
         g.tickWithElapsed(16_666_667L);
         g.setKey(KeyEvent.VK_ENTER, false);
@@ -1271,6 +1279,9 @@ public final class UiSelfTest {
         check("第二轮普通开局仍从 1-1 起",
                 !g.onTitle() && g.currentWorld().level.world() == 1,
                 "onTitle=" + g.onTitle() + " world=" + g.currentWorld().level.world());
+        check("第二轮普通开局仍从 1-1 起（关卡号）",
+                g.currentWorld().level.stage() == 1,
+                "stage=" + g.currentWorld().level.stage());
     }
 
     private static void saveAndContinue() {
@@ -1287,14 +1298,21 @@ public final class UiSelfTest {
             check("首次启动没有可续进度", !first.save().hasContinue(),
                     "" + first.save());
 
-            // ② 打到第 3 世界，Game Over → ContinueWorld 落盘
-            first.restartGame(3);
-            check("换到第 3 世界", first.currentWorld().level.world() == 3,
+            // ② 打到 3-2，Game Over → 续关点（world+stage）落盘
+            //    故意不用第 1 关：关卡号只在 stage!=1 时才可能被断言区分出来，
+            //    整条链路（Game Over 写入 → encode → decode → restartGame）若漏掉
+            //    stage，用 3-1 测出来照样全绿。
+            first.restartGame(3, 2);
+            check("换到 3-2 的世界号", first.currentWorld().level.world() == 3,
                     "world=" + first.currentWorld().level.world());
+            check("换到 3-2 的关卡号", first.currentWorld().level.stage() == 2,
+                    "stage=" + first.currentWorld().level.stage());
             first.currentWorld().score = 7300;
             first.currentWorld().gameOver = true;
             first.tickWithElapsed(16_666_667L);
             check("Game Over 记下世界号", first.save().continueWorld == 3,
+                    "" + first.save());
+            check("Game Over 记下关卡号", first.save().continueStage == 2,
                     "" + first.save());
             check("Game Over 记下最高分", first.save().topScore == 7300,
                     "" + first.save());
@@ -1303,6 +1321,7 @@ public final class UiSelfTest {
             MarioGame second = new MarioGame(sheet, true);
             second.savePath(file);
             check("重开后读回世界号", second.save().continueWorld == 3, "" + second.save());
+            check("重开后读回关卡号", second.save().continueStage == 2, "" + second.save());
             check("重开后读回最高分", second.save().topScore == 7300, "" + second.save());
 
             // ④ 普通开局（只按 Start）必须仍从 1-1 起，不能被存档带跑
@@ -1311,8 +1330,12 @@ public final class UiSelfTest {
             second.setKey(java.awt.event.KeyEvent.VK_ENTER, false);
             check("普通开局从 1-1 起", second.currentWorld().level.world() == 1,
                     "world=" + second.currentWorld().level.world());
+            // 有存档时普通开局也必须回第 1 关，不能被 stage 带跑
+            check("普通开局不被存档的关卡号带跑",
+                    second.currentWorld().level.stage() == 1,
+                    "stage=" + second.currentWorld().level.stage());
 
-            // ⑤ A+Start 秘技续关：从存档的世界号起
+            // ⑤ A+Start 秘技续关：从存档的 world+stage 起
             MarioGame third = new MarioGame(sheet, true);
             third.savePath(file);
             third.setKey(java.awt.event.KeyEvent.VK_Z, true);       // A 键按着
@@ -1321,6 +1344,9 @@ public final class UiSelfTest {
             check("A+Start 离开标题", !third.onTitle(), "onTitle=true");
             check("A+Start 续到第 3 世界", third.currentWorld().level.world() == 3,
                     "world=" + third.currentWorld().level.world());
+            check("A+Start 续到第 3 世界的第 2 关",
+                    third.currentWorld().level.stage() == 2,
+                    "stage=" + third.currentWorld().level.stage());
             check("A+Start 续关清分数",
                     third.currentWorld().score == 0, "score=" + third.currentWorld().score);
             check("A+Start 续关给满命数",
@@ -1339,6 +1365,9 @@ public final class UiSelfTest {
             check("无存档时 A+Start 从 1-1 起",
                     fourth.currentWorld().level.world() == 1,
                     "world=" + fourth.currentWorld().level.world());
+            check("无存档时 A+Start 从 1-1 起（关卡号）",
+                    fourth.currentWorld().level.stage() == 1,
+                    "stage=" + fourth.currentWorld().level.stage());
             fourth.setKey(java.awt.event.KeyEvent.VK_Z, false);
             fourth.setKey(java.awt.event.KeyEvent.VK_ENTER, false);
 
@@ -1356,7 +1385,9 @@ public final class UiSelfTest {
             java.nio.file.Path closeFile = dir.resolve("close.txt");
             MarioGame sixth = new MarioGame(sheet, false);
             sixth.savePath(closeFile);
-            sixth.restartGame(2);
+            // 用第 3 关而不是默认的第 1 关：否则「关窗不偷记关卡号」这条断言在
+            // stage 恒为 1 时永远是真，等于没测（和 world 那条同一个坑）。
+            sixth.restartGame(2, 3);
             // 必须先越过开场过渡黑屏：那段（原版 OperMode_Task=1）整块挡在
             // advanceWorld 之前并直接 return，而 topScore 的取大在其后——
             // 黑屏期间制造的分数还没被采纳，断言红的是时序而不是落盘。
@@ -1377,6 +1408,9 @@ public final class UiSelfTest {
             check("关窗把最高分落盘", closed.contains("topScore=9999"), "[" + closed.trim() + "]");
             check("关窗不偷记可续世界（原版只在 Game Over 写）",
                     closed.startsWith("world=0"), "[" + closed.trim() + "]");
+            // 关卡号同一条禁令：中途关窗若也写 stage，续关就退化成「随时存档」。
+            // 判据盯「不是 3」而不是「是 1」：将来 fresh 的默认关卡号若变，这条仍能挡住偷记。
+            check("关窗不偷记关卡号", !closed.contains("stage=3"), "[" + closed.trim() + "]");
 
             // ⑧ 文件内容仍是人眼可读的单行
             String text = java.nio.file.Files.readString(file);
