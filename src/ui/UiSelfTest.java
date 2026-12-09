@@ -45,9 +45,13 @@ public final class UiSelfTest {
     private static int passed;
     private static int failed;
 
+    /** 自测专用存档目录（一次性，见 {@link #saveDir()}）。 */
+    private static java.nio.file.Path saveDirPath;
+
     public static void main(String[] args) {
         passed = 0;
         failed = 0;
+        isolateSaves();
 
         renderProducesCorrectSize();
         backgroundByType();
@@ -93,10 +97,53 @@ public final class UiSelfTest {
         titleModeGate();
         titleAttractDemo();
         saveAndContinue();
+        continueWithinOneProcess();
 
         System.out.println();
         System.out.println("  合计：通过 " + passed + " / 失败 " + failed);
         System.exit(failed == 0 ? 0 : 1);
+    }
+
+    /**
+     * 把默认存档路径钉到一次性临时文件。
+     *
+     * <p><b>为什么必须在 main 起手做</b>：{@code MarioGame} 的构造器就按
+     * {@link model.SaveStore#defaultPath()} 读盘，而 Game Over 分支会写盘。
+     * 不带 {@code -Dsmb.save} 裸跑一次 {@code java ui.UiSelfTest}，就会把玩家
+     * 真实的 {@code ~/.mario-java-save} 改成自测造出来的局面（实测被这么写坏过一次：
+     * {@code world=5} 变成 {@code world=1}）。测试不该有副作用，更不该动用户的数据。
+     *
+     * <p>{@code run.sh} 本来就传了 {@code -Dsmb.save}，那种情况下不覆盖它——
+     * 传参是调用方的显式意图，这里只兜「没传参」的情形。
+     */
+    private static void isolateSaves() {
+        String current = System.getProperty(model.SaveStore.PATH_PROPERTY);
+        if (current == null || current.isBlank()) {
+            System.setProperty(model.SaveStore.PATH_PROPERTY,
+                    saveDir().resolve("selftest.txt").toString());
+        }
+    }
+
+    /** 自测存档目录（临时，交给操作系统清理；跑完不残留有意义的状态）。 */
+    private static java.nio.file.Path saveDir() {
+        if (saveDirPath == null) {
+            try {
+                saveDirPath = java.nio.file.Files.createTempDirectory("smb-ui-saves");
+            } catch (java.io.IOException e) {
+                throw new IllegalStateException("建不出自测存档目录", e);
+            }
+        }
+        return saveDirPath;
+    }
+
+    /**
+     * 把一个实例指到「干净的」存档文件上（文件不存在 = 没有可续进度）。
+     *
+     * <p>标题画面的像素基准断言拿它做前置条件：否则结果取决于盘上残留了什么、
+     * 以及前面哪个测试刚写过盘——同一份代码换个调用顺序就红。
+     */
+    private static void cleanSave(MarioGame g, String tag) {
+        g.savePath(saveDir().resolve("clean-" + tag + ".txt"));
     }
 
     /**
@@ -1018,6 +1065,53 @@ public final class UiSelfTest {
         check("最高位 0 留空不画", !anyInk(score, 16, 23), "col16 有墨迹");
         check("菜单文字不随最高分变化",
                 !anyInk(one, 16, 23) , "无分时 col16 有墨迹");
+
+        // 续关提示（本作自创 UI）：字模是否收录 → 坐标是否越界 → 像素是否真的落笔。
+        // 顺序不能颠倒：越界时 anyInk 会拿 BufferedImage.getRGB 抛
+        // ArrayIndexOutOfBoundsException，整个自测崩在那里，后面的断言一条都不跑——
+        // 表现为「测试挂了」而不是「某条 FAIL」，归因成本极高（实测踩过）。
+        int hintLen = TitleScreen.CONTINUE_HINT.length();
+        int hintCol0 = (TitleScreen.COLS - hintLen) / 2;
+        boolean allGlyphsKnown = true;
+        for (int i = 0; i < hintLen; i++) {
+            // 未收录字符 tileOf 返回 -1（GlyphTiles.java:78），Font.draw 见负值跳过，
+            // 于是文案里打错一个符号只会让那格凭空消失、屏幕上两个词挤成一坨。
+            if (GlyphTiles.tileOf(TitleScreen.CONTINUE_HINT.charAt(i)) < 0) {
+                allGlyphsKnown = false;
+            }
+        }
+        check("提示文案的每个字符都在字模表内", allGlyphsKnown,
+                "有字符 tileOf 为 -1，会被 Font.draw 静默跳过：" + TitleScreen.CONTINUE_HINT);
+        boolean hintInBounds = hintCol0 >= 0 && hintCol0 + hintLen <= TitleScreen.COLS
+                && TitleScreen.CONTINUE_HINT_ROW >= 0
+                && (TitleScreen.CONTINUE_HINT_ROW + 1) * 8 <= Renderer.SCREEN_H;
+        check("提示落在 32×30 版面内", hintInBounds,
+                "col0=" + hintCol0 + " len=" + hintLen + " row=" + TitleScreen.CONTINUE_HINT_ROW);
+
+        if (hintInBounds) {
+            BufferedImage hint = r.renderTitle(t, 0, 0, true);
+            boolean hintRowEmptyWithout = true;
+            for (int col = hintCol0; col < hintCol0 + hintLen; col++) {
+                if (anyInk(one, col, TitleScreen.CONTINUE_HINT_ROW)) {
+                    hintRowEmptyWithout = false;
+                    break;
+                }
+            }
+            check("不传提示时该行整行无墨迹（基准未被污染）", hintRowEmptyWithout,
+                    "showContinueHint=false 却画上了东西");
+            boolean everyCharDrawn = true;
+            for (int i = 0; i < hintLen; i++) {
+                char c = TitleScreen.CONTINUE_HINT.charAt(i);
+                boolean ink = anyInk(hint, hintCol0 + i, TitleScreen.CONTINUE_HINT_ROW);
+                // 空格本来就无墨迹，只有可见字符才要求落笔
+                if ((c != ' ') != ink) {
+                    everyCharDrawn = false;
+                    break;
+                }
+            }
+            check("提示每个可见字符都真的落笔", everyCharDrawn,
+                    "有字符没画出来：" + TitleScreen.CONTINUE_HINT);
+        }
     }
 
     /**
@@ -1088,6 +1182,97 @@ public final class UiSelfTest {
      * <p>用两个独立的 MarioGame 实例模拟两次启动：存档的价值在于「关掉再开还在」，
      * 同一个实例内读写根本测不出落盘。
      */
+    /**
+     * 同一个进程内走完「死掉 → 回标题 → 按 A+Start 续关」整条链路。
+     *
+     * <p><b>为什么单开一条</b>：{@link #saveAndContinue()} 验的是「落盘 + 跨进程读回」，
+     * 靠新建实例模拟重启。而用户实际抱怨的是「按了没用」——链路上有两个断点：
+     * Game Over 按 Enter 直接重开 1-1（根本没回标题，于是没有第二次读存档的机会），
+     * 以及标题画面没有任何线索告诉玩家 A+Start 存在。两处都不是存档逻辑本身的问题，
+     * 所以只有「不新建实例、一路按键到底」的测法能覆盖。
+     */
+    private static void continueWithinOneProcess() {
+        System.out.println("[Save] 同进程内 Game Over → 回标题 → 续关");
+        ChrSheet sheet = ChrSheet.placeholder(256);
+        Renderer r = new Renderer(sheet);
+
+        MarioGame g = new MarioGame(sheet, true);
+        cleanSave(g, "one-process");
+        g.setKey(KeyEvent.VK_ENTER, true);            // Start 开局
+        g.tickWithElapsed(16_666_667L);
+        g.setKey(KeyEvent.VK_ENTER, false);
+        check("普通开局离开标题", !g.onTitle(), "onTitle=true");
+        g.restartGame(3);                            // 打到第 3 世界
+        World w = g.currentWorld();
+        w.score = 5000;
+        w.gameOver = true;
+
+        g.tickWithElapsed(16_666_667L);              // 掉进 Game Over → 落盘
+        check("Game Over 已落盘世界号", g.save().continueWorld == 3, "" + g.save());
+        check("Game Over 已落盘最高分", g.save().topScore == 5000, "" + g.save());
+
+        // 按下沿：Enter → 应回标题，而不是就地重开 1-1
+        g.setKey(KeyEvent.VK_ENTER, true);
+        g.tickWithElapsed(16_666_667L);
+        check("Game Over 按 Enter 回标题（原版 TerminateGame）",
+                g.onTitle(), "onTitle=false → 又就地重开了");
+        g.setKey(KeyEvent.VK_ENTER, false);
+
+        // 回标题后这一帧该带上续关提示：判据用「四参 true 的渲染结果逐像素相等」，
+        // 而不是「和 no-hint 版本不同」——后者只要多画任何一个像素就过了。
+        BufferedImage hintFrame = r.renderTitle(TitleScreen.of(sheet), 0, 5000, true);
+        BufferedImage plainFrame = r.renderTitle(TitleScreen.of(sheet), 0, 5000, false);
+        int diffHint = countDiff(snap(g), hintFrame);
+        check("回标题后画出续关提示", diffHint == 0, "差 " + diffHint + " 像素");
+        check("提示确实改变了画面（防止基准本身失效）",
+                countDiff(hintFrame, plainFrame) > 200,
+                "带提示与不带的渲染只差 " + countDiff(hintFrame, plainFrame) + " 像素");
+
+        // A+Start 续关：同帧按下 A 与 Start（原版 ChkContinue 要求 jump 位已置）
+        g.setKey(KeyEvent.VK_Z, true);
+        g.tickWithElapsed(16_666_667L);
+        // 只按住 A、没按 Start 时不得自己开局——玩家完全可能在死掉那一刻正按着跳键，
+        // 若这一步漏判 jump，现象就是「回标题的瞬间被自动续了一关」。
+        check("只按住 A 不会误续关", g.onTitle(), "onTitle=false，A 被当成了 Start");
+        g.setKey(KeyEvent.VK_ENTER, true);
+        g.tickWithElapsed(16_666_667L);
+        check("同进程 A+Start 离开标题", !g.onTitle(), "onTitle=true");
+        check("同进程 A+Start 续到第 3 世界",
+                g.currentWorld().level.world() == 3,
+                "world=" + g.currentWorld().level.world());
+        check("续关后分数归零（原版 InitScores）",
+                g.currentWorld().score == 0, "score=" + g.currentWorld().score);
+
+        // 「一个进程内可反复续关」的关键：第二次掉进 Game Over 必须**再落一次盘**。
+        // gameOverSaved 是防刷盘的一次性闸门，若只有 restartGame() 复位、回标题那步不复位，
+        // 续关后的这一局就再也写不进盘——现象是「明明死到了第 5 世界，重启后还是只能续到 3」。
+        //
+        // 先松键并走一帧：续关那一下 Enter 还按着，不松开就没有下一轮的「按下沿」
+        // （原版读的是 Start_Button 沿，玩家现实中一定会抬手）。
+        g.setKey(KeyEvent.VK_ENTER, false);
+        g.setKey(KeyEvent.VK_Z, false);
+        g.tickWithElapsed(16_666_667L);
+        g.restartGame(5);
+        g.currentWorld().gameOver = true;
+        g.tickWithElapsed(16_666_667L);
+        check("第二次 Game Over 再次落盘（闸门已复位）",
+                g.save().continueWorld == 5, "" + g.save());
+        g.setKey(KeyEvent.VK_ENTER, true);
+        g.tickWithElapsed(16_666_667L);
+        g.setKey(KeyEvent.VK_ENTER, false);
+        check("第二轮回到标题", g.onTitle(), "onTitle=false");
+        g.tickWithElapsed(16_666_667L);
+        check("第二轮标题仍画提示",
+                countDiff(snap(g), r.renderTitle(TitleScreen.of(sheet), 0, g.save().topScore, true)) == 0,
+                "与四参渲染不等");
+        // 第二轮只按 Start（不按 A）必须是普通开局回 1-1，不能被上一轮的存档误当成续关
+        g.setKey(KeyEvent.VK_ENTER, true);
+        g.tickWithElapsed(16_666_667L);
+        check("第二轮普通开局仍从 1-1 起",
+                !g.onTitle() && g.currentWorld().level.world() == 1,
+                "onTitle=" + g.onTitle() + " world=" + g.currentWorld().level.world());
+    }
+
     private static void saveAndContinue() {
         System.out.println("[Save] 落盘与秘技续关");
         ChrSheet sheet = ChrSheet.placeholder(256);
@@ -1167,6 +1352,32 @@ public final class UiSelfTest {
             fifth.tickWithElapsed(16_666_667L);
             check("低分不覆盖最高分", fifth.save().topScore == 7300, "" + fifth.save());
 
+            // ⑦b 中途关窗也要把最高分带出去（原先 persistSave 只在 Game Over 被叫）
+            java.nio.file.Path closeFile = dir.resolve("close.txt");
+            MarioGame sixth = new MarioGame(sheet, false);
+            sixth.savePath(closeFile);
+            sixth.restartGame(2);
+            // 必须先越过开场过渡黑屏：那段（原版 OperMode_Task=1）整块挡在
+            // advanceWorld 之前并直接 return，而 topScore 的取大在其后——
+            // 黑屏期间制造的分数还没被采纳，断言红的是时序而不是落盘。
+            // 过渡共两个阶段（纯黑 147 帧 + 出文字 147 帧，见 IntermediateScreen），
+            // 这里循环到它自己结束，不把帧数硬编进测试以免与 ROM 口径脱钩。
+            for (int i = 0; i < 600 && sixth.intermediate() != null; i++) {
+                sixth.tickWithElapsed(16_666_667L);
+            }
+            check("关窗测试已越过过渡黑屏", sixth.intermediate() == null, "还停在过渡屏");
+            sixth.currentWorld().score = 9999;
+            sixth.tickWithElapsed(16_666_667L);      // 让 topScore 取到大
+            sixth.onWindowClosing();
+            // 容错读取：直接 readString 会在「压根没落盘」时先抛 NoSuchFileException，
+            // 被外层 catch 成「不该踩 IO 异常」——能变红但归因错误，看的人不知道是落盘丢了。
+            String closed = java.nio.file.Files.exists(closeFile)
+                    ? java.nio.file.Files.readString(closeFile)
+                    : "<close.txt 不存在＝关窗没写盘>";
+            check("关窗把最高分落盘", closed.contains("topScore=9999"), "[" + closed.trim() + "]");
+            check("关窗不偷记可续世界（原版只在 Game Over 写）",
+                    closed.startsWith("world=0"), "[" + closed.trim() + "]");
+
             // ⑧ 文件内容仍是人眼可读的单行
             String text = java.nio.file.Files.readString(file);
             check("存档是可读单行", text.startsWith("world=") && text.endsWith("\n")
@@ -1204,10 +1415,17 @@ public final class UiSelfTest {
         System.out.println("[Title] 吸引力演示");
         ChrSheet sheet = ChrSheet.placeholder(256);
         Renderer r = new Renderer(sheet);
+        // 基准图 = 「没有可续进度」那一帧（三参版本内部 showContinueHint=false）。
         BufferedImage expectTitle = r.renderTitle(TitleScreen.of(sheet), 0, 0);
 
         // ① DemoTimer 到期的那一帧才开演：$18 次间隔递减、首帧就减一次 → 第 484 帧归零
         MarioGame g = new MarioGame(sheet, true);
+        // 前置条件必须自己钉住：盘上有残留时标题画面会多出一行续关提示，
+        // 于是这两条逐像素断言红成「差 616 像素」——看着像渲染坏了，其实是被
+        // 前面某个 Game Over 测试写了盘。显式换到干净文件，并把条件本身写成断言。
+        cleanSave(g, "attract");
+        check("标题基准实例无可续进度", !g.save().hasContinue() && g.save().topScore == 0,
+                "" + g.save());
         for (int i = 0; i < 483; i++) {
             g.tickWithElapsed(16_666_667L);
         }
@@ -3284,22 +3502,44 @@ public final class UiSelfTest {
         check("重开后从第 0 帧开始", n.frame() == 0, "frame=" + n.frame());
         check("重开后回到出生点 x=40", Fixed.px(n.player.x) == 0x28, "x=" + Fixed.px(n.player.x));
 
-        // 真实链路：玩家按回车 → tick → 重开。直接调 restartGame() 只证明方法本身能重建，
-        // 用户报的「无法重新开始」坏在没人触发它，所以这条必须按键驱动一遍。
-        MarioGame g2 = new MarioGame();
+        // 真实链路：玩家按回车 → tick → 重新能玩。直接调 restartGame() 只证明方法本身
+        // 能重建，用户报的「无法重新开始」坏在没人触发它，所以这条必须按键驱动一遍。
+        //
+        // 走带标题画面的实例（与 ./run.sh 的启动路径一致，见 main 里的 withTitle=true），
+        // 判据也不再只看「World 换了个实例」：回标题那一步同样会 new 一个 1-1，光比实例名
+        // 会让「停在标题上没开局」也判成通过。按玩家视角逐级断言：
+        // Game Over → 回车回标题 → 回车重开 → 屏幕上是一局能跑的 ×3 命 1-1。
+        MarioGame g2 = new MarioGame(ChrSheet.placeholder(256), true);
+        cleanSave(g2, "restart-chain");
+        g2.setKey(KeyEvent.VK_ENTER, true);
+        g2.tickWithElapsed(16_666_667L);
+        g2.setKey(KeyEvent.VK_ENTER, false);
         World over = g2.currentWorld();
+        check("按键驱动已离开标题开成一局", !g2.onTitle(), "onTitle=true");
         over.gameOver = true;
         over.gameComplete = false;
-        g2.tick();
-        check("没按回车时不会自己重开", g2.currentWorld() == over, "还没按键就换了 World");
+        g2.tickWithElapsed(16_666_667L);
+        check("没按回车时不会自己回标题", !g2.onTitle(), "还没按键就换了模式");
 
         g2.setKey(KeyEvent.VK_ENTER, true);
-        g2.tick();
+        g2.tickWithElapsed(16_666_667L);
+        check("按回车后回到标题画面", g2.onTitle(), "onTitle=false");
+        // 先不松手再走一帧：回标题那一步已把 prevConfirm 记成「这一下已处理」，
+        // 所以不该再算出一个按下沿。漏掉这一步的后果是「一死就自动开新局」，
+        // 玩家连续关提示都来不及看——本条正是为了守这个（此前只测了松手后的情形）。
+        g2.tickWithElapsed(16_666_667L);
+        check("按住回车不放不会自动开局", g2.onTitle(), "onTitle=false，又被当成新的按下沿");
+        g2.setKey(KeyEvent.VK_ENTER, false);
+        g2.tickWithElapsed(16_666_667L);
+        check("松开再等一帧仍停在标题", g2.onTitle(), "自己就跑掉了");
+        g2.setKey(KeyEvent.VK_ENTER, true);
+        g2.tickWithElapsed(16_666_667L);
+        check("在标题上按回车开出新的一局", !g2.onTitle(), "onTitle=true");
+        g2.setKey(KeyEvent.VK_ENTER, false);
         World r = g2.currentWorld();
-        check("按回车后重开", r != over, "按了回车还是同一个 World");
         check("重开后回到可玩状态", !r.gameOver && r.lives == 2, "gameOver=" + r.gameOver);
 
-        g2.tick();
+        g2.tickWithElapsed(16_666_667L);
         check("按住回车不会连着重开", g2.currentWorld() == r, "按住回车又重建了 World");
     }
 

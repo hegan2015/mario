@@ -20,7 +20,7 @@ git clone https://github.com/hegan2015/mario.git
 cd mario
 
 ./run.sh          # 编译并启动游戏
-./run.sh --test   # 跑全部无头自测（2475 条断言）
+./run.sh --test   # 跑全部无头自测（2501 条断言）
 ```
 
 `./run.sh --test` 的退出码就是结论，适合接 CI。当前结果：
@@ -28,7 +28,7 @@ cd mario
 ```
 === 逻辑内核自测 ===    通过 1647 / 失败 0
 === 差分比对器自测 ===  通过   25 / 失败 0
-=== 渲染自测（无头） === 通过  509 / 失败 0
+=== 渲染自测（无头） === 通过  535 / 失败 0
 === 音乐层自测 ===      通过  294 / 失败 0
 ```
 
@@ -40,8 +40,21 @@ cd mario
 | Z / 空格 / ↑ | 跳跃（↑ 同时用于进水管） |
 | Shift | 加速跑 / 发火球 |
 | ↓ | 下蹲 / 进水管 |
-| Enter | 开始游戏 / 暂停 |
+| Enter | 开始游戏 / 暂停 / Game Over 后回标题画面 |
 | Tab | 标题画面切换 1P / 2P（**现状：只改标题显示与通关文案，游戏内尚无双人交替**） |
+
+### 存档与续关
+
+不需要手动存档：Game Over 与关窗时自动落盘到 `~/.mario-java-save`
+（单行纯文本 `world=<0-8>;topScore=<N>`，可手改；用 `-Dsmb.save=/path` 换位置）。
+
+续关的操作口径照原版：**在标题画面按住 Z 不放，再按 Enter**，屏幕上会显示
+`PRESS A AND START TO CONTINUE`。续关只保留起始世界，分数与命数重来（原版
+`GoContinue` + `InitScores` 就是这个取舍，见 `docs/06-verification-status.md`）。
+
+死光命后按 Enter 是**回标题画面**（原版 asm:2985 `TerminateGame`），
+所以一个进程里就能反复「死掉 → 回标题 → 续关」，不必重启游戏。
+只按 Enter 不按 Z 则是普通开局，从 1-1 起。
 
 ## 全部命令
 

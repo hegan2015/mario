@@ -64,6 +64,16 @@ public final class TitleScreen {
     public static final int TOP_SCORE_ROW = 23;
     public static final int TOP_SCORE_DIGITS = 6;
 
+    /** 续关提示行（本作自创 UI，非 ROM 版面内容；23 行以下在版面上是空的）。 */
+    public static final int CONTINUE_HINT_ROW = 26;
+
+    /**
+     * 续关提示文案。只用字模表收录的字符 —— {@link Font#draw} 碰到未收录字符是静默
+     * 跳过（{@code Font.java:50} 的 {@code if (t >= 0)} 才落笔），少画一笔不会报错，
+     * 只会让两个词挤成一坨。这条约束由 {@code UiSelfTest} 的字形断言守住。
+     */
+    public static final String CONTINUE_HINT = "PRESS A AND START TO CONTINUE";
+
     /** 名表 tile 号，行优先 {@code row * COLS + col}。 */
     private final int[] tiles = new int[ROWS * COLS];
 

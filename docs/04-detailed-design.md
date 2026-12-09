@@ -459,7 +459,7 @@ Input 由 UI 层每帧采样一次，logic 层只读。
 
 | 要点 | 原版 | 本作位置 |
 | --- | --- | --- |
-| 触发键 | `Start_Button`（asm:865-867），与 Game Over 后重开是同一个键 | `VK_ENTER` → `confirm` |
+| 触发键 | `Start_Button`（asm:865-867），与 Game Over 后**回标题**是同一个键（asm:2985 `TerminateGame`，非就地重开） | `VK_ENTER` → `confirm` |
 | 状态标志 | `GamePauseStatus` bit0 | `MarioGame.paused` |
 | 去抖 | 按下后 `GamePauseTimer=$2b`（43 帧）内不再响应（asm:871-864） | `MarioGame.PAUSE_DEBOUNCE` |
 | 只认按下沿 | d7 位记住「这一下已处理过」，松手才清（asm:868-881） | `confirm && !prevConfirm` |

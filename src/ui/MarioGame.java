@@ -275,6 +275,26 @@ public final class MarioGame extends JPanel {
         model.SaveStore.save(savePath, save);
     }
 
+    /**
+     * 关窗时的收尾（停曲 + 落盘）。
+     *
+     * <p>原先 {@code persistSave()} 唯一的调用点在 Game Over 分支里，于是
+     * 「打到一半直接关窗」最高分从不落盘——{@code topScore} 虽然每帧都在取大
+     * （见 {@link #advanceWorld} 之后那段），但没人把它写出去。原版靠上电清内存
+     * 天然不存最高分，本作是文件存档，没有硬件理由让玩家白打（见 SaveData 类注释）。
+     *
+     * <p><b>刻意不做的事</b>：不在这里更新可续世界号。原版 {@code ContinueWorld}
+     * 只在 Game Over 那一刻写（asm:2982-2983），中途关窗照样不能续到打到的那一关；
+     * 若这里也写，续关就退化成「随时存档」，与原版取舍相反。
+     *
+     * <p>{@code EXIT_ON_CLOSE} 在本监听器分发完之后才真正退出，所以写得完；
+     * 且 {@code persistSave} 对 topScore 取 Math.max，重复调用幂等。
+     */
+    void onWindowClosing() {
+        stopMusic();
+        persistSave();
+    }
+
     /** 是否停在标题画面上（包内可见，供自测核对开局前后的模式切换）。 */
     boolean onTitle() {
         return onTitle;
@@ -603,7 +623,13 @@ public final class MarioGame extends JPanel {
                 persistSave();
             }
             if (confirm && !prevConfirm) {
-                restartGame();
+                // 原版 asm:2985 TerminateGame 是回标题画面，不是就地重开。
+                // 本作此前直接 restartGame() 硬编码 1-1，后果是「Game Over 后想续关」
+                // 必须先退出进程再重开——标题画面是唯一读存档的入口（构造器 :245、
+                // savePath() :262），而那次读取的机会已在启动时用掉了。
+                // 改成回标题，续关就能在同一进程里连着做：
+                // 死掉 → 上面已落盘 → 回标题 → 提示出现 → A+Start 续关。
+                resetTitle();
             }
             prevConfirm = confirm;
             repaint();
@@ -913,8 +939,13 @@ public final class MarioGame extends JPanel {
             // 注意判据是「停在标题<b>且不在放演示</b>」：演示期间原版 OperMode 仍是 0
             // （所以音乐不排曲，asm:2793-2795），但屏幕上画的是真实的 1-1 关卡。
             if (onTitle && demo == null) {
+                // 第四参 = 是否有可续的存档。原版标题画面没有这条提示
+                // （A+Start 是无手册可查的秘技），属本作自创 UI，故必须能整体关掉：
+                // 无存档时传 false，画面回到与 ROM 版面逐像素一致，
+                // UiSelfTest 里「标题帧就是 ROM 版面（逐像素相等）」与
+                // 「回标题后画面回到 ROM 版面」这两条基准断言的判据才没被同时改掉。
                 bg.drawImage(renderer.renderTitle(titleLayout,
-                        menu.numberOfPlayers(), topScore), 0, 0, null);
+                        menu.numberOfPlayers(), topScore, save.hasContinue()), 0, 0, null);
             } else if (intermediate != null) {
                 // 开场过渡：黑场 + 状态栏，后半段才出 WORLD x-y 与命数。
                 // 演示期间不会出现（演示是直接构造 World 跑的，不走 installArea）。
@@ -961,7 +992,9 @@ public final class MarioGame extends JPanel {
             f.addWindowListener(new java.awt.event.WindowAdapter() {
                 @Override
                 public void windowClosing(java.awt.event.WindowEvent e) {
-                    game.stopMusic();
+                    // 抽成方法是为了能被无头自测调用：写在匿名监听器里的话，
+                    // 这条链路的任何测试都够不着，「做完了」就没有证据。
+                    game.onWindowClosing();
                 }
             });
             f.pack();

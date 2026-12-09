@@ -130,6 +130,29 @@ public final class Renderer {
      * @param topScore        最高分，显示在第 23 行第 16 列起 6 位
      */
     public BufferedImage renderTitle(TitleScreen title, int numberOfPlayers, int topScore) {
+        return renderTitle(title, numberOfPlayers, topScore, false);
+    }
+
+    /**
+     * 同上，另外可选地画出「有存档可续」的提示。
+     *
+     * <p><b>为什么三参版本要原样保留</b>：{@code UiSelfTest} 里两条
+     * 「标题帧与 ROM 版面逐像素相等」的断言（「标题帧就是 ROM 版面（逐像素相等）」
+     * 与「回标题后画面回到 ROM 版面」，按文本检索——行号会随编辑漂移）拿
+     * {@code renderTitle(...)} 的输出当基准图。若在三参版本里就画提示，基准与被测
+     * 会同时改变、断言恒真——那就成了假绿。提示只能由显式传 {@code true} 的调用方触发。
+     *
+     * <p><b>文案为什么不用 {@code +}</b>：原版字模表里没有加号，
+     * {@link GlyphTiles#tileOf} 对未收录字符走 default 分支返回 -1
+     * （{@code GlyphTiles.java:78}，实测 {@code known('+') == false}），而
+     * {@link Font#draw} 要 {@code if (t >= 0)} 才落笔（{@code Font.java:50}）——
+     * 于是 {@code "A+START"} 会被画成 {@code "ASTART"}，两个词挤成一坨，
+     * 比少一个符号更容易误读。故文案只用 A-Z、数字、空格与 {@code - !}。
+     *
+     * @param showContinueHint 有可续进度时才画；无存档时标题画面与原版版面完全一致
+     */
+    public BufferedImage renderTitle(TitleScreen title, int numberOfPlayers, int topScore,
+                                     boolean showContinueHint) {
         int black = NesPalette.argb(0x0f);   // 标题画面整屏底色就是 $0f 黑
         BufferedImage img = new BufferedImage(SCREEN_W, SCREEN_H, BufferedImage.TYPE_INT_ARGB);
         for (int y = 0; y < SCREEN_H; y++) {
@@ -158,6 +181,20 @@ public final class Renderer {
 
         Hud.digits(img, font, topScore, TitleScreen.TOP_SCORE_DIGITS,
                 TitleScreen.TOP_SCORE_COL, TitleScreen.TOP_SCORE_ROW, true);
+
+        if (showContinueHint) {
+            // 本作自创 UI（原版标题画面没有这行字，A+Start 是无提示的秘技）。
+            // 画在第 26 行：版面被 ROM 脚本占满到第 23 行，26 行是空闲带，
+            // 且不压状态栏（底行 HUD 在第 26 行以下，见 TitleScreen 的版面注释）。
+            // 取常量而非就地字面量：测试断言的字符串与这里渲染的必须是同一份，
+            // 否则改了文案，「字形都收录」那条断言就在验一句没被画出来的话。
+            String hint = TitleScreen.CONTINUE_HINT;
+            int col = (TitleScreen.COLS - hint.length()) / 2;
+            for (int i = 0; i < hint.length(); i++) {
+                font.draw(img, hint.charAt(i), (col + i) * GLYPH_W,
+                        TitleScreen.CONTINUE_HINT_ROW * GLYPH_W, TITLE_INK);
+            }
+        }
         return img;
     }
 
