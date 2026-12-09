@@ -7,11 +7,15 @@ package model;
  * 周期性朝玩家方向投出 {@link Hammer}（抛物线），并在投掷时偶尔起跳。可被踩死，
  * 计分 1000（见 {@code docs/04-detailed-design.md}：壳/砖块砸死 HammerBro 记 1000）。
  *
- * <p><b>数值出处</b>：本工作区没有 SMB 反汇编源，无法核对原版 {@code $05} 的
- * 跳跃/投掷节奏与判定盒。移动与重力一律复用项目已校准的
+ * <p><b>数值出处</b>：{@code tools/ref/smbdis.asm} 就在本地，原版例程可查——
+ * 对象号 {@code HammerBro = $05}（asm:600）、初始化 {@code InitHammerBro}（asm:8189）、
+ * 行为 {@code ProcHammerBro}（asm:9214，内含 {@code HammerBroJumpCode}/{@code HJump}
+ * 与 {@code HammerBroJumpLData} 跳长表）。但这些例程里的<b>具体数值本作尚未逐条核对</b>：
+ * 移动与重力目前复用项目已校准的
  * {@link Tuning#ENEMY_GRAVITY}、{@link Tuning#ENEMY_MAX_FALL_SPEED}，
- * 水平速度取 {@link Tuning#ENEMY_WALK_SPEED} 的绝对值；投掷间隔与跳跃速度是
- * <b>本项目给定值</b>，不是原版真值。
+ * 水平速度取 {@link Tuning#ENEMY_WALK_SPEED} 的绝对值；投掷间隔与跳跃速度仍是
+ * <b>本项目给定值，不是原版真值</b>。要转正请照 {@code model/Blooper.java} 的做法：
+ * 逐条搬常量并在 {@code SelfTest} 里按 asm 行号锁定。
  */
 public final class HammerBro implements Enemy {
 

@@ -29,10 +29,10 @@ package model;
  * <p>某段计时值为 {@code t} 时，该动作恰好生效 {@code t} 帧：装载那一帧已经
  * {@code dec} 过一次（asm:1107），此后 {@code t-1} 帧走「计时器非 0」分支。全部 21 段
  * 合计 {@link #TOTAL_FRAMES} 帧（= 1119 ≈ 18.7 秒），第 1120 帧读到哨兵，
- * 原版置进位 → {@code ResetTitle}（asm:1028-1033）回标题画面。
+ * 原版置进位 → {@code ResetTitle}（asm:1029-1034）回标题画面。
  *
  * <p>本类是纯模型：不含渲染、不含关卡、不碰音乐。演示期间原版是<b>静音</b>的——
- * {@code GetAreaMusic} 一进门就判 {@code lda OperMode / beq ExitGetM}（asm:2793-2795）
+ * {@code GetAreaMusic} 一进门就判 {@code lda OperMode / beq ExitGetM}（asm:2794-2796）
  * 直接返回，标题模式不排曲。这条由调用方（{@code MarioGame}）负责：演示帧不消费
  * World 的声音事件。
  *

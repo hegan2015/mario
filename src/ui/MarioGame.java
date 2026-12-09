@@ -114,6 +114,23 @@ public final class MarioGame extends JPanel {
     /** Select 键（切单人/双人），对应原版 {@code Select_Button}。 */
     private volatile boolean select;
 
+    /**
+     * 累计「新按下」的次数，供演示期间「按任意键退出」使用。
+     *
+     * <p>只在按下沿（该键此前未被记为按下）递增，松手不增、按住不放也不增，
+     * 因此等价于「玩家一共做了几次有效按键动作」。用计数快照而不是时间戳比较：
+     * 不依赖 {@code System.nanoTime()} 的分辨率，也不会因为「开演前刚按过键」
+     * 在自动开演的那一帧被误判成退出（那会形成退→挂→退的死循环）。
+     */
+    private volatile int keyPresses;
+
+    /** 本帧被记为按下过的键，用于从 {@code keyPressed} 的自动重复里滤出按下沿。 */
+    private final java.util.Set<Integer> heldKeys =
+            java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+    /** 演示开演那一刻的 {@link #keyPresses} 快照；不相等即说明开演后有按键。 */
+    private int demoKeyPressBaseline;
+
     /** 上一帧是否按着 Select（取按下沿）。 */
     private boolean prevSelect;
 
@@ -386,6 +403,18 @@ public final class MarioGame extends JPanel {
      * 的完整链路；只放宽可见性，不改行为。
      */
     void setKey(int code, boolean pressed) {
+        // 先记「新按下」的时刻，再分发。放在这里而不是 KeyListener 里，是为了让
+        // UiSelfTest 的注入与真机的分发走<b>同一条</b>链路——Tab 那次漏测就是因为
+        // 断言只覆盖了注入侧，没覆盖真机才有的行为。
+        // 用键集合判沿（而非 e.isAutoRepeat()）：各 JVM 对自动重复的报法不一致，
+        // 自己记状态既过滤了重复，又不会把「一直按着没松」当成连按。
+        if (pressed) {
+            if (heldKeys.add(code)) {
+                keyPresses++;
+            }
+        } else {
+            heldKeys.remove(code);
+        }
         switch (code) {
             case KeyEvent.VK_LEFT -> left = pressed;
             case KeyEvent.VK_RIGHT -> right = pressed;
@@ -720,7 +749,7 @@ public final class MarioGame extends JPanel {
             return;
         }
         if (action == model.TitleMenu.Action.RESET_TITLE) {
-            resetTitle();           // 原版 ResetTitle + 下一帧 InitializeGame（asm:1028-1033）
+            resetTitle();           // 原版 ResetTitle + 下一帧 InitializeGame（asm:1029-1034）
             return;
         }
         if (menu.demoExpired()) {
@@ -737,10 +766,14 @@ public final class MarioGame extends JPanel {
      * 演示里踩过的敌人、顶过的砖不该带到下一轮，更不该带到玩家真正开局的那一局。
      *
      * <p>静音是原版行为，不是漏实现：{@code GetAreaMusic} 一进门就判
-     * {@code lda OperMode / beq ExitGetM}（asm:2793-2795），标题模式下不排曲。
+     * {@code lda OperMode / beq ExitGetM}（asm:2794-2796），标题模式下不排曲。
      */
     void startDemo() {
         demo = new model.DemoEngine();
+        // 开演那一刻的按键快照：此后只要计数变了，就说明玩家在演示里按了键。
+        // 必须在建演示之前取，且不能在构造后再被别处刷新，否则自动开演那一帧会
+        // 把「触发开演的那次按键」也算成退出信号。
+        demoKeyPressBaseline = keyPresses;
         world = new World(LevelLoader.load(1, 1));
         eventCursor = 0;
         victoryMessageNo = -1;
@@ -753,9 +786,21 @@ public final class MarioGame extends JPanel {
     /**
      * 演示中的一帧：先看有没有被玩家打断，再让脚本驱动 World 推进一帧。
      *
-     * <p><b>偏离登记</b>：原版演示期间完全不看按键（{@code GameMenuRoutine} 不再被调用，
-     * 且 {@code SavedJoypad1Bits} 每帧被脚本覆盖）。本作允许 Start 直接开局、Select 回标题，
-     * 否则按下回车后最长要等 18 秒才有反应。
+     * <p><b>偏离登记</b>（两处，均以 {@code GameMenuRoutine} asm:972-988 为准）：
+     * <ol>
+     *   <li><b>任意键可退出</b>：原版演示期间只 {@code Start}（{@code ChkContinue}
+     *       见 {@code DemoTimer == 0} → asm:1035-1036 {@code beq ResetTitle}）与
+     *       {@code Select}（{@code SelectBLogic} → asm:994-995 {@code beq ResetTitle}）
+     *       能把演示打断回标题，其余键落到 asm:988 {@code jmp RunDemo} 继续跑。
+     *       本作把范围放宽到<b>任意键</b>：桌面窗口里玩家按下第一个键（方向键、
+     *       字母键）若毫无反应，只会以为程序卡死。</li>
+     *   <li><b>Enter 在演示中直接开局</b>：原版 {@code Start} 在演示中走的是上面
+     *       那条 {@code ResetTitle}（回标题），{@code ChkContinue} 的 asm:1037-1040
+     *       续关分支同样被 asm:1036 提前拦掉——即演示中按 Start 不开局。本作让
+     *       Enter 直接开局，省一次按键。这是早先就有的偏离，一并登记。</li>
+     * </ol>
+     * 复核时不要按原版把这两条「修回去」；{@code Tab}（= {@code Select}）回标题
+     * 与原版一致，不属偏离。
      */
     private void stepDemo(boolean startEdge, boolean selectEdge) {
         if (startEdge) {
@@ -764,7 +809,7 @@ public final class MarioGame extends JPanel {
             restartGame();
             return;
         }
-        if (selectEdge) {
+        if (selectEdge || keyPresses != demoKeyPressBaseline) {
             resetTitle();
             return;
         }
@@ -780,7 +825,7 @@ public final class MarioGame extends JPanel {
             return;
         }
         advanceWorld(world, 1, model.DemoEngine.toInput(bits));
-        // 演示期间不消费声音事件：原版标题模式不排曲（asm:2793-2795），
+        // 演示期间不消费声音事件：原版标题模式不排曲（asm:2794-2796），
         // 且 ResetTitle 之后内存整段被清，事件历史没有跨到下一局的意义。
         if (world.gameEngineSubroutine == World.SUB_PLAYER_LOSE_LIFE) {
             // asm:1026-1028：演示里一旦进了「掉一条命」子程序就回标题（不是扣命继续）。
@@ -789,7 +834,7 @@ public final class MarioGame extends JPanel {
     }
 
     /**
-     * 回标题画面（原版 {@code ResetTitle}，asm:1028-1033，连带下一帧的
+     * 回标题画面（原版 {@code ResetTitle}，asm:1029-1034，连带下一帧的
      * {@code InitializeGame}，asm:2650-2658）。
      *
      * <p>原版这一步只是清 {@code OperMode}/{@code OperMode_Task} 并关屏，真正的重建发生在
@@ -937,7 +982,7 @@ public final class MarioGame extends JPanel {
             // 本移植把结果一次性合成，坐标全部来自 ROM 数据，见 {@link TitleScreen}。
             //
             // 注意判据是「停在标题<b>且不在放演示</b>」：演示期间原版 OperMode 仍是 0
-            // （所以音乐不排曲，asm:2793-2795），但屏幕上画的是真实的 1-1 关卡。
+            // （所以音乐不排曲，asm:2794-2796），但屏幕上画的是真实的 1-1 关卡。
             if (onTitle && demo == null) {
                 // 第四参 = 是否有可续的存档。原版标题画面没有这条提示
                 // （A+Start 是无手册可查的秘技），属本作自创 UI，故必须能整体关掉：

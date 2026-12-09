@@ -15,9 +15,13 @@ package model;
  * 若此时直接 {@code enemies.add(...)} 会抛并发修改异常。因此这里只把新敌人塞进
  * 待入队列表，由 World 在循环结束后统一并入。
  *
- * <p><b>数值来源</b>：本工作区无反汇编源，无法核对原版常量与行号，故悬停高度、
- * 追随速度、投放间隔均为本项目的显式给定值，并在 {@code SelfTest} 里以字面量锁定，
- * 避免「看起来对但其实没被测到」。
+ * <p><b>数值来源</b>：{@code tools/ref/smbdis.asm} 在本地可查——对象号
+ * {@code Lakitu = $11}（asm:611），行为 {@code MoveLakitu}（asm:9969，内含
+ * {@code Fr12S} 往 {@code EnemyFrenzyBuffer} 塞 spiny 号，asm:9981-9982），
+ * 投放逻辑 {@code LakituAndSpinyHandler}（asm:8276）。但这些例程里的
+ * <b>具体数值本作尚未逐条核对</b>：悬停高度、追随速度、投放间隔均为
+ * 本项目的显式给定值，并在 {@code SelfTest} 里以字面量锁定，避免
+ * 「看起来对但其实没被测到」。转正前不要当成原版真值。
  */
 public final class Lakitu implements Enemy {
 

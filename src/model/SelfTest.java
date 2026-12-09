@@ -5832,54 +5832,313 @@ public final class SelfTest {
                 "injuryTimer=0（枢轴盒 0×0，说明 World 没用 overlapsPlayer）");
     }
 
+    /**
+     * 乌贼（asm:9469 {@code MoveBloober}）。
+     *
+     * <p>本用例逐条钉住反汇编给出的三段状态机，而不是旧实现那种「每 32 帧准点翻转」的
+     * 近似行为。注意其中几条断言<b>刻意不写死帧号</b>：原版 8 帧节流读的是
+     * {@code FrameCounter} 的低位，测试从 {@code skipEntranceFrame()} 起步的相位
+     * 跟真实开局不同，写死绝对帧会把「相位」也一起钉住，改任何一处步进顺序都会误红。
+     */
     private static void blooper() {
-        System.out.println("[Enemy] 乌贼（Blooper $07）");
+        System.out.println("[Enemy] 乌贼（Blooper $07，asm:9469 MoveBloober）");
 
-        World w = podobooWorld();
-        Blooper b = new Blooper(96 * Fixed.PIXEL, 100);
-        Asserts.that("可被踩死", b.stompable(), "stompable=false");
-        Asserts.that("不免疫火球", !b.fireballProof(), "fireballProof=true");
-        Asserts.eq("碰撞盒宽 16", b.boxWidth(), 16);
-        Asserts.eq("碰撞盒高 16", b.boxHeight(), 16);
+        Blooper probe = new Blooper(96 * Fixed.PIXEL, 100);
+        Asserts.that("可被踩死", probe.stompable(), "stompable=false");
+        Asserts.that("不免疫火球", !probe.fireballProof(), "fireballProof=true");
+        Asserts.eq("碰撞盒宽 16", probe.boxWidth(), 16);
+        Asserts.eq("碰撞盒高 16", probe.boxHeight(), 16);
+        Asserts.eq("对象号 $07", probe.id(), EnemySpawner.BLOOPER);
 
-        int startPy = Fixed.px(b.y());
-        int minPy = startPy;
-        int maxPy = startPy;
-        int upFrames = 0;
-        int downFrames = 0;
-        for (int f = 0; f < 200; f++) {
-            int prev = Fixed.px(b.y());
-            b.step(w);
-            int now = Fixed.px(b.y());
-            if (now < prev) {
-                upFrames++;
-            } else if (now > prev) {
-                downFrames++;
+        // asm:8207-8229 InitBloober：纵力、横速、计数器初值都是 0，即出生那一帧不动。
+        Asserts.eq("初始段为 0", probe.timer(), 0);
+        Asserts.eq("初始纵向力 0（asm:8228 InitVStf）", probe.moveForce(), 0);
+        Asserts.eq("初始横向速度 0（asm:8208）", probe.vx(), 0);
+        Asserts.eq("初始朝向左（asm:8227）", probe.movingDir(), Enemy.MOVING_LEFT);
+
+        // ---- ① 每 8 帧才摆一次力（asm:9524-9529 的 and #$07 节流）----
+        World w1 = underwaterWorld(100);
+        Blooper b1 = new Blooper(96 * Fixed.PIXEL, 100);
+        w1.enemies.add(b1);
+        int f0 = b1.moveForce();
+        // 从当前相位跑到下一个节流帧，中间这些帧力都不许变。
+        int skipped = 0;
+        while (b1.moveForce() == f0 && skipped < 8) {
+            w1.step(Input.NONE);
+            skipped++;
+        }
+        Asserts.that("存在力不变的帧（8 帧节流生效）", skipped >= 2,
+                "第一帧就摆力，节流没接（skipped=" + skipped + "）");
+        Asserts.that("力最终会摆起来", b1.moveForce() != f0, "跑 8 帧力仍是 " + f0);
+
+        // ---- ② 三段状态机的转移序列与每段的力（asm:9531-9555）----
+        // 记录「力」随时间的取值序列，原版应为 1…1,2…2,1…1,0…，
+        // 且段号 0→1→2 各推进一次；旧实现是恒 0.5px/帧的对称锯齿，抓不到这个形状。
+        World w2 = underwaterWorld(200);
+        Blooper b2 = new Blooper(96 * Fixed.PIXEL, 200);
+        w2.enemies.add(b2);
+        java.util.List<Integer> forceSeq = new java.util.ArrayList<>();
+        java.util.List<Integer> segSeq = new java.util.ArrayList<>();
+        for (int f = 0; f < 40; f++) {
+            forceSeq.add(b2.moveForce());
+            segSeq.add(b2.timer());
+            w2.step(Input.NONE);
+        }
+        Asserts.that("上浮段出现过力 2（asm:9538 cmp #$02）",
+                forceSeq.contains(2), "力序列=" + forceSeq);
+        Asserts.that("段号按 0→1→2 单向推进（asm:9540/9552 只有 inc）",
+                segSeq.get(0) == 0 && segSeq.contains(1) && segSeq.contains(2)
+                        && !increasesMoreThanOnce(segSeq), "段序列=" + segSeq);
+        Asserts.that("进段 2 后力回 0（asm:9550 减到 0 才 inc）",
+                b2.timer() == 2 && b2.moveForce() == 0,
+                "段=" + b2.timer() + " 力=" + b2.moveForce());
+
+        // ---- ③ 横向速度恒等于纵向力（asm:9534-9537 一个 sta 写两处）----
+        // 这是「窜上来时斜着走、下沉时戳在原地不动」的出处，旧实现的恒速横移给不出来。
+        //
+        // 这里断的是<b>实际横移量</b>，期望值按 asm:9496-9516 的规则独立算出来
+        // （{@code MovingDir==1 ? +force : -force}），不是拿 {@code vx()} 自比：
+        // 只查 vx() 的话，step() 里把横移落地写错方向根本测不到
+        // ——本次变异检验就是这样漏掉一例（把 step 的判定改成「非左即右」，
+        // 全部断言仍绿，因为没人看 x 的真实增量）。
+        World w3 = underwaterWorld(200);
+        Blooper b3 = new Blooper(96 * Fixed.PIXEL, 200);
+        w3.enemies.add(b3);
+        boolean forceMatched = true;
+        boolean landingMatched = true;
+        int badDelta = 0;
+        int badExpected = 0;
+        for (int f = 0; f < 120; f++) {
+            int xBefore = Fixed.px(b3.x());
+            w3.step(Input.NONE);
+            if (Math.abs(b3.vx()) != b3.moveForce() * Fixed.PIXEL) {
+                forceMatched = false;
+                break;
             }
-            minPy = Math.min(minPy, now);
-            maxPy = Math.max(maxPy, now);
+            int expected = (b3.movingDir() == Enemy.MOVING_RIGHT
+                    ? b3.moveForce() : -b3.moveForce());
+            if (Fixed.px(b3.x()) - xBefore != expected) {
+                landingMatched = false;
+                badDelta = Fixed.px(b3.x()) - xBefore;
+                badExpected = expected;
+                break;
+            }
         }
+        Asserts.that("横移量恒等于纵向力（|vx| == force，asm:9534-9537）", forceMatched,
+                "某帧 |vx|=" + Math.abs(b3.vx()) + " 力=" + b3.moveForce());
+        Asserts.that("横移按 asm 规则真的落到坐标上（Δx == ±force）", landingMatched,
+                "f 段 Δx=" + badDelta + " 期望=" + badExpected
+                        + " 朝向=" + b3.movingDir() + " 力=" + b3.moveForce());
+        Asserts.that("段 2 下沉时横向停住（力归 0 → vx 0）",
+                b3.timer() == 2 && b3.vx() == 0, "段=" + b3.timer() + " vx=" + b3.vx());
 
-        Asserts.that("有上升段（不受重力，不会被一直往下拉）", upFrames > 0,
-                "upFrames=0");
-        Asserts.that("有下降段（上下往复而非单向漂走）", downFrames > 0,
-                "downFrames=0");
-        Asserts.that("纵向振幅足够大（不是原地抖动）", maxPy - minPy >= 8,
-                "振幅=" + (maxPy - minPy));
-        Asserts.that("长期不沉底（对比真实重力下落 200 帧会掉出屏幕）",
-                maxPy - startPy < 200, "下沉了 " + (maxPy - startPy) + "px");
-
-        // 横向：把玩家放在右侧，漂移方向应朝右（vx > 0）。
-        w.player.x = b.x() + 40 * Fixed.PIXEL;
-        for (int f = 0; f < Blooper.PHASE_FRAMES + 2; f++) {
-            b.step(w);
+        // ---- ④ 段 2 每 2 帧下移 1px（asm:9561-9565 lsr / bcs）----
+        World w4 = underwaterWorld(200);
+        Blooper b4 = new Blooper(96 * Fixed.PIXEL, 200);
+        w4.enemies.add(b4);
+        int sunkFrames = 0;
+        int movedFrames = 0;
+        int prevY = Fixed.px(b4.y());
+        int sinkStartPx = -1;
+        for (int f = 0; f < 200; f++) {
+            w4.step(Input.NONE);
+            if (b4.timer() != 2) {
+                prevY = Fixed.px(b4.y());
+                continue;
+            }
+            if (sinkStartPx < 0) {
+                sinkStartPx = prevY;
+            }
+            sunkFrames++;
+            if (Fixed.px(b4.y()) > prevY) {
+                movedFrames++;
+            }
+            prevY = Fixed.px(b4.y());
         }
-        Asserts.that("朝玩家方向横向漂移", b.vx() > 0, "vx=" + b.vx());
+        Asserts.that("段 2 确实在往下沉", sunkFrames > 20 && movedFrames > 5,
+                "段2帧数=" + sunkFrames + " 下移帧数=" + movedFrames);
+        Asserts.that("下沉是隔帧而非逐帧（每 2 帧 1px）",
+                movedFrames * 2 <= sunkFrames + 2,
+                "下移 " + movedFrames + " 帧 / 段2 " + sunkFrames + " 帧，太快");
+        // 玩家在水下（屏幕下方，y 更大）时，原版 bcc Floatdown 会一路沉下去，
+        // 不会自作主张地「往复」。旧实现把它做成了对称往复，这条专门拦住。
+        Asserts.that("玩家在下方 → 持续下沉不回头（asm:9571 bcc Floatdown）",
+                Fixed.px(b4.y()) > sinkStartPx + 20,
+                "只沉了 " + (Fixed.px(b4.y()) - sinkStartPx) + "px，疑似自造往复");
 
-        // 踩死即消失。
-        b.stomp(w);
-        Asserts.that("被踩后不再是存活态", !b.alive(), "alive=true");
-        Asserts.that("被踩后判定为已消灭", b.defeated(), "defeated=false");
+        // ---- ⑤ 玩家在上方时计数器归零、重新开始上浮（asm:9574-9576）----
+        World w5 = underwaterWorld(200);
+        Blooper b5 = new Blooper(96 * Fixed.PIXEL, 200);
+        w5.enemies.add(b5);
+        for (int f = 0; f < 60 && b5.timer() != 2; f++) {
+            w5.step(Input.NONE);
+        }
+        Asserts.that("先确实进了段 2", b5.timer() == 2, "段=" + b5.timer());
+        w5.player.y = Fixed.of(Fixed.px(b5.y()) - 4, 0);   // 玩家抬到乌贼之上
+        int backToUp = 0;
+        for (int f = 0; f < 80; f++) {
+            w5.step(Input.NONE);
+            if (b5.timer() == 0) {
+                backToUp = f + 1;
+                break;
+            }
+        }
+        Asserts.that("乌贼沉到玩家之上后回到段 0（不是永远沉底）", backToUp > 0,
+                "跑 80 帧仍未归零");
+        for (int f = 0; f < 20; f++) {
+            w5.step(Input.NONE);
+        }
+        Asserts.that("回到段 0 后重新开始上浮（力再次非 0）",
+                Fixed.px(b5.y()) < 200, "y=" + Fixed.px(b5.y()));
+
+        // ---- ⑥ 顶到状态栏下沿就不更新纵坐标（asm:9494-9495 cmp #$20 / bcc SwimX）----
+        // 基准写成字面量 0x20，<b>不用 Blooper.TOP_CLAMP_PX</b>：拿实现常量当基准，
+        // 把常量改成 0 断言会跟着一起放宽，等于没测（变异检验里 M17 就是这样漏掉的）。
+        World w6 = underwaterWorld(40);
+        Blooper b6 = new Blooper(96 * Fixed.PIXEL, 40);
+        w6.enemies.add(b6);
+        int minY = Fixed.px(b6.y());
+        for (int f = 0; f < 120; f++) {
+            w6.step(Input.NONE);
+            minY = Math.min(minY, Fixed.px(b6.y()));
+        }
+        // 出生 y=40、一个上浮周期 32px（asm:9531-9555 的 8×1+8×2+8×1），
+        // 不加钳位本应冲到 40-32=8 < $20，所以这条断言是真的在拦东西。
+        Asserts.that("出生位置确实可能顶到钳位线（否则本条测不到分支）",
+                40 - 32 < 0x20, "越线余量不足");
+        Asserts.that("上浮不越过状态栏下沿 $20（asm:9494 的字面量）",
+                minY >= 0x20, "最小 y=" + minY);
+        Asserts.that("确实被钳住过（不是离得远所以没碰线）", minY <= 0x20 + 1,
+                "最小 y=" + minY + "，从未接近 $20，钳位分支没跑到");
+
+        // ---- ⑦ 朝向：只有伪随机掩码命中才重算（asm:9471-9476）----
+        // 偶数槽比坐标（asm:9482-9485），奇数槽抄玩家（asm:9479-9481）。
+        //
+        // 命中与否<b>只能在这一帧跑完之后读 LSFR</b>：{@code stepPseudoRandom()} 在
+        // {@code stepEnemies()} 之前（World.java:1147 与 1191），敌人看到的是移位<b>后</b>
+        // 的值；在本帧开头读会早一帧，把命中判成未命中。同理玩家坐标要取跑完之后的
+        // （{@code stepPlayer} 也在敌人之前），而乌贼自己的 x 取跑之前的
+        // （{@code MoveBloober} 先定朝向、后横移）。
+        World w7 = underwaterWorld(120);
+        Blooper evenB = new Blooper(60 * Fixed.PIXEL, 120);    // 槽 0
+        Blooper oddB = new Blooper(140 * Fixed.PIXEL, 120);    // 槽 1
+        w7.enemies.add(evenB);
+        w7.enemies.add(oddB);
+        int evenRetargets = 0;
+        int heldFrames = 0;
+        int maxHoldStreak = 0;
+        int holdStreak = 0;
+        w7.player.movingDir = Enemy.MOVING_RIGHT;
+        for (int f = 0; f < 400; f++) {
+            int evenXBefore = Fixed.px(evenB.x());             // retarget 用的就是跑前的 x
+            int evenBefore = evenB.movingDir();
+            int oddBefore = oddB.movingDir();
+            w7.step(Input.NONE);
+            boolean evenHit = (w7.pseudoRandomByte(1) & Blooper.BITMASK_NORMAL) == 0;
+            boolean oddHit = (w7.pseudoRandomByte(2) & Blooper.BITMASK_NORMAL) == 0;
+            // asm:9482-9485：差值非负（敌人在玩家右侧）保持默认左，为负才 dey 成右。
+            if (evenHit) {
+                int want = evenXBefore - Fixed.px(w7.player.x) >= 0
+                        ? Enemy.MOVING_LEFT : Enemy.MOVING_RIGHT;
+                Asserts.eq("命中帧偶数槽按坐标差定朝向（asm:9482-9485）",
+                        evenB.movingDir(), want);
+                evenRetargets++;
+            } else if (evenB.movingDir() != evenBefore) {
+                Asserts.that("未命中帧不许改朝向（asm:9476 bne）", false,
+                        "f=" + f + " LSFR=" + Integer.toHexString(w7.pseudoRandomByte(1)));
+            }
+            // asm:9479-9481：奇数槽抄 Player_MovingDir。
+            if (oddHit) {
+                Asserts.eq("命中帧奇数槽抄玩家朝向（asm:9479-9481）",
+                        oddB.movingDir(), w7.player.movingDir);
+            } else if (oddB.movingDir() != oddBefore) {
+                Asserts.that("奇数槽未命中时也不许改朝向", false, "f=" + f);
+            }
+            holdStreak = oddHit ? 0 : holdStreak + 1;
+            maxHoldStreak = Math.max(maxHoldStreak, holdStreak);
+            if (!oddHit) {
+                heldFrames++;
+            }
+        }
+        Asserts.that("确实跑到了未命中的帧（否则掩码形同虚设）", heldFrames > 20,
+                "heldFrames=" + heldFrames);
+        Asserts.that("确实跑到了命中的帧（否则重算分支从没执行过）", evenRetargets > 0,
+                "400 帧内一次都没重算");
+        Asserts.that("朝向不是每帧都重算（原版约 1/64 概率）", evenRetargets < 400 / 8,
+                "重算 " + evenRetargets + " 次 / 400 帧，太频繁");
+        Asserts.that("存在较长的同向段", maxHoldStreak >= 16, "最长同向段=" + maxHoldStreak);
+
+        // ---- ⑧ 奇数槽抄到 0 时按朝左处理（asm:9497 dey / bne LeftSwim 只认 1 为右）----
+        //
+        // 必须等<b>力非 0 的那些命中帧</b>再判，且判的是<b>实际 Δx</b>：
+        // 力为 0 时「Δx <= 0」「vx() <= 0」都恒真，方向判定写反也测不出
+        // （变异检验里 M9「落地改成非左即右」、M11「vx() 改成非左即右」就是这样漏掉的）。
+        // 原版 dey/bne 只把 1 当右，0 与 2 都落 LeftSwim，故 dir==0 的帧应朝左移。
+        World w8 = underwaterWorld(120);
+        Blooper odd0 = new Blooper(140 * Fixed.PIXEL, 120);
+        w8.enemies.add(new Blooper(60 * Fixed.PIXEL, 120));    // 占槽 0
+        w8.enemies.add(odd0);                                  // 槽 1 → 抄玩家
+        w8.player.movingDir = 0;
+        int zeroDirForceFrames = 0;    // dir==0 且力非 0 的帧数
+        int wrongSignFrames = 0;       // 这些帧里没朝左走的
+        boolean sawZeroCopy = false;
+        for (int f = 0; f < 600; f++) {
+            int xBefore = Fixed.px(odd0.x());
+            w8.step(Input.NONE);
+            if ((w8.pseudoRandomByte(2) & Blooper.BITMASK_NORMAL) == 0) {
+                Asserts.eq("抄到 0 时朝向存 0（不是被改写成 2）", odd0.movingDir(), 0);
+                sawZeroCopy = true;
+            }
+            if (odd0.movingDir() == 0 && odd0.moveForce() != 0) {
+                zeroDirForceFrames++;
+                if (Fixed.px(odd0.x()) - xBefore >= 0) {
+                    wrongSignFrames++;
+                }
+            }
+        }
+        Asserts.that("命中过奇数槽抄 0 的帧", sawZeroCopy, "600 帧内掩码从未命中");
+        Asserts.that("抄到 0 之后有力非 0 的帧可判方向（否则本条空转）",
+                zeroDirForceFrames > 3, "可判帧=" + zeroDirForceFrames);
+        Asserts.that("dir==0 真的朝左走位（asm:9497 dey 后非 1 即左）",
+                wrongSignFrames == 0, zeroDirForceFrames + " 个可判帧里 "
+                        + wrongSignFrames + " 帧没朝左，被当成了朝右");
+
+        // 踩死即消失 + 音效区分（asm:11444 踩踏统一 Sfx_EnemyStomp）。
+        probe.stomp(w1);
+        Asserts.that("被踩后不再是存活态", !probe.alive(), "alive=true");
+        Asserts.that("被踩后判定为已消灭", probe.defeated(), "defeated=false");
+    }
+
+    /** 段序列是否「多次跳回」——用于拦住状态机被写成来回抖的实现。 */
+    private static boolean increasesMoreThanOnce(java.util.List<Integer> segs) {
+        int jumps = 0;
+        for (int i = 1; i < segs.size(); i++) {
+            if (segs.get(i) > segs.get(i - 1)) {
+                jumps++;
+            }
+        }
+        return jumps > 2;
+    }
+
+    /**
+     * 只放乌贼、不带生成器的空世界，并把玩家摆在指定纵向位置。
+     *
+     * <p>不复用 {@link #podobooWorld()} 的默认站位：乌贼段 2 的「继续沉还是归零」直接
+     * 比玩家纵坐标（asm:9568-9573），而本作的玩家会受重力一路落到地面，站位就成了
+     * 随帧数变化的量——测出来的行为取决于跑了多少帧，不是乌贼自己的行为。
+     * 所以这里连同 {@link #pinPlayerY} 一起用，把玩家钉死。
+     */
+    private static World underwaterWorld(int playerPy) {
+        World w = podobooWorld();
+        pinPlayerY(w, playerPy);
+        return w;
+    }
+
+    /** 把玩家钉在指定屏幕纵坐标（水下关不做纵向滚动，世界 y 即屏幕 y）。 */
+    private static void pinPlayerY(World w, int py) {
+        w.player.y = Fixed.of(py, 0);
+        w.player.vy = 0;
+        w.player.vyFraction = 0;
     }
 
     /** 锤子兄弟（$05）：走动 + 定时扔锤子 + 隔次跳跃。 */

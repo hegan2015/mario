@@ -1497,13 +1497,106 @@ public final class UiSelfTest {
         for (int i = 0; i < 484; i++) {
             g3.tickWithElapsed(16_666_667L);
         }
+        check("g3 已在演示中", g3.demo() != null, "demo=null");
         g3.setKey(java.awt.event.KeyEvent.VK_TAB, true);
         g3.tickWithElapsed(16_666_667L);
         check("演示中 TAB → 回标题",
                 g3.onTitle() && g3.demo() == null && g3.menu().demoTimer() == 0x18,
                 "onTitle=" + g3.onTitle() + " demoTimer=" + g3.menu().demoTimer());
 
-        // ⑥ 计时器归零那一帧按下 Start：原版走 ChkContinue 的 ResetTitle（asm:1035-1037），
+        // ⑥ 按<b>任意</b>键退出演示（含未在键位表里映射的键）：原版演示期间不看按键
+        //    （asm:981-988 非 Start/Select 一路 jmp RunDemo），本作刻意放宽，否则玩家
+        //    按下第一个键毫无反应、只会以为程序卡死。
+        MarioGame g5 = new MarioGame(sheet, true);
+        for (int i = 0; i < 484; i++) {
+            g5.tickWithElapsed(16_666_667L);
+        }
+        check("g5 已在演示中", g5.demo() != null, "demo=null");
+        // 先确认没按键时演示是活的（否则下面「按了键就退」可能只是恰好播完了）
+        g5.tickWithElapsed(16_666_667L);
+        check("不按键演示继续推进", g5.demo() != null && g5.demo().frames() == 2,
+                "demo=" + (g5.demo() == null ? "null" : "frames=" + g5.demo().frames()));
+        // A 键不在 setKey 的映射表里（default 分支），照样得能退出
+        g5.setKey(java.awt.event.KeyEvent.VK_A, true);
+        g5.tickWithElapsed(16_666_667L);
+        check("演示中按未映射键 → 回标题",
+                g5.onTitle() && g5.demo() == null && g5.menu().demoTimer() == 0x18,
+                "onTitle=" + g5.onTitle() + " demoTimer=" + g5.menu().demoTimer());
+        check("退出演示丢掉演示那一局", g5.currentWorld().frame() == 0,
+                "frame=" + g5.currentWorld().frame());
+        // 自动重复（OS 连发同一键的 pressed=true）不该被当成「又按了一次」。
+        // 这里已回标题，重复按下不应把玩家塞进任何状态；再挂满计时器开演后，
+        // 只按一次（后续 tick 不再注入）也必须能一直演下去。
+        g5.setKey(java.awt.event.KeyEvent.VK_A, true);
+        g5.tickWithElapsed(16_666_667L);
+        check("回标题后重复按下不被当作开局", g5.onTitle(), "onTitle=" + g5.onTitle());
+        g5.setKey(java.awt.event.KeyEvent.VK_A, false);
+        for (int i = 0; i < 484; i++) {
+            g5.tickWithElapsed(16_666_667L);
+        }
+        check("第二次自动开演", g5.demo() != null, "demo=null");
+        int g5Frames = g5.demo().frames();
+        for (int i = 0; i < 60; i++) {
+            g5.tickWithElapsed(16_666_667L);
+        }
+        check("无人按键时演示不被误退出",
+                g5.demo() != null && g5.demo().frames() == g5Frames + 60,
+                "demo=" + (g5.demo() == null ? "null" : "frames=" + g5.demo().frames())
+                        + " 起算 " + g5Frames);
+
+        // ⑥b 开演<b>之前</b>按过键，不能让基线把它算成「演示中的新按键」——
+        //     否则自动开演那一帧就被自己的基线否掉，形成退→挂→退的死循环。
+        MarioGame g6 = new MarioGame(sheet, true);
+        for (int i = 0; i < 480; i++) {
+            g6.tickWithElapsed(16_666_667L);
+        }
+        g6.setKey(java.awt.event.KeyEvent.VK_A, true);   // 未映射键，菜单不响应
+        g6.tickWithElapsed(16_666_667L);
+        check("开演前按未映射键仍停在标题", g6.onTitle() && g6.demo() == null,
+                "onTitle=" + g6.onTitle() + " demo=" + (g6.demo() == null ? "null" : "存在"));
+        g6.setKey(java.awt.event.KeyEvent.VK_A, false);
+        for (int i = 0; i < 4; i++) {
+            g6.tickWithElapsed(16_666_667L);
+        }
+        check("开演前按过键，计时器到期仍能开演", g6.demo() != null,
+                "demo=null（开演即被自己的基线退出）");
+        int g6Frames = g6.demo().frames();
+        for (int i = 0; i < 60; i++) {
+            g6.tickWithElapsed(16_666_667L);
+        }
+        check("开演后无人按键演得下去",
+                g6.demo() != null && g6.demo().frames() == g6Frames + 60,
+                "demo=" + (g6.demo() == null ? "null" : "frames=" + g6.demo().frames())
+                        + " 起算 " + g6Frames);
+        // 同一个键第二次按下也要能退：按下沿记在 heldKeys 里，松手必须清掉，
+        // 否则「退过一次，这个键就废了」。M4 变异（漏掉松手清理）由这一条抓住。
+        g6.setKey(java.awt.event.KeyEvent.VK_A, true);
+        g6.tickWithElapsed(16_666_667L);
+        check("同一个键第二次按下仍能退出演示",
+                g6.onTitle() && g6.demo() == null,
+                "onTitle=" + g6.onTitle() + " demo=" + (g6.demo() == null ? "null" : "存在"));
+        g6.setKey(java.awt.event.KeyEvent.VK_A, false);
+
+        // ⑥c 按住<b>不松</b>：OS 会连发同键的 pressed=true（自动重复）。若在 setKey 里
+        //     不做按下沿过滤，连发会把 keyPresses 一路抬高，于是「退演示 → 挂满计时器
+        //     自动开演 → 又被自己按住的键立刻退出」形成死循环，演示再也看不到。
+        //     M3 变异（去掉 heldKeys 沿过滤）就是靠这一条抓住的。
+        MarioGame g7 = new MarioGame(sheet, true);
+        g7.setKey(java.awt.event.KeyEvent.VK_A, true);   // 按下不松
+        for (int i = 0; i < 484; i++) {
+            g7.tickWithElapsed(16_666_667L);             // 期间不断收到自动重复
+            g7.setKey(java.awt.event.KeyEvent.VK_A, true);
+        }
+        check("一直按着键也能自动开演（不被连发误退）", g7.demo() != null,
+                "demo=null：自动重复被当成了新按键");
+        int g7Frames = g7.demo() == null ? -1 : g7.demo().frames();
+        g7.tickWithElapsed(16_666_667L);                 // 误退只会发生在开演的<b>下一</b>帧
+        check("按住不放不会被下一帧误退",
+                g7.demo() != null && g7.demo().frames() == g7Frames + 1,
+                "demo=" + (g7.demo() == null ? "null" : "frames=" + g7.demo().frames())
+                        + " 起算 " + g7Frames);
+
+        // ⑦ 计时器归零那一帧按下 Start：原版走 ChkContinue 的 ResetTitle（asm:1035-1037），
         //    不开局——这一帧演示也不会开演，等价于「重放标题画面」
         MarioGame g4 = new MarioGame(sheet, true);
         for (int i = 0; i < 483; i++) {

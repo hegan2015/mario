@@ -572,12 +572,16 @@ public final class Renderer {
                 blit(img, EnemyArt.podoboo(p.vy() >= 0), EnemyArt.W, EnemyArt.PODOBOO_H,
                         ex, ey, EnemyArt.PODOBOO_PALETTE);
             } else if (e instanceof Bowser) {
-                // 库巴：EnemyGfx 暂无 $2d 的真实偏移（无反汇编可核对），
-                // drawEnemyChr 会返回 false，这里画 32×24 占位点阵。
+                // 库巴：asm 的 EnemyGfxTableOffsets（asm:13597）只有 27 项（索引 $00-$1a），
+                // 库巴号 $2d 越界——原版由 EnemyGfxHandler 的库巴专用分支绘制
+                // （asm:13708 CheckBowserFront，按 BowserGfxFlag 分 front/rear，asm:13715-13718），
+                // 本作尚未接这套分支，drawEnemyChr 返回 false，这里画 32×24 占位点阵。
                 blit(img, EnemyArt.bowser(), EnemyArt.BOWSER_W, EnemyArt.BOWSER_H,
                         ex, ey, EnemyArt.BOWSER_PALETTE);
             } else if (e instanceof Blooper) {
-                // 乌贼：EnemyGfx 暂无 $07 的真实偏移，画 16×16 占位点阵。
+                // 乌贼：asm 里偏移可查（EnemyGfxTableOffsets 索引 $07 = $3c，asm:13598；
+                // 对应 EnemyGraphicsTable 的 bloober 两帧，asm:13563-13564），但本作
+                // 尚未接线，故仍画 16×16 占位点阵。
                 blit(img, EnemyArt.blooper(), EnemyArt.W, 16, ex, ey,
                         EnemyArt.BLOOPER_PALETTE);
             } else if (e instanceof HammerBro) {

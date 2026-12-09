@@ -54,7 +54,7 @@ public final class TitleMenu {
         /** 开始新游戏（原版 {@code ChkContinue → OperMode=1}，asm:1043-1050）。 */
         START_GAME,
         /**
-         * 重放标题画面（原版 {@code ResetTitle}，asm:1028-1033）。
+         * 重放标题画面（原版 {@code ResetTitle}，asm:1029-1034）。
          *
          * <p>原版只把 {@code OperMode}/{@code OperMode_Task}/{@code Sprite0HitDetectFlag}
          * 清 0 并置 {@code DisableScreenFlag}，真正的重来发生在下一帧

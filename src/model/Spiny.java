@@ -11,10 +11,14 @@ package model;
  *
  * <p>可被火球击杀（{@link #kill(World)}），与原版一致。
  *
- * <p><b>数值来源</b>：本工作区没有反汇编源，无法核对具体行号与常量，
- * 因此行走速度/重力一律沿用 {@link Tuning} 里已被自测锁定的敌人常量
+ * <p><b>数值来源</b>：{@code tools/ref/smbdis.asm} 在本地可查——对象号
+ * {@code Spiny = $12}（asm:612），不可踩来自 {@code HandlePlayerEnemyCollision}
+ * 的 {@code cmp #Spiny} 直接走伤害分支（asm:11441-11442），边缘转身见 asm:11691-11692，
+ * 蛋态（state $05）见 asm:12516/12562，由 {@code LakituAndSpinyHandler}（asm:8276）
+ * 的 {@code CreateSpiny}（asm:8311）投放。但本作<b>尚未逐条核对这些例程里的具体数值</b>：
+ * 行走速度/重力沿用 {@link Tuning} 里已被自测锁定的敌人常量
  * （{@code ENEMY_WALK_SPEED}/{@code ENEMY_GRAVITY}/{@code ENEMY_MAX_FALL_SPEED}），
- * 保证与 Goomba/Koopa 同一套物理口径，而不是另造一套无法复核的数字。
+ * 与 Goomba/Koopa 同一套物理口径，而非从 asm 表里搬来的原版真值。
  */
 public final class Spiny implements Enemy {
 

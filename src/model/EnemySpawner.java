@@ -71,11 +71,19 @@ public final class EnemySpawner {
     /**
      * Blooper 乌贼（{@code $07}）：水下关（2-2、7-2）主力，见 {@link Blooper}。
      *
-     * <p>本工作区无 SMB 反汇编源，此对象号沿用既有缺口清单的记录，未再核对 asm 标签。
+     * <p>对象号已对 asm 核准（asm:602 {@code Bloober = $07}，注意原版标签拼作
+     * {@code Bloober} 而非 {@code Blooper}）。行为本身也已按 asm:9469
+     * {@code MoveBloober} 逐条复刻，详见 {@link Blooper}。
      */
     public static final int BLOOPER = 0x07;
 
-    /** 锤子兄弟 {@code $05}：见 {@link HammerBro}。对象号沿用既有缺口清单记录，未核对 asm 标签。 */
+    /**
+     * 锤子兄弟 {@code $05}：见 {@link HammerBro}。
+     *
+     * <p>对象号已对 asm 核准（asm:600 {@code HammerBro = $05}），分派走
+     * asm:9092 的 {@code ProcHammerBro}（例程本体 asm:9214）。该例程内的
+     * 跳跃/投掷节奏常量本作尚未逐条核对，仍是项目给定值。
+     */
     public static final int HAMMER_BRO = 0x05;
 
     /** 食人花 {@code $0d}（asm:607 {@code PiranhaPlant = $0d}）。不走对象流，由管位生成。 */
