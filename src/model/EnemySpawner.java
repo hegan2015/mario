@@ -149,6 +149,17 @@ public final class EnemySpawner {
     /** 库巴 {@code $2d}：城堡关 BOSS，见 {@link Bowser}。 */
     public static final int BOWSER = 0x2d;
 
+    /**
+     * 大型升降平台（向上）：asm:8113 {@code dc.w LargeLiftUp}，实现体 asm:8945。
+     *
+     * <p>1-2 终点前那一段的「电梯」就是它和 {@link #LARGE_LIFT_DOWN}，数据见
+     * {@code LevelData.ENEMY[28]}（{@code E_UndergroundArea1}，asm:4727-4735）。
+     */
+    public static final int LARGE_LIFT_UP = 0x26;
+
+    /** 大型升降平台（向下）：asm:8114 {@code dc.w LargeLiftDown}，实现体 asm:8949。 */
+    public static final int LARGE_LIFT_DOWN = 0x27;
+
     /** 成组敌人的组码下界（asm:7984 {@code cmp #$37}）。 */
     private static final int GROUP_ID_MIN = 0x37;
     /** 成组敌人的组码上界（不含，asm:7986 {@code cmp #$3f}）。 */

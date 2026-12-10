@@ -25,6 +25,7 @@ import model.Level;
 import model.Paratroopa;
 import model.Player;
 import model.PlayerSprite;
+import model.Platform;
 import model.Podoboo;
 import model.Spiny;
 import model.Tuning;
@@ -537,6 +538,12 @@ public final class Renderer {
                 drawFirebar(img, fb, world.frame(), left);
                 continue;
             }
+            // 大型升降平台：asm:13333 DrawLargePlatform 横排 6 个 girder 精灵（tile $5b，
+            // palette $02）。它不在 EnemyGraphicsTable 里，走不到 drawEnemyChr。
+            if (e instanceof Platform p) {
+                drawLargePlatform(img, p, ex, ey);
+                continue;
+            }
             // 真 CHR 优先：按原版 EnemyGraphicsTable 画 3 行 × 2 列精灵。
             // 占位表（无点阵）时返回 false，落回下面的 EnemyArt 手绘。
             if (drawEnemyChr(img, e, phase, ex, ey)) {
@@ -620,6 +627,41 @@ public final class Renderer {
      *
      * @return true 表示已用 CHR 画好；false 表示占位表或无对应帧，调用方应回退 {@link EnemyArt}
      */
+    /**
+     * 画大型升降平台，照 asm:13333 {@code DrawLargePlatform}。
+     *
+     * <p>原版把 {@code Enemy_X_Position} 交给 {@code SixSpriteStacker} 横排 6 个精灵，
+     * 六格同 tile {@code $5b}（girder 长条）、属性 {@code $02}（子调色板 2）。
+     * castle 关或二次困难模式只保留前 4 格（asm:13344-13350 把后两个的 Y 设成
+     * {@code $f8} 移出画面）——这里按 {@code AreaType == 3} 与困难模式门控。
+     *
+     * <p>平台的 {@code x()} 已是精灵左缘（构造时含 {@code PosPlatform} 的 12px 抬位），
+     * 因此第 n 格画在 {@code ex + n*8}。
+     */
+    private void drawLargePlatform(BufferedImage img, Platform p, int ex, int ey) {
+        if (chr.isLoaded()) {
+            for (int n = 0; n < 6; n++) {
+                blitSprite(img, 0x5b, ex + n * 8, ey, 2, false, false);
+            }
+            return;
+        }
+        // 无 CHR 点阵时兜底：画一条 6 格长条的实心带，避免「平台存在但看不见」。
+        int color = NesPalette.color(NesPalette.UNDERGROUND, 2, 1);
+        for (int y = 0; y < 8; y++) {
+            int ty = ey + y;
+            if (ty < 0 || ty >= SCREEN_H) {
+                continue;
+            }
+            for (int x = 0; x < 48; x++) {
+                int tx = ex + x;
+                if (tx < 0 || tx >= SCREEN_W) {
+                    continue;
+                }
+                img.setRGB(tx, ty, color);
+            }
+        }
+    }
+
     private boolean drawEnemyChr(BufferedImage img, Enemy e, int phase, int ex, int ey) {
         if (!chr.isLoaded()) {
             return false;

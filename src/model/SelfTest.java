@@ -4469,7 +4469,11 @@ public final class SelfTest {
 
     static {
         for (int id = 0x20; id <= 0x36; id++) {
-            if (id != 0x2d) {          // 库巴 $2d 夹在「特殊对象」区间里，但它是敌人
+            // $2d 库巴夹在「特殊对象」区间里，但它是敌人。
+            // $26/$27 LargeLiftUp/Down 是终点前的单向升降台（asm:10975 MoveLargeLiftPlat），
+            // 由 Platform 承载而非 Enemy；既然已经实现，就不能再挂在「忽略清单」里，
+            // 否则第 3b 步会把它们误判成「非敌人对象」而漏掉缺口。
+            if (id != 0x2d && id != 0x26 && id != 0x27) {
                 NON_ENEMY_OBJECT_IDS.add(id);
             }
         }
@@ -4935,6 +4939,7 @@ public final class SelfTest {
                         0x00, 0x02, 0x03, 0x05, 0x06, 0x07, 0x0a, 0x0b, 0x0c, 0x0e, 0x0f,
                         0x10, 0x11,
                         0x1b, 0x1c, 0x1d, 0x1e, 0x1f,        // 火焰棒：短 4 档 + 长
+                        0x26, 0x27,                            // LargeLift：终点前单向升降台（Platform）
                         0x2d));
         Asserts.that("createEnemy 已实现的敌人号 = 对照表（新增敌人要记得同步）",
                 implemented.equals(expectedImplemented),
