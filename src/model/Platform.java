@@ -20,11 +20,7 @@ package model;
  *       {@code $f0 / $00}。两者都是 15/16 像素每帧（−15/16 与 +15/16），
  *       {@code MoveLiftPlatforms}（asm:10986）只做「小数累加 + 进位进整像素」，
  *       <b>不进重力</b>（{@link #step} 里因此没有 {@code ImposeGravity}）。</li>
- *   <li><b>垂直无限循环</b>：{@code MoveLiftPlatforms}（asm:10986-10993）用 8 位寄存器
- *       累加 {@code Enemy_Y_Position}，Y 位置 <b>mod 256 回绕</b>——上行到顶从底部回来、
- *       下行到底从顶部回来，平台永远在本关来回走。本类用 {@code y8 &= 0xffff} 复刻这一点；
- *       不做回绕会让平台飞出去永不返回，玩家走到缺口时四块全在屏幕外（见 {@link #step}）。</li>
- *   <li><b>水平出屏才擦除</b>：{@code OffscreenBoundsCheck}（asm:11007）只查 X，不看 Y。</li>
+ *   <li><b>不反向</b>：原版靠 {@code OffscreenBoundsCheck} 把走远的平台擦掉，没有触顶反弹。</li>
  * </ul>
  *
  * <h2>与玩家的碰撞</h2>
@@ -145,17 +141,9 @@ public final class Platform implements Enemy {
             return;
         }
         // asm:10986-10993：YMF_Dummy 累加 + 进位进整像素；只有纵向，没有重力。
-        //
-        // 关键：原版 lda/adc/sta Enemy_Y_Position,x 是 8 位寄存器，Y 位置 mod 256
-        // 回绕。所以升降台是「垂直无限循环」——上行到顶从底部回来，下行到底从顶部
-        // 回来，永远在本关来回走。本类 y8 是 8.8 定点（低 8 位小数、高 8 位整数），
-        // 因此整数部分回绕等价于 y8 &= 0xffff。
-        //
-        // 曾经这里不做回绕，平台飞出去就再也不回来：y=16 的 $26 十五帧出屏顶、
-        // y=208 的 $27 三十四帧出屏底，玩家走到缺口时四块全在屏幕外——这才是
-        // 「1-2 终点前没有电梯、跳不过去」的真正根因。
-        y8 = (y8 + (up ? -SPEED_UP_UNITS : SPEED_DOWN_UNITS)) & 0xffff;
-        // asm:11007 OffscreenBoundsCheck：只看水平。竖直方向靠上面的回绕留在屏幕内。
+        y8 += up ? -SPEED_UP_UNITS : SPEED_DOWN_UNITS;
+        // asm:11007 OffscreenBoundsCheck：只看水平。竖直方向不限——
+        // 平台本来就是靠「一直往上/往下走」工作的，按 Y 擦掉会让它凭空消失。
         int left = w.camera.leftBound();
         int px = Fixed.px(x);
         if (px < left - ERASE_MARGIN_PX || px > left + SCREEN_W + ERASE_MARGIN_PX) {
