@@ -1678,10 +1678,6 @@ public class World {
             case EnemySpawner.LAKITU -> new Lakitu(px, s.y);
             // 锤子兄弟：地面行动、周期投锤、可踩（1000 分）。
             case EnemySpawner.HAMMER_BRO -> new HammerBro(px, s.y);
-            // 大型升降平台：1-2 终点前那段「电梯」，asm:8945/8949 LargeLiftUp/Down。
-            // 此前缺这两条分支，$26/$27 落到 default 被静默丢弃，故该处没有电梯。
-            case EnemySpawner.LARGE_LIFT_UP -> new Platform(px, s.y, true);
-            case EnemySpawner.LARGE_LIFT_DOWN -> new Platform(px, s.y, false);
             default -> null;
         };
     }
