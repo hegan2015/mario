@@ -25,6 +25,7 @@ import model.Level;
 import model.Paratroopa;
 import model.Player;
 import model.PlayerSprite;
+import model.Platform;
 import model.Podoboo;
 import model.Spiny;
 import model.Tuning;
@@ -596,6 +597,10 @@ public final class Renderer {
                 // 刺猬：走真实 CHR（$24/$2a 两帧）。
                 blit(img, EnemyArt.spiny(), EnemyArt.W, 16, ex, ey,
                         EnemyArt.SPINY_PALETTE);
+            } else if (e instanceof Platform) {
+                // 升降台：48x13 台面，左上角贴 topY（y() 已按 Fixed 定点给出）。
+                blit(img, EnemyArt.platform(), EnemyArt.PLATFORM_W, EnemyArt.PLATFORM_H,
+                        ex, ey, EnemyArt.PLATFORM_PALETTE);
             } else if (e instanceof CheepCheep c) {
                 // 青鱼：与真 CHR 同为 16x16 两帧，鱼身压在点阵下半部（对应 $48 首行空块）。
                 blit(img, EnemyArt.cheepCheep(phase), EnemyArt.W, 16, ex, ey,

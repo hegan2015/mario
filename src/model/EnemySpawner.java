@@ -92,6 +92,18 @@ public final class EnemySpawner {
     /** 刺猬 Spiny {@code $12}（asm:612 {@code Spiny = $12}），由 Lakitu 投放。 */
     public static final int SPINY = 0x12;
 
+    /**
+     * 上行大升降台 {@code $26}（asm:8113 {@code dc.w LargeLiftUp}）。
+     *
+     * <p>它是<b>敌人对象</b>而非区域装饰：走对象流投放、占 {@code MAX_SLOTS} 槽位、
+     * 每帧经 asm:9166 的 {@code MoveLargeLiftPlat} 竖直移动。1-2 终点前那四块台子
+     * 就是 {@code $26}/{@code $27} 各两块（对象流末尾，worldX 2224 / 2464）。
+     */
+    public static final int LARGE_LIFT_UP = 0x26;
+
+    /** 下行大升降台 {@code $27}（asm:8114 {@code dc.w LargeLiftDown}）。 */
+    public static final int LARGE_LIFT_DOWN = 0x27;
+
     /** 云龟 Lakitu（对象号 $11）：空中飞行，投放 Spiny。 */
     public static final int LAKITU = 0x11;
 

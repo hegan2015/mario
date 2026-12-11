@@ -103,6 +103,12 @@ public final class EnemyArt {
     /** 乌贼占位点阵（16×16，与碰撞盒同尺寸）。 */
     public static final int BLOOPER_PALETTE = 4;
 
+    /** 大升降台台面（原版 $26/$27 LargeLift）尺寸，asm:12774 包围盒 $30 x $0d。 */
+    public static final int PLATFORM_W = 0x30;
+    public static final int PLATFORM_H = 0x0d;
+    /** 台面配色：与敌人体同用精灵子调色板 4。 */
+    public static final int PLATFORM_PALETTE = 4;
+
     /**
      * 灰青鱼 {@code $0a} 的子调色板：asm:13605 {@code EnemyAttributeData} 该位是 {@code $01}，
      * 精灵子调色板 = 4 + 1 = 5（与绿龟同组的灰/白/深灰）。
@@ -360,6 +366,7 @@ public final class EnemyArt {
         ".....333333.....",
     };
 
+    private static final int[] P_PLATFORM = buildPlatform();
     private static final int[] P_GOOMBA_A = decode(GOOMBA_A, W, GOOMBA_H, "Goomba 帧 A");
     private static final int[] P_GOOMBA_B = decode(GOOMBA_B, W, GOOMBA_H, "Goomba 帧 B");
     private static final int[] P_CHEEP_A = decode(CHEEP_A, W, 16, "青鱼 帧 A");
@@ -737,6 +744,11 @@ public final class EnemyArt {
         return P_BULLET;
     }
 
+    /** 大升降台台面（{@code $26}/{@code $27}）：48x13 的一整块平台。 */
+    public static int[] platform() {
+        return P_PLATFORM.clone();
+    }
+
     private static int[] buildHammerBro() {
         int w = W;
         int h = HAMMER_BRO_H;
@@ -879,6 +891,16 @@ public final class EnemyArt {
         rect(px, w, 2, 1, 4, 2, 2);        // 焰心
         rect(px, w, 1, 3, 6, 3, 1);        // 焰身
         rect(px, w, 2, 6, 4, 1, 3);        // 焰尾
+        return px;
+    }
+
+    private static int[] buildPlatform() {
+        int w = PLATFORM_W;
+        int h = PLATFORM_H;
+        int[] px = new int[w * h];
+        rect(px, w, 0, 0, w, 1, 2);            // 顶面高光
+        rect(px, w, 0, 1, w, h - 3, 1);        // 台身
+        rect(px, w, 0, h - 2, w, 2, 3);        // 底面阴影
         return px;
     }
 

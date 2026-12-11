@@ -50,6 +50,7 @@ public final class SelfTest {
         waterSurfaceClamp();
         blooper();
         cheepCheep();
+        platform();
         frenzy();
         vine();
         warpZone();
@@ -4416,7 +4417,8 @@ public final class SelfTest {
      * asm:597-622 的 {@code Enemy_ID} 全表 + 只以裸值出现在关卡数据里的号。
      *
      * <p>第二字节低 6 位落在 {@code $2e-$36} 是特殊对象（道具、旗、炮台…），不算敌人；
-     * {@code $20-$2c} 是平台/升降台，也不算敌人（清单见 {@link #NON_ENEMY_OBJECT_IDS}）。
+     * {@code $20-$2c} 大多是平台/升降台，也不算敌人（清单见 {@link #NON_ENEMY_OBJECT_IDS}），
+     * 但其中的 {@code $26}/{@code $27} 大升降台已在原版本就走敌人槽位、本作亦已实现，故算敌人。
      *
      * <p><b>{@code $1b-$1f} 是敌人</b>：原版常量表里没有它们（数据流直接写裸值），
      * 但 asm:8101-8105 的初始化跳转表把它们指向 {@code InitShortFirebar}/{@code InitLongFirebar}。
@@ -4453,6 +4455,8 @@ public final class SelfTest {
         ENEMY_ID_NAMES.put(0x1d, "ShortFirebar3");
         ENEMY_ID_NAMES.put(0x1e, "ShortFirebar4");
         ENEMY_ID_NAMES.put(0x1f, "LongFirebar");
+        ENEMY_ID_NAMES.put(0x26, "LargeLiftUp");
+        ENEMY_ID_NAMES.put(0x27, "LargeLiftDown");
         ENEMY_ID_NAMES.put(0x2d, "Bowser");
     }
 
@@ -4463,13 +4467,17 @@ public final class SelfTest {
      * <p>依据 asm:8106-8123 的 {@code InitEnemyRoutines} 第三、四段跳转表
      * （{@code InitBalPlatform}/{@code InitVertPlatform}/{@code LargeLiftUp}… /
      * {@code PwrUpJmp}/{@code Setup_Vine}/{@code InitRetainerObj}）。
-     * 例外是 {@code $2d}——它是库巴，算敌人。
+     * 例外是 {@code $2d}（库巴）与 {@code $26}/{@code $27}（大升降台）：它们虽排在
+     * 特殊对象区间里，但本作已实现为敌人对象，故<b>不</b>算「非敌人」。
      */
     private static final java.util.Set<Integer> NON_ENEMY_OBJECT_IDS = new java.util.TreeSet<>();
 
     static {
         for (int id = 0x20; id <= 0x36; id++) {
-            if (id != 0x2d) {          // 库巴 $2d 夹在「特殊对象」区间里，但它是敌人
+            // 库巴 $2d 夹在「特殊对象」区间里，但它是敌人；
+            // $26/$27 大升降台同样在原版走敌人槽位（asm:9166-9167 指向 MoveLargeLiftPlat），
+            // 本作也已实现为 {@link Platform}，故不再算「非敌人」。
+            if (id != 0x2d && id != 0x26 && id != 0x27) {
                 NON_ENEMY_OBJECT_IDS.add(id);
             }
         }
@@ -4935,6 +4943,7 @@ public final class SelfTest {
                         0x00, 0x02, 0x03, 0x05, 0x06, 0x07, 0x0a, 0x0b, 0x0c, 0x0e, 0x0f,
                         0x10, 0x11,
                         0x1b, 0x1c, 0x1d, 0x1e, 0x1f,        // 火焰棒：短 4 档 + 长
+                        0x26, 0x27,                            // 大升降台：上行/下行
                         0x2d));
         Asserts.that("createEnemy 已实现的敌人号 = 对照表（新增敌人要记得同步）",
                 implemented.equals(expectedImplemented),
@@ -4976,7 +4985,8 @@ public final class SelfTest {
         // 3. 出现但未实现 = 已知缺口清单，必须一字不差
         //    「已实现」= createEnemy 能造出来的 + 由 spawnDueEnemies/spawnPiranhaPlants
         //    单独处理的两类（$0d 食人花、$15 库巴火）＋「本来就不是敌人」的对象号
-        //    （$20-$2c 平台、$2e-$36 道具/旗/炮台，见 NON_ENEMY_OBJECT_IDS）。
+        //    （$20-$2c 平台、$2e-$36 道具/旗/炮台，见 NON_ENEMY_OBJECT_IDS；
+        //     其中 $26/$27 大升降台已实现为敌人，不在该清单里）。
         java.util.Set<Integer> implementedAnywhere = new java.util.TreeSet<>(implemented);
         implementedAnywhere.addAll(handledOutsideCreateEnemy);
         java.util.Set<Integer> missing = new java.util.TreeSet<>(census.keySet());
@@ -6253,6 +6263,185 @@ public final class SelfTest {
         CheepCheep killed = new CheepCheep(96 * Fixed.PIXEL, 100, CheepCheep.Kind.RED);
         killed.kill(w);
         Asserts.that("被火球击碎后消失", !killed.alive(), "alive=true");
+    }
+
+    /**
+     * 大升降台（{@code $26} LargeLiftUp / {@code $27} LargeLiftDown）。
+     *
+     * <p>它是**敌人对象**（asm:9166-9167 都指向 {@code MoveLargeLiftPlat}），本作放在
+     * {@code enemies} 里走对象流、占 {@code MAX_SLOTS} 槽位。这段行为几乎没有原始测试，
+     * 于是漏过一个只有真玩才暴露的 bug：**站在台上按 A 跳不起来**。
+     *
+     * <p>根因：跳跃判定读的是 {@code Player_State} 而不是 {@code phys}
+     * （{@code Player.java:497} {@code if (playerState != STATE_GROUND) return}），
+     * 而平台不是瓦片、{@code checkFeet} 永远不会为它调 {@code land()}，所以玩家在台上
+     * 时状态一直停在 {@code STATE_FALL}；只写 {@code phys = GROUND} 不足以让 A 键生效。
+     * 修法是 {@link World#stepPlatformStand()} 里同时置 {@code playerState = STATE_GROUND}。
+     */
+    private static void platform() {
+        System.out.println("[Enemy] 大升降台（$26/$27 LargeLift）");
+
+        // ① 对象号与战斗属性：$26 上行 / $27 下行，不伤人、踩不得。
+        Platform up = new Platform(0, 100, true);
+        Platform down = new Platform(0, 100, false);
+        Asserts.eq("$26 上行台的 id", up.id(), EnemySpawner.LARGE_LIFT_UP);
+        Asserts.eq("$27 下行台的 id", down.id(), EnemySpawner.LARGE_LIFT_DOWN);
+        Asserts.that("台子踩不得（踩上去是站住，不是压扁）", !up.stompable(), "stompable=true");
+        Asserts.that("台子不伤人（overlapsPlayer 恒 false）",
+                !up.overlapsPlayer(0, 0, 16, 32), "返回了 true");
+
+        // ② 竖直移动照 asm:10983-10994：dummy 进位决定本帧是否多走 1px，
+        //    Y 是 8 位存回，所以 mod 256 回绕——台子永远在屏内循环，不会「飞走不回来」。
+        World w = podobooWorld();
+        Platform lift = new Platform(0x08 * Fixed.PIXEL, 200, true);
+        w.enemies.clear();
+        w.enemies.add(lift);
+        int y0 = lift.topY();
+        for (int f = 0; f < 16; f++) {
+            lift.step(w);
+        }
+        // 上行台 16 帧净走 15px（MoveForce=$10 的进位每 16 帧才补 1px）。
+        Asserts.eq("上行台 16 帧净减 15px（$10 进位）", y0 - lift.topY(), 15);
+
+        // 一口气跑 300 帧：Y 必须始终落在 0..255 且真的回绕过（不能是单向增长）。
+        int minY = 999;
+        int maxY = -1;
+        boolean wrapped = false;
+        int prevY = lift.topY();
+        for (int f = 0; f < 300; f++) {
+            lift.step(w);
+            int y = lift.topY();
+            if (y < 0 || y > 255) {
+                wrapped = false;
+                break;
+            }
+            if (prevY < 128 && y > 128) {
+                wrapped = true;                 // 升出屏顶（0 再减 1 → 8 位回绕到 255）
+            }
+            minY = Math.min(minY, y);
+            maxY = Math.max(maxY, y);
+            prevY = y;
+        }
+        Asserts.that("台子 Y 始终落在 0..255（8 位 sta 的后果）",
+                minY >= 0 && maxY <= 255, "minY=" + minY + " maxY=" + maxY);
+        Asserts.that("台子升出屏顶后从底部回绕（不会飞走不回来）", wrapped, "300 帧内没回绕");
+
+        // ③ timerControl 非零时整帧冻结（asm:10984 `bne ExLiftP`）。
+        World wf = podobooWorld();
+        Platform frozen = new Platform(0x08 * Fixed.PIXEL, 150, true);
+        wf.enemies.clear();
+        wf.enemies.add(frozen);
+        wf.timerControl = 1;
+        int beforeFreeze = frozen.topY();
+        for (int f = 0; f < 20; f++) {
+            frozen.step(wf);
+        }
+        Asserts.eq("timerControl!=0 时台子冻结", frozen.topY(), beforeFreeze);
+        wf.timerControl = 0;
+
+        // ④ 玩家能站上台面：脚底对齐台面、进入地面态（单向吸附）。
+        World ws = podobooWorld();
+        ws.enemies.clear();
+        Platform stand = new Platform(Fixed.of(128, 0), 150, true);   // 第 8 列的台面
+        ws.enemies.add(stand);
+        ws.player.y = 0;
+        int playerH = ws.player.boxBottom();
+        ws.player.x = Fixed.of(136, 0);
+        // 脚底摆到台面上方 4px、正在下落
+        ws.player.y = Fixed.of(stand.topY() - 4 - playerH, 0);
+        ws.player.vy = 1;
+        ws.player.vyFraction = 0;
+        ws.player.phys = Player.Phys.FALL;
+        for (int f = 0; f < 30; f++) {
+            ws.player.life = Player.Life.ALIVE;
+            ws.step(Input.NONE);
+        }
+        Asserts.that("玩家脚底贴住台面（容差 2px）",
+                Math.abs(ws.player.boxBottom() - stand.topY()) <= 2,
+                "脚底=" + ws.player.boxBottom() + " 台面=" + stand.topY());
+        Asserts.eq("站台后进入地面态 Player_State", ws.player.playerState, Player.STATE_GROUND);
+
+        // ⑤ **站在台上按 A 必须能跳**（这个 bug 的回归闸门）。
+        //    判定不能只看 y 变小——上行台本身就在带人上升，会掩盖「根本没起跳」。
+        //    必须看 vy<0 与状态切到跳跃态。
+        Input jumpIn = new Input(false, false, false, false, false, true);
+        ws.player.life = Player.Life.ALIVE;
+        int vyBefore = ws.player.vy;
+        ws.step(jumpIn);
+        Asserts.eq("台上起跳前 vy=0", vyBefore, 0);
+        Asserts.that("台上按 A 真的起跳（vy<0）", ws.player.vy < 0,
+                "vy=" + ws.player.vy + "（0 说明玩家物理段把起跳拦掉了）");
+        Asserts.eq("台上起跳切到跳跃态 Player_State", ws.player.playerState, Player.STATE_JUMP);
+
+        // 持跳数帧后脚底应真的离开台面（不是被平台一直顶着往上走）。
+        boolean separated = false;
+        for (int f = 0; f < 8; f++) {
+            ws.player.life = Player.Life.ALIVE;
+            ws.step(jumpIn);
+            if (ws.player.boxBottom() < stand.topY() - 3) {
+                separated = true;
+            }
+        }
+        Asserts.that("持跳后脚底离开台面（真跳起来而不是被顶着）", separated,
+                "脚底=" + ws.player.boxBottom() + " 台面=" + stand.topY());
+
+        // ⑥ 走出台面边缘必须正常下落（不能被 STATE_GROUND 粘在台上）。
+        World ww = podobooWorld();
+        ww.enemies.clear();
+        Platform edge = new Platform(0x08 * Fixed.PIXEL, 150, true);
+        ww.enemies.add(edge);
+        ww.player.y = 0;
+        int h2 = ww.player.boxBottom();
+        ww.player.x = Fixed.of(0x08 * 16 - 4, 0);
+        ww.player.y = Fixed.of(edge.topY() - h2, 0);
+        ww.player.vy = 0;
+        ww.player.phys = Player.Phys.FALL;
+        for (int f = 0; f < 10; f++) {
+            ww.player.life = Player.Life.ALIVE;
+            ww.step(Input.NONE);
+        }
+        Input walkRight = new Input(false, true, false, false, false, false);
+        boolean fellOff = false;
+        for (int f = 0; f < 120; f++) {
+            ww.player.life = Player.Life.ALIVE;
+            ww.step(walkRight);
+            if (ww.player.boxBottom() > edge.topY() + 8) {
+                fellOff = true;
+                break;
+            }
+        }
+        Asserts.that("走出台面边缘后正常下落（没被地面态粘住）", fellOff,
+                "脚底=" + ww.player.boxBottom() + " 台面=" + edge.topY());
+
+        // ⑦ 出屏回收（asm:11007 OffscreenBoundsCheck → EraseEnemyObject）。
+        //    缺了它，出屏敌人永久占槽，对象流会彻底停摆——1-2 流末的 4 块台子就永远不投放。
+        World we = podobooWorld();
+        we.enemies.clear();
+        int leftBound = we.camera.leftBound();
+        Platform inside = new Platform((leftBound + 40) * Fixed.PIXEL, 100, true);
+        Platform farLeft = new Platform((leftBound - 200) * Fixed.PIXEL, 100, true);
+        Platform farRight = new Platform((leftBound + 400) * Fixed.PIXEL, 100, true);
+        we.enemies.add(inside);
+        we.enemies.add(farLeft);
+        we.enemies.add(farRight);
+        we.eraseOffscreenEnemies();
+        Asserts.that("屏内台子保留", we.enemies.contains(inside), "被误擦");
+        Asserts.that("太靠左的台子被擦掉（释放槽位）", !we.enemies.contains(farLeft), "没擦");
+        Asserts.that("太靠右的台子被擦掉（释放槽位）", !we.enemies.contains(farRight), "没擦");
+
+        // 飞青鱼是唯一整条豁免的（asm:11010-11011）。
+        // 用同一个「屏外」判据做对照：同位置的游泳青鱼会被擦，飞鱼不会。
+        World wc = podobooWorld();
+        wc.enemies.clear();
+        CheepCheep swim = new CheepCheep(Fixed.of(136, 0), 100, CheepCheep.Kind.GREY, 0);
+        CheepCheep fly = CheepCheep.flying(wc);
+        Asserts.that("飞青鱼能生成（对照组前提）", fly != null, "flying() 返回 null");
+        if (fly != null) {
+            Asserts.that("同屏外位置的游泳青鱼会被擦",
+                    wc.shouldEraseOffscreen(swim, 0, 0, 72, 16), "游泳鱼没被擦");
+            Asserts.that("飞青鱼出屏不擦（asm:11010 整条跳过）",
+                    !wc.shouldEraseOffscreen(fly, 0, 0, 72, 16), "被误擦");
+        }
     }
 
     /**

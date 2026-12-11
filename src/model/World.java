@@ -229,6 +229,15 @@ public class World {
     static final int PLAYER_ENTRANCE_RISE_LIMIT = 0x91;
 
     /**
+     * 站立吸附的竖直容差（像素），见 {@link #stepPlatformStand()}。
+     *
+     * <p>升降台每帧净走 {@code 15/16} 像素（asm:10983-10994），玩家下落上限 4 像素/帧
+     * （{@link Tuning#MAX_FALL_SPEED}），取 8 保证「脚底跨过台面」的那一帧一定被判到，
+     * 又不会把台面上方半屏的玩家吸过来。
+     */
+    static final int PLATFORM_STAND_TOLERANCE = 8;
+
+    /**
      * 传输区管道按玩家 X 选目标世界，asm:1683 {@code WarpZoneNumbers}。
      *
      * <p>三项各占 4 字节：左管 / 中管 / 右管 / 填充。值要减一才是 0 基世界号。
@@ -1187,6 +1196,10 @@ public class World {
         //    判完玩家碰撞才执行 EnemyMovementSubs。若先移动再判，接触点会早一帧
         //    （ROM 实测：1-1 一直按右的第二次死亡，本作在原版前 1 帧判死，停点 295 vs 297）。
         stepEnemyCollision();
+        // 6.1 升降台托住玩家（asm:10976-10977 ChkYPCollision -> asm:10742 PositionPlayerOnVPlat）。
+        //     排在 stepEnemyCollision 之后：平台不参与伤害判定（overlapsPlayer 恒 false），
+        //     只按「脚底落在台面上沿」吸附。
+        stepPlatformStand();
         // 5. 敌人逐只推进（各自计时器）
         stepEnemies();
         // 5.5 敌人×敌人碰撞（asm:11547 EnemiesCollision）：滑行壳撞死别的敌人 / 普通敌人互撞掉头。
@@ -1519,12 +1532,129 @@ public class World {
             }
         }
         enemies.removeIf(e -> !e.alive());
+        // 出屏回收，照 asm:11007 OffscreenBoundsCheck → asm:9174 EraseEnemyObject。
+        // 原版每个敌人每帧走完移动（asm:9081 `SkipMove: jmp OffscreenBoundsCheck`，
+        // 注意 TimerControl 冻结移动时也照跑）都要查一次横向位置，太靠左或太靠右
+        // 就清空 Enemy_Flag,x —— 那一步的本质是**释放敌人槽**。
+        //
+        // 本工程此前整条缺失（原注释写「同屏敌人本就都在相机附近」），后果不是
+        // 「敌人多留一会儿」而是**对象流彻底停摆**：出屏敌人永久占着
+        // EnemySpawner.MAX_SLOTS 个槽，spawnDueEnemies 读到槽位满就不再消耗对象流。
+        // 1-2 终点前四块升降台（$26/$27）恰好排在对象流末尾，worldX 2224/2464，
+        // 而相机推到那里时 5 个槽已被身后出屏的 Goomba/Koopa 占死（实测帧 1674、
+        // 左界 1969：占槽 5 = MAX_SLOTS、平台 0），于是玩家看到的是
+        // 「缺口没有电梯、跳不过去」。
+        eraseOffscreenEnemies();
         if (!pendingEnemies.isEmpty()) {
             enemies.addAll(pendingEnemies);
             pendingEnemies.clear();
         }
         stepBowserFlames();
         stepHammers();
+    }
+
+    /**
+     * 出屏回收，照 asm:11007-11051 {@code OffscreenBoundsCheck} → asm:9174 {@code EraseEnemyObject}。
+     *
+     * <p>原版对每个敌人每帧算一对阈值（asm:11009-11032）：
+     * <pre>
+     *   左界 = ScreenLeft_X_Pos  - $48(72)   锤子兄弟/食人花改用 -$38(56)，即 left-16
+     *   右界 = ScreenRight_X_Pos + $48(72)
+     * </pre>
+     * 敌人 {@code Enemy_PageLoc:Enemy_X_Position} 落在区间外就 {@code jsr EraseEnemyObject}
+     * 清空 {@code Enemy_Flag,x}——本质是<b>释放敌人槽</b>，让后续投放能继续读对象流。
+     *
+     * <p>豁免照原版逐条搬：飞青鱼（asm:11010-11011）整条跳过；太靠右时
+     * 锤子兄弟（{@code Enemy_State} 判等）、食人花、旗杆旗、星旗、跳跃弹簧不擦
+     * （asm:11043-11050）。
+     *
+     * <p>只从 {@link #enemies} 里移除、不碰别的容器：本帧死亡观感与
+     * 原版「清空槽位后当帧就画不出来」等价。
+     */
+    void eraseOffscreenEnemies() {
+        int leftBound = camera.leftBound();
+        int screenRight = leftBound + 255;   // asm:5463-5471 GetScreenPosition
+        final int margin = 72;               // asm:11012/11021 的 $48
+        final int nearLeft = 16;             // asm:11015 $38，即 left-72+56 = left-16
+
+        enemies.removeIf(e -> shouldEraseOffscreen(e, leftBound, screenRight, margin, nearLeft));
+    }
+
+    /**
+     * 单个敌人是否该按 asm:11007 擦掉。语义与阈值见 {@link #eraseOffscreenEnemies()}。
+     *
+     * <p>包内可见以便 {@code SelfTest} 直接断言边界两侧，不必造出真实关卡再跑。
+     *
+     * <p><b>两处已知省略</b>（都不会让结果变错，只会让某些对象多留一会儿）：
+     * <ul>
+     *   <li>asm:11043-11045 的「{@code Enemy_State} 等于 {@code $05}（刺猬蛋状态）不擦」——
+     *       本工程不复刻 {@code Enemy_State} 字节，而刺猬蛋在太靠右时被擦并不影响观感；</li>
+     *   <li>旗杆旗/星旗/跳跃弹簧的豁免——这三类在本工程不是 {@link Enemy}，
+     *       从不进入 {@code enemies}，无从擦起。</li>
+     * </ul>
+     */
+    boolean shouldEraseOffscreen(Enemy e, int leftBound, int screenRight, int margin, int nearLeft) {
+        int id = e.id();
+        if (id == EnemySpawner.FLYING_CHEEP) {
+            return false;                                  // asm:11010-11011
+        }
+        boolean nearEdged = id == EnemySpawner.HAMMER_BRO || id == EnemySpawner.PIRANHA_PLANT;
+        int px = Fixed.px(e.x());
+        int leftLimit = nearEdged ? leftBound - nearLeft : leftBound - margin;
+        if (px < leftLimit) {
+            return true;                                   // TooFar（左侧）
+        }
+        if (px <= screenRight + margin) {
+            return false;                                  // ExScrnBd：还在屏内
+        }
+        return !nearEdged;                                 // 太靠右：锤子兄弟/食人花不擦
+    }
+
+    /**
+     * 升降台托住玩家，照 asm:10976-10977 {@code ChkYPCollision} -> asm:10742
+     * {@code PositionPlayerOnVPlat}。
+     *
+     * <p>原版把这件事写在 {@code PlatformCollisionFlag} 里：玩家x敌人碰撞那一步
+     * 先记下「落在哪块台的哪一格」，紧接着平台自己的移动例程把玩家按台面重新摆位。
+     * 本作平台不进伤害/踩踏判定（{@link Platform#overlapsPlayer} 恒 false），
+     * 因此单独一步、只做「脚底贴台面 + 单向穿过」两件事。
+     *
+     * <p><b>单向</b>：只在玩家不再上升（{@code vy >= 0}）时吸附；容差照台面高度
+     * $0d（13px）取一半以上，够覆盖一帧 4px 的下落速度。
+     */
+    void stepPlatformStand() {
+        if (player.life != Player.Life.ALIVE || player.vy < 0) {
+            return;
+        }
+        int pL = player.boxLeft();
+        int pR = player.boxRight();
+        int pB = player.boxBottom();
+        for (Enemy e : enemies) {
+            if (!(e instanceof Platform p) || !p.alive()) {
+                continue;
+            }
+            int top = p.topY();
+            int left = Fixed.px(p.x());
+            if (pR <= left || pL >= left + Platform.WIDTH) {
+                continue;                                  // 水平没对上
+            }
+            if (pB < top - PLATFORM_STAND_TOLERANCE || pB > top + PLATFORM_STAND_TOLERANCE) {
+                continue;                                  // 脚底离台面太远
+            }
+            player.y -= (pB - top) * Fixed.PIXEL;
+            player.vy = 0;
+            player.vyFraction = 0;
+            player.phys = Player.Phys.GROUND;
+            // **必须同时置 Player_State=0**：跳跃判定（Player.java:497
+            // `if (playerState != STATE_GROUND) return`）读的是 playerState，不是 phys。
+            // 只置 phys 的话，站在台上 playerState 仍停在 FALL（平台没有瓦片，
+            // checkFeet 永远不调 land()），于是按 A 键被那一行直接 return——台下能跳、
+            // 台上跳不了。也不能改调 land()：它会 `y & 0xF0` 把人吸到瓦片边界，
+            // 而台面 y 是任意像素（0..255），对齐会把玩家瞬移出去。
+            player.playerState = Player.STATE_GROUND;
+            player.landedThisFrame = true;
+            return;
+        }
     }
 
     /**
@@ -1678,6 +1808,10 @@ public class World {
             case EnemySpawner.LAKITU -> new Lakitu(px, s.y);
             // 锤子兄弟：地面行动、周期投锤、可踩（1000 分）。
             case EnemySpawner.HAMMER_BRO -> new HammerBro(px, s.y);
+            // 升降台：$26 上行 / $27 下行（asm:8113-8114、9166-9167）。
+            // 它虽在敌人列表里，却不参与战斗（见 Platform 类注释）。
+            case EnemySpawner.LARGE_LIFT_UP -> new Platform(px, s.y, true);
+            case EnemySpawner.LARGE_LIFT_DOWN -> new Platform(px, s.y, false);
             default -> null;
         };
     }
