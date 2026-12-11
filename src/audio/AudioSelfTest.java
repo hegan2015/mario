@@ -38,6 +38,7 @@ public final class AudioSelfTest {
         sfxSharesChannelsWithMusic();
         romSfxTables();
         pauseCueAndMusicFreeze();
+        jumpSfx();
 
         System.exit(Asserts.summary());
     }
@@ -707,6 +708,115 @@ public final class AudioSelfTest {
      * 音乐指针不动这一点很关键：用 {@code silence()} 实现暂停会把曲目 reset 掉，
      * 取消暂停后听起来「从头开始」，与硬件不符。
      */
+    /**
+     * 跳跃音效接线：小形态 {@code Sfx_SmallJump}、大形态 {@code Sfx_BigJump}。
+     *
+     * <p>此前跳跃<b>完全没有声音</b>：原版起跳处（asm:6135 {@code PJumpSnd}）按
+     * {@code PlayerSize} 选好音效后写 {@code Square1SoundQueue}，而本作
+     * {@code Player} 既不发声、也没有对应的音效名——{@link #channelOf} 对未知名返回
+     * {@code CH_NONE}，{@code play()} 直接静默 return，所以「按跳只有动画没有声」。
+     *
+     * <p>两档共用长度 {@code $28}（asm:15195）；起手频率索引小跳 {@code $26}
+     * （asm:15183 {@code lda #$26}）、大跳 {@code $18}（asm:15187 {@code lda #$18}）。
+     * 后两段（asm:15196-15209）<b>只写</b> control/sweep 寄存器
+     * （{@code $82/$a7 → $5f/$f6 → $48/$bc}），一次都不碰频率寄存器——所以音高
+     * 走向完全由 {@code $4001} 的扫频单元产生：前两段 shift 7/6 把周期略微推大
+     * （音高微降），第三段 {@code $bc} 的 negate 位一补数把周期持续减小（音高上扬）。
+     */
+    private static void jumpSfx() {
+        System.out.println("[Audio] 跳跃音效（Sfx_SmallJump / Sfx_BigJump）");
+
+        Asserts.eq("小跳走方波1", channelOf("smalljump"), Sfx.CH_SQ1);
+        Asserts.eq("大跳走方波1", channelOf("bigjump"), Sfx.CH_SQ1);
+
+        Sfx s = new Sfx();
+        s.play("smalljump");
+        Asserts.that("小跳能被启动", s.playing(Sfx.CH_SQ1), "没有占住方波1");
+        Asserts.eq("小跳长度 $28", s.framesLeft(Sfx.CH_SQ1), 0x28);
+        Asserts.eq("小跳起手频率取 FREQ[$26]",
+                s.period(Sfx.CH_SQ1), MusicData.periodOf(0x26));
+        int smallPeriod = s.period(Sfx.CH_SQ1);
+
+        Sfx b = new Sfx();
+        b.play("bigjump");
+        Asserts.that("大跳能被启动", b.playing(Sfx.CH_SQ1), "没有占住方波1");
+        Asserts.eq("大跳长度 $28", b.framesLeft(Sfx.CH_SQ1), 0x28);
+        Asserts.eq("大跳起手频率取 FREQ[$18]",
+                b.period(Sfx.CH_SQ1), MusicData.periodOf(0x18));
+        Asserts.that("大小跳音高不同", smallPeriod != b.period(Sfx.CH_SQ1),
+                "两档频率相同，等于只有一种跳声");
+
+        // 真的出声：防「名字登记了、采样全 0」这种假接线。
+        int nz = 0;
+        for (int i = 0; i < 0x28; i++) {
+            if (s.sampleFor(Sfx.CH_SQ1, 1.0 / 40.0) != 0.0) {
+                nz++;
+            }
+            s.tick();
+        }
+        Asserts.eq("小跳 $28 帧内每帧都有非零采样", nz, 0x28);
+        Asserts.that("小跳播完自动释放通道", !s.playing(Sfx.CH_SQ1), "还占着方波1");
+
+        // ---- 扫频位域：这是「音高走向」的全部来源 ----
+        // $a7 = 启用/add/shift 7/div 2 → 周期略增（音高微降）
+        // $f6 = 启用/add/shift 6/div 7 → 也略增
+        // $bc = 启用/negate/shift 4/div 3 → 一补数把周期持续压小（音高上扬）
+        Asserts.eq("sweep 未 negate 时周期略增（$a7）",
+                Sfx.sweepTarget(254, 0xa7), 255);
+        Asserts.eq("sweep shift 6（$f6）同样略增",
+                Sfx.sweepTarget(254, 0xf6), 257);
+        Asserts.eq("sweep negate（$bc）用一补数把周期减小",
+                Sfx.sweepTarget(254, 0xbc), 254 - 15 - 1);
+
+        int[] ps = new int[0x28];
+        Sfx t = new Sfx();
+        t.play("smalljump");
+        for (int i = 0; i < 0x28; i++) {
+            ps[i] = t.period(Sfx.CH_SQ1);
+            t.sampleFor(Sfx.CH_SQ1, 1.0 / 40.0);
+            t.tick();
+        }
+        Asserts.that("前段音高不升（shift 7 只会把周期推大）", ps[2] >= ps[0],
+                "周期反而变小：" + ps[0] + "→" + ps[2]);
+        Asserts.that("第三段把周期压到起手的一半以下", ps[0x27] * 2 < ps[0],
+                "末段周期 " + ps[0x27] + " 不够低，等于扫频没生效");
+        boolean monoDown = true;
+        for (int i = 12; i < 0x28; i++) {
+            if (ps[i] > ps[i - 1]) {
+                monoDown = false;
+                break;
+            }
+        }
+        Asserts.that("第三段周期单调下降（音高持续上扬）", monoDown, "中途有回跳");
+
+        int[] pb = new int[0x28];
+        Sfx tb = new Sfx();
+        tb.play("bigjump");
+        for (int i = 0; i < 0x28; i++) {
+            pb[i] = tb.period(Sfx.CH_SQ1);
+            tb.sampleFor(Sfx.CH_SQ1, 1.0 / 40.0);
+            tb.tick();
+        }
+        Asserts.that("大跳也走上扬（末段不到起手一半）", pb[0x27] * 2 < pb[0],
+                "末段周期 " + pb[0x27] + " 起手 " + pb[0]);
+
+        // ---- 占空比与包络：$4000 的另一半 ----
+        // NES 序列 duty2 = [0,0,0,0,1,1,1,1]：相位 0..3/8 为低、4..7/8 为高。
+        // 极性本身不影响听感（方波反相同音），这里锁的是序列形状。
+        Asserts.that("50% 占空比前半为低电平", !Sfx.dutyLevel(0.1, 2),
+                "相位 0.1 应落在序列低半段");
+        Asserts.that("50% 占空比后半为高电平", Sfx.dutyLevel(0.6, 2),
+                "相位 0.6 应落在序列高半段");
+        Asserts.that("12.5% 占空比只有最后一格为高", Sfx.dutyLevel(0.9, 0),
+                "duty0 只在 index 7 为高");
+        Asserts.that("25% 占空比在中点为低电平", !Sfx.dutyLevel(0.5, 1),
+                "25% 占空比只有最后 1/4 为高");
+        Asserts.that("第二段 $5f 是恒音量（d4=1）", (Sfx.JUMP_REG0_P2 & 0x10) != 0,
+                "d4=0 会被当成衰减包络，第二段音量会掉");
+        Asserts.that("第一段 $82 走衰减包络（d4=0）", (Sfx.JUMP_REG0_P1 & 0x10) == 0,
+                "d4=1 则第一段不衰减");
+    }
+
     private static void pauseCueAndMusicFreeze() {
         System.out.println("[Audio] 暂停提示音与音乐冻结");
 

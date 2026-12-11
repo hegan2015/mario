@@ -16,15 +16,23 @@ package audio;
  * 配乐<b>让位</b>（音乐数据照常推进，只是不输出波形）。{@code MusicPlayer#render}
  * 据此把被占通道的波形换掉。
  *
- * <h2>数据来源：频率与长度是 ROM 真值，音量是近似的</h2>
+ * <h2>数据来源：频率与长度是 ROM 真值</h2>
  * 频率索引、数据表、长度计数器全部照抄反汇编：例如 1-up 的
  * {@code ExtraLifeFreqData}（asm:15345）6 个音、每 8 帧一个、共 {@code $30}=48 帧，
  * 见 {@link #tickRom}。索引经 {@link MusicData#periodOf} 解码成 11 位周期，
  * 这条路径与原版 {@code Dump_Freq_Regs}（asm:15141-15152）是同一套换算。
  *
- * <p><b>未复刻</b>：{@code $4000}/{@code $400C} 的包络寄存器（asm 里 {@code ldx #$9e}
- * 这类值）只影响音色与衰减，这里统一用固定幅度，因此音效的「亮度/余韵」与原版
- * 有差异。要精确复刻须模拟 NES 包络时钟——本文件不声称做到这一点。
+ * <h2>方波的音高走向靠 {@code $4001} 的扫频单元，不靠频率寄存器</h2>
+ * 这是本文件最容易读漏的一点：跳跃音的<b>后两段只写控制寄存器</b>，一次都没有写过
+ * {@code $4002}/{@code $4003}（asm:15196-15209 的 {@code DmpJpFPS} 只调
+ * {@code Dump_Squ1_Regs}，which 只写 {@code $4000}/{@code $4001}）。所以它的
+ * 「先压一下再往上扬」完全由硬件扫频单元产生——不建模 {@code $4001} 就只能发出
+ * 一个平音。{@code $4000}/{@code $4001} 都在 {@link Voice#reg0}/{@link Voice#reg1}
+ * 里按寄存器真值存，位域解释见 {@link #sweepTarget} 与 {@link #dutyLevel}。
+ *
+ * <p><b>仍有偏差</b>：长度计数器装载（{@code $4003} 的 d7-d3）与三角波的线性计数器
+ * 未建模；方波2 的音效只写了频率，没写 {@code $4000}，故沿用固定 50% 占空比与
+ * 满音量——它们的音色与「余韵」与原版仍有差异。
  */
 public final class Sfx {
 
@@ -74,6 +82,21 @@ public final class Sfx {
     /** 无 ROM 数据可依的音效，仍用固定波形占位；见 {@link #startPlaceholder}。 */
     private record Step(int hz, int frames) {}
 
+    /**
+     * 跳跃音效三段的方波寄存器真值（asm:15182-15209）。
+     *
+     * <p>小跳 {@code lda #$26}/大跳 {@code lda #$18} 只决定起手<b>频率索引</b>，
+     * 三段共用下面这套 {@code $4000}/{@code $4001}：起手 {@code ldx #$82}/{\@code ldy #$a7}
+     * （asm:15188-15189）、第二段 {@code #$5f}/{\@code #$f6}（asm:15201-15202）、
+     * 第三段 {@code #$48}/{\@code #$bc}（asm:15205-15206，旗杆音共用 {@code $bc} 那行）。
+     */
+    static final int JUMP_REG0_P1 = 0x82;
+    static final int JUMP_REG1_P1 = 0xa7;
+    static final int JUMP_REG0_P2 = 0x5f;
+    static final int JUMP_REG1_P2 = 0xf6;
+    static final int JUMP_REG0_P3 = 0x48;
+    static final int JUMP_REG1_P3 = 0xbc;
+
     /** 一条音效通道槽，对应原版一个 {@code *SoundBuffer}。 */
     private static final class Voice {
         String name = "";
@@ -85,6 +108,20 @@ public final class Sfx {
         int secondary;
         /** 解码后的 11 位 NES 周期；-1 表示静音。 */
         int period = -1;
+        /**
+         * 方波 {@code $4000}（{@code DDLC VVVV}）真值；-1 = 未建模，沿用固定音色。
+         *
+         * <p>d7d6 占空比、d5 长度计数器停止位、d4 包络循环、d3-d0 包络周期/恒音量。
+         */
+        int reg0 = -1;
+        /** 方波 {@code $4001}（{@code EPPP NSSS}）真值；-1 = 不扫频。 */
+        int reg1 = -1;
+        /** 包络衰减计数 0..15：{@code $4000} 的 d4=0 时它就是当前音量。 */
+        int volume;
+        /** 包络分频器（每声明的周期数减一回音量）。 */
+        int envDiv;
+        /** 扫频分频器（每声明的周期数对周期做一次调整）。 */
+        int sweepDiv;
         /** 噪声通道的周期索引（{@code $400E} 低 4 位）；-1 表示静音。 */
         int noiseIdx = -1;
         double phase;
@@ -103,6 +140,11 @@ public final class Sfx {
             lenCounter = 0;
             secondary = 0;
             period = -1;
+            reg0 = -1;
+            reg1 = -1;
+            volume = 0;
+            envDiv = 0;
+            sweepDiv = 0;
             noiseIdx = -1;
             phase = 0;
             steps = null;
@@ -243,6 +285,23 @@ public final class Sfx {
             case "kick" -> {                    // asm:15308-15314
                 v.lenCounter = 0x0e;
                 v.period = MusicData.periodOf(0x28);
+            }
+            case "smalljump" -> {                // asm:15182-15196 PlaySmallJump
+                // 起手：lda #$26（asm:15183）→ PlaySqu1Sfx 写 $4000=$82 / $4001=$a7，
+                // 频率取 FREQ[$26]。后两段（asm:15196-15209）只写 $4000/$4001，
+                // 音高靠 $4001 的扫频单元推，见 tickRom。
+                v.lenCounter = 0x28;            // asm:15195 大/小跳共用长度 $28
+                v.period = MusicData.periodOf(0x26);
+                v.reg0 = JUMP_REG0_P1;
+                v.reg1 = JUMP_REG1_P1;
+                applyEnvInit(v);
+            }
+            case "bigjump" -> {                 // asm:15186-15196 PlayBigJump
+                v.lenCounter = 0x28;
+                v.period = MusicData.periodOf(0x18);   // asm:15187 `lda #$18`
+                v.reg0 = JUMP_REG0_P1;                  // 两档共用 control/sweep 序列
+                v.reg1 = JUMP_REG1_P1;
+                applyEnvInit(v);
             }
             case "flagpole" -> {                // asm:15166-15174
                 v.lenCounter = 0x40;
@@ -408,7 +467,96 @@ public final class Sfx {
                 }
                 decLen(v);
             }
+            case "smalljump", "bigjump" -> {
+                // asm:15196-15209 ContinueSndJump：三段由长度计数器切分，**只写**
+                // $4000/$4001，一次都不碰 $4002/$4003 —— 所以音高走向完全由扫频单元
+                // 产生：$a7(shift7) 几乎不动 → $f6(shift6) 微动 → $bc(negate,shift4)
+                // 每次把周期改小，音高持续上扬，直到计数器归零。
+                if (v.lenCounter == 0x25) {
+                    v.reg0 = JUMP_REG0_P2;
+                    v.reg1 = JUMP_REG1_P2;
+                    applyEnvInit(v);
+                } else if (v.lenCounter == 0x20) {
+                    v.reg0 = JUMP_REG0_P3;
+                    v.reg1 = JUMP_REG1_P3;
+                    applyEnvInit(v);
+                }
+                clockEnvelope(v);
+                clockSweep(v);
+                decLen(v);
+            }
             default -> decLen(v);         // bump/stomp/kick/flagpole/shrink/timertick：单音
+        }
+    }
+
+    /**
+     * 写 {@code $4000} 时包络被重置：音量回 15，分频器装入低 4 位。
+     *
+     * <p>d4=0 时低 4 位是衰减速率、包络从 15 往下走；d4=1 时它就是恒音量。
+     */
+    private static void applyEnvInit(Voice v) {
+        v.volume = 15;
+        v.envDiv = v.reg0 & 0x0f;
+    }
+
+    /** 包络时钟：硬件是 240Hz（一帧约 4 次），每 (速率+1) 次减一格音量。 */
+    private void clockEnvelope(Voice v) {
+        if (v.reg0 < 0 || (v.reg0 & 0x10) != 0) {
+            return;                                    // 未建模 / 恒音量
+        }
+        for (int i = 0; i < 4; i++) {
+            if (v.envDiv-- > 0) {
+                continue;
+            }
+            v.envDiv = v.reg0 & 0x0f;
+            if (v.volume > 0) {
+                v.volume--;
+            } else if ((v.reg0 & 0x20) != 0) {
+                v.volume = 15;                         // d5 包络循环
+            }
+        }
+    }
+
+    /**
+     * {@code $4001}（{@code EPPP NSSS}）的扫频目标周期。
+     *
+     * <p>negate 位（d3）用的是一补数：{@code 周期 - (周期>>shift) - 1}，所以它把周期
+     * <b>减小</b>即音高上推；未 negate 时是 {@code 周期 + (周期>>shift)}。
+     *
+     * @param period 当前 11 位周期
+     * @param reg1   {@code $4001} 寄存器真值
+     */
+    static int sweepTarget(int period, int reg1) {
+        int change = period >> (reg1 & 0x07);
+        if ((reg1 & 0x08) != 0) {
+            change = -change - 1;
+        }
+        return Math.max(0, period + change);
+    }
+
+    /** 扫频单元是否正在把通道静音（周期 < 8 或目标周期越界）。 */
+    private static boolean sweepMuted(Voice v) {
+        if (v.period < 8) {
+            return true;
+        }
+        return v.reg1 >= 0 && ((v.reg1 & 0x80) != 0) && (v.reg1 & 0x07) != 0
+                && sweepTarget(v.period, v.reg1) > 2047;
+    }
+
+    /** 扫频时钟：硬件是 120Hz（一帧约 2 次），每 (分频器) 次调整一回周期。 */
+    private void clockSweep(Voice v) {
+        if (v.reg1 < 0 || (v.reg1 & 0x80) == 0 || (v.reg1 & 0x07) == 0) {
+            return;                                    // 未建模 / 未启用 / shift=0
+        }
+        for (int i = 0; i < 2; i++) {
+            if (v.sweepDiv-- > 0) {
+                continue;
+            }
+            v.sweepDiv = (v.reg1 >> 4) & 0x07;
+            int target = sweepTarget(v.period, v.reg1);
+            if (v.period >= 8 && target <= 2047) {
+                v.period = target;
+            }
         }
     }
 
@@ -464,7 +612,31 @@ public final class Sfx {
         }
         v.phase += MusicData.freqOf(v.period) * invRate;
         v.phase -= Math.floor(v.phase);
-        return v.phase < 0.5 ? 0.8 : -0.8;     // $9x 的占空比位 d7d6=10 → 50%
+        if (v.reg0 >= 0) {
+            // 建了模的方波：按 $4000 的占空比与包络音量出声。
+            if (sweepMuted(v)) {
+                return 0;
+            }
+            double amp = v.volume / 15.0;
+            return (dutyLevel(v.phase, (v.reg0 >> 6) & 0x03) ? 1.0 : -1.0) * amp;
+        }
+        return v.phase < 0.5 ? 0.8 : -0.8;     // 未建模：沿用固定 50% 占空比与幅度
+    }
+
+    /**
+     * 方波占空比查表：{@code $4000} 的 d7d6 选 12.5/25/50/75%。
+     *
+     * @param phase 归一化相位 0..1
+     * @param duty  d7d6 的取值 0..3
+     */
+    static boolean dutyLevel(double phase, int duty) {
+        int idx = ((int) (phase * 8.0)) & 0x07;
+        return switch (duty) {
+            case 0 -> idx == 7;
+            case 1 -> idx >= 6;
+            case 2 -> idx >= 4;
+            default -> idx >= 2;
+        };
     }
 
     private double samplePlaceholder(Voice v, double invRate) {
@@ -487,7 +659,7 @@ public final class Sfx {
             // pause 是暂停提示音，原版直接在 SoundEngine 里写方波1 的寄存器
             // （asm:15073-15088），不走 *SoundQueue，但落点同样是方波1。
             case "bump", "fireball", "stomp", "kick", "shrink", "flagpole",
-                 "pause" -> CH_SQ1;
+                 "pause", "smalljump", "bigjump" -> CH_SQ1;
             case "coin", "oneup", "powerup", "growpowerup", "growvine",
                  "timertick", "timewarn", "blast", "fireworks" -> CH_SQ2;
             case "breakblock" -> CH_NOISE;
