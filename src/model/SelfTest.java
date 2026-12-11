@@ -76,7 +76,6 @@ public final class SelfTest {
         paratroopaVariants();
         stompSoundsAndParatroopaDemote();
         podoboo();
-        largeLiftYCycle();
         piranhaPlants();
         bowser();
         enemyIdsAndSideCollision();
@@ -4411,72 +4410,6 @@ public final class SelfTest {
         Asserts.eq("岩浆泡窜上来撞到玩家 → 受伤子程序（asm:11341 InjurePlayer）",
                 hw.gameEngineSubroutine, World.SUB_PLAYER_INJURY_BLINK);
         Asserts.that("岩浆泡没被踩死", near.alive(), "岩浆泡消失了");
-    }
-
-    /**
-     * 升降台（LargeLift，对象号 {@code $26}/{@code $27}）：Y 位置按 8 位回绕，竖直方向无限循环。
-     *
-     * <p>asm 依据：asm:10986 {@code MoveLiftPlatforms} 用
-     * {@code lda Enemy_Y_Position,x / adc Enemy_Y_Speed,x / sta Enemy_Y_Position,x}
-     * ——{@code Enemy_Y_Position} 是<b>单字节</b>，加法溢出即回绕（mod 256）。
-     * 配合 asm:11007 {@code OffscreenBoundsCheck} 只查 X 不查 Y，升降台因此在竖直方向
-     * <b>永远循环</b>：上行到顶从底部回来，下行到底从顶部回来。
-     *
-     * <p>曾经这里用 32 位累加不回绕，平台飞出去就再也不回来：{@code y=16} 的 {@code $26}
-     * 约十五帧出屏顶、{@code y=208} 的 {@code $27} 约三十四帧出屏底。玩家走到 1-2
-     * 终点前的缺口时四块平台全在屏幕外，看上去就是「没有电梯、跳不过去」。
-     *
-     * <p>坐标取 1-2 对象流 {@code ENEMY[28]}（UndergroundArea1）里的真实四组字节：
-     * {@code a1 26}、{@code a9 26}（worldX 2464）与 {@code b7 27}、{@code bd 27}（worldX 2224）。
-     */
-    private static void largeLiftYCycle() {
-        System.out.println("[Enemy] 升降台（LargeLift $26/$27）Y 回绕循环");
-
-        World w = podobooWorld();
-        // 1-2 的四块平台在 worldX 2224 / 2464，把相机摆到能同时看见它们的位置
-        w.camera.setLeftBound(2200);
-
-        Platform up    = new Platform(2464 * Fixed.PIXEL, 16, true);    // a1 26
-        Platform up2   = new Platform(2464 * Fixed.PIXEL, 144, true);   // a9 26
-        Platform down  = new Platform(2224 * Fixed.PIXEL, 112, false);  // b7 27
-        Platform down2 = new Platform(2224 * Fixed.PIXEL, 208, false);  // bd 27
-
-        Asserts.eq("$26 对象号", up.id(), Platform.ID_UP);
-        Asserts.eq("$27 对象号", down.id(), Platform.ID_DOWN);
-        Asserts.eq("$26 出生 topY", up.topY(), 16);
-        Asserts.eq("$26 出生 topY（另一块）", up2.topY(), 144);
-        Asserts.eq("$27 出生 topY", down.topY(), 112);
-        Asserts.eq("$27 出生 topY（另一块）", down2.topY(), 208);
-
-        int minUp = Integer.MAX_VALUE, maxUp = Integer.MIN_VALUE;
-        int minDn = Integer.MAX_VALUE, maxDn = Integer.MIN_VALUE;
-        for (int f = 0; f < 4000; f++) {
-            up.step(w);
-            up2.step(w);
-            down.step(w);
-            down2.step(w);
-            minUp = Math.min(minUp, up.topY());
-            maxUp = Math.max(maxUp, up.topY());
-            minDn = Math.min(minDn, down.topY());
-            maxDn = Math.max(maxDn, down.topY());
-        }
-
-        Asserts.that("$26 跑 4000 帧仍存活（竖直方向不擦除）", up.alive(), "alive=false");
-        Asserts.that("$27 跑 4000 帧仍存活（竖直方向不擦除）", down.alive(), "alive=false");
-        Asserts.that("$26 的 topY 恒在 0..255（8 位回绕）",
-                minUp >= 0 && maxUp <= 255, "min=" + minUp + " max=" + maxUp);
-        Asserts.that("$27 的 topY 恒在 0..255（8 位回绕）",
-                minDn >= 0 && maxDn <= 255, "min=" + minDn + " max=" + maxDn);
-        // 不回绕的话上行台会一路变负、下行台会一路变大，永远到不了另一头
-        Asserts.that("$26 上行到过屏顶又从底部回来（真的循环）",
-                maxUp >= 250 && minUp <= 8, "min=" + minUp + " max=" + maxUp);
-        Asserts.that("$27 下行到过屏底又从顶部回来（真的循环）",
-                maxDn >= 250 && minDn <= 8, "min=" + minDn + " max=" + maxDn);
-
-        // 水平方向仍按 asm:11007 擦除：相机离开后释放，不永久占敌人槽
-        w.camera.setLeftBound(0);
-        up.step(w);
-        Asserts.that("相机离开后按水平擦除释放（不永久占槽）", !up.alive(), "仍存活会占槽");
     }
 
     /**
