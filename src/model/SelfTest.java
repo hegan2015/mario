@@ -32,6 +32,7 @@ public final class SelfTest {
         cameraFollow();
         areaDecode11();
         ledgeCollision();
+        castleBridgeUsedBlocks();
         introPipeArea();
         areaScenery();
         backgroundColorCtrlTest();
@@ -1424,6 +1425,90 @@ public final class SelfTest {
         }
         Asserts.eq("落到树台上后脚底停在台面顶", w.player.boxBottom(),
                 Tuning.STATUS_BAR_HEIGHT + 10 * 16);
+    }
+
+    /**
+     * 城堡吊桥 {@code $89}、已用块 {@code $c4}、非地面关道具砖 {@code $5a-$5e} 的碰撞分类。
+     *
+     * <p>为什么必须单测：这三组 metatile 早先都没有分支，全部落进
+     * {@code collisionOf} 的 {@code default → PASSABLE}。后果按严重度排：
+     * <ul>
+     *   <li>{@code $89}：1-4 结尾吊桥（c128-c140, r8）变成空气，玩家走不到斧头 → <b>无法通关</b>；</li>
+     *   <li>{@code $c4}：1-4 中段 11 处已用块变成空气，玩家会提前掉坑；</li>
+     *   <li>{@code $5a-$5e}：1-2 的 6 处道具砖既站不上、也顶不出道具。</li>
+     * </ul>
+     *
+     * <p>原版判据 asm:12359 {@code CheckForSolidMTiles}：按 metatile 高 2 位分档取阈值
+     * （{@code SolidMTileUpperExt: $10,$61,$88,$c4}）。{@code $89} 在 0x80-0xbf 档、
+     * 阈值 {@code $88} → {@code $89 >= $88} 实心；{@code $c4} 在 0xc0-0xff 档、
+     * 阈值 {@code $c4} → {@code $c4 >= $c4} 实心。道具砖 {@code $5a-$5e} 原版
+     * asm:7362-7365 注明与 {@code $55-$59}「functionally identical」，故同归可顶块。
+     *
+     * <p>另一条独立证据：{@code $c4} 是本作「顶过之后的已用块」——见本文件
+     * {@code tileAt(...) == 0xc4} 的两处断言，它必须仍然是实心，否则顶过的问号块
+     * 会变成可以穿过去的洞。
+     */
+    private static void castleBridgeUsedBlocks() {
+        System.out.println("[AreaDecoder] 城堡吊桥 $89 / 已用块 $c4 / 道具砖 $5a-$5e 碰撞");
+
+        // ── 1-4 结尾吊桥：c128..c140 的 r8 全是 $89，必须实心 ──
+        TileMap castle = LevelLoader.load(1, 4).tileMap();
+        for (int c = 128; c <= 140; c++) {
+            Asserts.eq("1-4 吊桥 tile c" + c + " r8", castle.tileAt(c, 8), 0x89);
+            Asserts.that("1-4 吊桥可站 c" + c + " r8",
+                    castle.collisionAt(c, 8) == TileMap.Collision.SOLID,
+                    "collision=" + castle.collisionAt(c, 8));
+        }
+
+        // ── 1-4 已用块 $c4：逐格扫，凡是 $c4 就必须 SOLID ──
+        int usedBlocks = 0;
+        for (int r = 0; r < castle.height(); r++) {
+            for (int c = 0; c < castle.width(); c++) {
+                if (castle.tileAt(c, r) == 0xc4) {
+                    usedBlocks++;
+                    Asserts.that("1-4 已用块实心 c" + c + " r" + r,
+                            castle.collisionAt(c, r) == TileMap.Collision.SOLID,
+                            "collision=" + castle.collisionAt(c, r));
+                }
+            }
+        }
+        Asserts.that("1-4 确实存在已用块（否则上面的扫描是空转）", usedBlocks > 0,
+                "count=" + usedBlocks);
+
+        // ── 1-2 道具砖 $5a-$5e：与 $55-$59 同族，必须是可顶块 ──
+        TileMap under = LevelLoader.load(1, 2).tileMap();
+        int propBricks = 0;
+        for (int r = 0; r < under.height(); r++) {
+            for (int c = 0; c < under.width(); c++) {
+                int t = under.tileAt(c, r);
+                if (t >= 0x5a && t <= 0x5e) {
+                    propBricks++;
+                    Asserts.that("1-2 道具砖 $5a-$5e 可顶 c" + c + " r" + r,
+                            under.collisionAt(c, r) == TileMap.Collision.BREAKABLE,
+                            "tile=0x" + Integer.toHexString(t)
+                                    + " collision=" + under.collisionAt(c, r));
+                }
+            }
+        }
+        Asserts.that("1-2 确实存在道具砖 $5a-$5e（否则上面的扫描是空转）",
+                propBricks > 0, "count=" + propBricks);
+
+        // ── 真跑一遍：站到 1-4 吊桥上（桥面顶像素 y = STATUS_BAR_HEIGHT + 8*16 = 160）──
+        // 修复前桥面是空气，玩家会一路坠到水域；修复后应停在 160。
+        World w = new World(LevelLoader.load(1, 4));
+        w.skipEntranceFrame();
+        // 吊桥起点 c128 → 世界像素 x = 128*16 = 2048，放上方 30px 落下。
+        w.player.x = Fixed.of(128 * 16, 0);
+        w.player.y = Fixed.of(160 - 30, 0);
+        w.player.vy = 0;
+        w.player.vyFraction = 0;
+        w.camera.setLeftBound(128 * 16 - 120);
+        for (int f = 0; f < 40; f++) {
+            w.player.life = Player.Life.ALIVE;
+            w.step(Input.NONE);
+        }
+        Asserts.eq("落到 1-4 吊桥上后脚底停在桥面顶", w.player.boxBottom(),
+                Tuning.STATUS_BAR_HEIGHT + 8 * 16);
     }
 
     private static void introPipeArea() {

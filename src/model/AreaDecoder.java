@@ -1374,6 +1374,12 @@ public final class AreaDecoder {
             // 此前落在 default 里成了 PASSABLE，玩家能直接穿过去。
             case 0x51: case 0x52: case 0x22: case 0x88:
             case 0x55: case 0x56: case 0x57: case 0x58: case 0x59:
+            // 道具砖 $5a-$5e：原版 asm:7362-7367 的 BrickQBlockMetatiles 表里，
+            // $55-$59（地面关用）与 $5a-$5e（其他关型用）被同一行注释点明
+            // 「these two sets are functionally identical, but look different」。
+            // 此前漏分支落进 default → PASSABLE，既站不上也顶不出道具。
+            // 与 $55-$59 同归 BREAKABLE。
+            case 0x5a: case 0x5b: case 0x5c: case 0x5d: case 0x5e:
                 return TileMap.Collision.BREAKABLE;
             // 金币：不挡
             case 0xc2: case 0xc3:
@@ -1401,6 +1407,12 @@ public final class AreaDecoder {
                 // 上口 $1c-$1e 则在 asm:12040-12041 被显式放行，故这里<b>不</b>含上口，
                 // 否则玩家从管口走进来时上半身会被挡住。
                 case 0x1f: case 0x20: case 0x21:
+            // 城堡吊桥 $89 与空块/已用块 $c4：同属 CheckForSolidMTiles 的阈值比较
+            // （SolidMTileUpperExt = $10,$61,$88,$c4）。$89 属 0x80-0xbf 档，阈值 $88，
+            // $89 >= $88 → 实心；$c4 属 0xc0-0xff 档，阈值 $c4，$c4 >= $c4 → 实心。
+            // 此前两者都落进 default → PASSABLE：1-4 结尾吊桥可穿，玩家走不过去就
+            // 拿不到斧头，无法通关；1-4 中段空块可穿，会提前掉坑。
+            case 0x89: case 0xc4:
                 return TileMap.Collision.SOLID;
             // 其余（城堡 $45-$4b 装饰、旗杆、水面等）不挡；旗杆待抓杆逻辑接管
             default:
