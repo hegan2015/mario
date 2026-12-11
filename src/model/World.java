@@ -57,15 +57,6 @@ public class World {
     public final List<Enemy> enemies = new ArrayList<>();
 
     /**
-     * 玩家当前站着的升降平台（{@link Platform}），没有则 {@code null}。
-     *
-     * <p>原版 asm:11847 {@code PositionPlayerOnVPlat}：站在大平台上时玩家 y 由平台带动，
-     * 不跑普通落地。{@link Player} 的落地判定只看 {@code TileMap}（{@code checkFeet}），
-     * 平台不是瓦片，所以必须在 {@link #stepPlayer()} 里单独接这一条。
-     */
-    public Platform platformRider;
-
-    /**
      * 库巴吐出的火（对象号 {@code $15}）。
      *
      * <p>独立于 {@link #enemies}：它不占敌人槽、不受 {@code fireballProof} 等
@@ -1408,9 +1399,6 @@ public class World {
         Input prev = forceWalk ? EXIT_WALK_INPUT : prevInput;
         // 未核准时 Player.step 内部会先抛 IllegalStateException
         player.step(in, prev, this);
-        // asm:11847 PositionPlayerOnVPlat：升降平台不是瓦片，Player 的 checkFeet 探不到它，
-        // 必须在这里单独接管「站在平台上」。
-        stepPlatformStand();
         // asm:11952/11982/11992/12070 的 CheckForCoinMTiles 命中后，原版就地跳
         // HandleCoinMetatile（asm:12123）：擦掉金币瓦片并记一枚币。这里把「擦瓦片」
         // 留给 World（Player 不改地图），所以紧跟着玩家物理消费一次。
@@ -1419,71 +1407,6 @@ public class World {
             // asm:12021 LandPlyr：落地即清零连踩计数，连击链断掉。
             stompChainCounter = 0;
         }
-    }
-
-    /**
-     * 升降平台站立，照 asm:11847 {@code PositionPlayerOnVPlat}。
-     *
-     * <p><b>为什么必须单独接管</b>：{@link Player#checkFeet} 只对 {@code TileMap} 采样
-     * （探点换瓦片再判 {@code SOLID/ONEWAY/BREAKABLE}），而 {@code $26/$27} 平台是敌人对象，
-     * 不是瓦片——所以玩家会从平台中间直接穿下去，现象就是「1-2 终点前没有电梯、跳不过去」。
-     *
-     * <p>做法：站上去之后每帧把玩家脚底吸附到平台顶面（{@code y+32} 恒为脚底，
-     * 见 {@link Player#boxBottom()}），于是平台一帧走不到 1 像素也不会累积漂移。
-     * 水平移出平台范围即脱离，恢复普通下落。
-     */
-    private void stepPlatformStand() {
-        // 玩家不在存活态（死亡/过关/管道过场）时不接管，否则会把演出位置拽回来。
-        if (player.life != Player.Life.ALIVE || exitPhase != ExitPhase.NONE) {
-            platformRider = null;
-            return;
-        }
-        if (platformRider != null) {
-            if (platformRider.alive() && ridingPlatform(platformRider)) {
-                standOnPlatform(platformRider, false);
-                return;
-            }
-            platformRider = null;       // 走下来或平台已被回收
-        }
-        // 只在下落时判定落上去，上升穿过（平台是单向的，与瓦片 ONEWAY 同语义）。
-        if (player.vy < 0 || player.onGround()) {
-            return;
-        }
-        int feet = player.boxBottom();
-        for (Enemy e : enemies) {
-            if (!(e instanceof Platform p) || !p.alive()) {
-                continue;
-            }
-            if (!ridingPlatform(p)) {
-                continue;
-            }
-            int top = p.topY();
-            // 脚底这一帧正好跨过平台顶面才算落上：允许 1px 容差（平台每帧走 15/16px）
-            if (feet >= top - 1 && feet <= top + 8) {
-                standOnPlatform(p, true);
-                return;
-            }
-        }
-    }
-
-    /** 玩家水平方向是否还在平台范围内（离边即脱离）。 */
-    private boolean ridingPlatform(Platform p) {
-        int left = p.leftPx();
-        int right = left + p.boxWidth();
-        return player.boxRight() > left && player.boxLeft() < right;
-    }
-
-    /** 把玩家吸附到平台顶面；{@code landing} 为 true 表示这是刚踩上的一帧。 */
-    private void standOnPlatform(Platform p, boolean landing) {
-        // 脚底 = y + 32（大小 Mario 的 BoundBoxCtrlData 底偏移都是 $20），故 y = top - 32。
-        player.y = (p.topY() - 32) << 4;
-        player.vy = 0;
-        player.vyFraction = 0;
-        player.playerState = Player.STATE_GROUND;
-        if (landing) {
-            player.landedThisFrame = true;
-        }
-        platformRider = p;
     }
 
     /**

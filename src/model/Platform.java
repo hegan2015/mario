@@ -24,10 +24,9 @@ package model;
  * </ul>
  *
  * <h2>与玩家的碰撞</h2>
- * <p>原版玩家能站在大平台上（asm:11847 {@code PositionPlayerOnVPlat}）。本类
- * {@link #overlapsPlayer} 恒 {@code false}，免得被当成会伤人的敌人；真正的站立判定在
- * {@link World#stepPlatformStand}：玩家落到 {@link #topY()} 上就贴住平台顶，
- * 每帧重新吸附，因此跟着平台升降不会掉下去。
+ * <p>原版玩家能站在大平台上（asm:11847 {@code PositionPlayerOnVPlat}）。本类第一版
+ * <b>不参与碰撞</b>：{@link #overlapsPlayer} 恒 {@code false}，避免把它当成会伤害玩家的敌人。
+ * 站立跟随留作后续（需要改动 {@code Player} 的落地判定与 {@code World.step} 的碰撞顺序）。
  */
 public final class Platform implements Enemy {
 
@@ -40,29 +39,14 @@ public final class Platform implements Enemy {
     /**
      * 每帧位移，单位 8.8 定点（256 = 1 像素）。
      *
-     * <p>上升 {@code PlatLiftUp}（asm:8957）：{@code Y_MoveForce=$10}、
-     * {@code Y_Speed=$ff}。{@code MoveLiftPlatforms}（asm:10986）先
-     * {@code YMF_Dummy += $10} 再 {@code Y_Position += Y_Speed + carry}，
-     * 于是每帧固定 −1px，且每 16 帧因小数进位再 −1 → 16 帧共 −17px = <b>17/16</b>。
-     * 下降 {@code PlatLiftDown}（asm:8966）：{@code $f0 / $00}，每 16 帧 +15px
-     * = <b>15/16</b>。
+     * <p>由 {@code Y_Speed + Y_MoveForce/256} 得来：上升 {@code $ff + $10/256}
+     * = −1 + 0.0625 = −15/16 → −240；下降 {@code $00 + $f0/256} = +0.9375 → +240。
      */
-    static final int SPEED_UP_UNITS = 272;
+    static final int SPEED_UNITS = 240;
 
-    static final int SPEED_DOWN_UNITS = 240;
-
-    /**
-     * 擦除只由<b>水平</b>出屏决定，照 asm:11007 {@code OffscreenBoundsCheck}。
-     *
-     * <p><b>这里是曾经「电梯不出现」的根因</b>：那段代码只比较
-     * {@code Enemy_X_Position/PageLoc} 与左右屏边（左 / 右各放宽 {@code $48}=72px），
-     * <b>压根不看 Y</b>。第一版照「上下各留 32px」做纵向擦除，
-     * 于是 {@code y=16} 的上升平台 48 帧、{@code y=208} 的下降平台 68 帧就被擦掉，
-     * 且永不重生——玩家走到缺口时四块全没了，看着就是「没有电梯、跳不过去」。
-     */
-    private static final int ERASE_MARGIN_PX = 72;
-
-    private static final int SCREEN_W = 256;
+    /** 出屏回收阈值（像素）：比画面上下各多留一块，走远了就消失，等价原版擦除。 */
+    private static final int ERASE_MARGIN = 32;
+    private static final int SCREEN_H = 240;
 
     /** 世界坐标 x（16 单位/像素，已含 {@code PosPlatform} 的 12px 抬位）。 */
     private final int x;
@@ -90,7 +74,7 @@ public final class Platform implements Enemy {
     @Override public int x() { return x; }
     @Override public int y() { return y8 >> 4; }
     @Override public int vx() { return 0; }
-    @Override public int vy() { return up ? -1 : 1; }
+    @Override public int vy() { return up ? -(SPEED_UNITS >> 4) : (SPEED_UNITS >> 4); }
     @Override public int timer() { return 0; }
     @Override public boolean alive() { return alive; }
     @Override public int id() { return up ? ID_UP : ID_DOWN; }
@@ -111,27 +95,12 @@ public final class Platform implements Enemy {
     /**
      * 不参与「敌人×玩家」伤害判定。
      *
-     * <p>平台不伤人，站立由 {@link World#stepPlatformStand} 单独处理
-     * （见 {@link #topY()} / {@link #leftPx()}）。
+     * <p>第一版只让平台出现在画面上并移动，站立跟随尚未接线；若沿用默认 AABB，
+     * 玩家碰到平台会被当成撞敌人而受伤。
      */
     @Override
     public boolean overlapsPlayer(int pLeft, int pTop, int pRight, int pBottom) {
         return false;
-    }
-
-    /** 平台顶面世界像素 Y（玩家脚底要贴到这里）。 */
-    public int topY() {
-        return y8 >> 8;
-    }
-
-    /** 平台左缘世界像素 X。{@link #x()} 是 16 单位/像素的定点，这里换成像素。 */
-    public int leftPx() {
-        return Fixed.px(x);
-    }
-
-    /** 本帧平台纵向位移（像素，向上为负），站立时玩家要跟着走这么多。 */
-    public int frameDeltaY() {
-        return up ? -1 : 1;
     }
 
     /** asm:10986 {@code MoveLiftPlatforms}：只做定点累加，不进重力。 */
@@ -140,13 +109,9 @@ public final class Platform implements Enemy {
         if (!alive) {
             return;
         }
-        // asm:10986-10993：YMF_Dummy 累加 + 进位进整像素；只有纵向，没有重力。
-        y8 += up ? -SPEED_UP_UNITS : SPEED_DOWN_UNITS;
-        // asm:11007 OffscreenBoundsCheck：只看水平。竖直方向不限——
-        // 平台本来就是靠「一直往上/往下走」工作的，按 Y 擦掉会让它凭空消失。
-        int left = w.camera.leftBound();
-        int px = Fixed.px(x);
-        if (px < left - ERASE_MARGIN_PX || px > left + SCREEN_W + ERASE_MARGIN_PX) {
+        y8 += up ? -SPEED_UNITS : SPEED_UNITS;
+        int py = y8 >> 8;
+        if (py < -ERASE_MARGIN || py > SCREEN_H + ERASE_MARGIN) {
             alive = false;
         }
     }
