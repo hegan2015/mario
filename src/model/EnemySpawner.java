@@ -104,6 +104,26 @@ public final class EnemySpawner {
     /** 下行大升降台 {@code $27}（asm:8114 {@code dc.w LargeLiftDown}）。 */
     public static final int LARGE_LIFT_DOWN = 0x27;
 
+    /**
+     * 竖向摆动小平台 {@code $25}（asm:9158 {@code dc.w YMovingPlatform}）。
+     *
+     * <p>与大升降台同属 asm:9153 {@code LargePlatformSubroutines} 的 {@code $24-$2a} 跳表，
+     * 但走势完全不同：它不是匀速单向循环，而是围绕起点 ±{@code $40} 的中心位靠重力来回
+     * 摆动（asm:10897 {@code YMovingPlatform} → asm:7674/7678 {@code MovePlatformDown/Up}
+     * → asm:7705 {@code ImposeGravity}）。1-3 里 worldX=880 那台站不住人的平台就是它。
+     */
+    public static final int Y_MOVING_PLATFORM = 0x25;
+
+    /**
+     * 横向往返小平台 {@code $28}（asm:9169 {@code dc.w XMovingPlatform}）。
+     *
+     * <p>同属 {@code $24-$2a} 跳表，但走 asm:10928 的水平路径：二级计数器
+     * （{@code XMoveSecondaryCounter = $58 = Enemy_X_Speed}，asm:464/285 同址）
+     * 每 4 帧 ±1，一级计数器 d1 决定左右，形成梯形速度曲线往复。
+     * 1-3 里 worldX=1376/1504/2096 三台就是它。
+     */
+    public static final int X_MOVING_PLATFORM = 0x28;
+
     /** 云龟 Lakitu（对象号 $11）：空中飞行，投放 Spiny。 */
     public static final int LAKITU = 0x11;
 

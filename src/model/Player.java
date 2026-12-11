@@ -179,6 +179,14 @@ public final class Player {
     public boolean landedThisFrame;
 
     /**
+     * 本帧是否刚起跳（asm:6135 {@code PJumpSnd} 的触发点）。
+     *
+     * <p>与 {@link #landedThisFrame} 同构：{@link #step} 开头复位，成功起跳时置位。
+     * Player 不持音频依赖（音效统一由 World 发事件），故这里只留标记。
+     */
+    public boolean jumpedThisFrame;
+
+    /**
      * 受伤后的无敌计时，照 asm:100 的 {@code InjuryTimer = $079e}。
      *
      * <p>它不是帧计数：原版 {@code DecTimers}(asm:790-800) 只有当下标超过 {@code $14}
@@ -276,6 +284,7 @@ public final class Player {
         Tuning.requireApproved();
 
         landedThisFrame = false;
+        jumpedThisFrame = false;
 
         // --- 以下为 P1 起逐步填充的实现骨架，全部依赖 Tuning 中待核准的常量 ---
 
@@ -511,6 +520,9 @@ public final class Player {
         vyFraction = 0;
         jumpOriginY = y;
         playerState = STATE_JUMP;
+
+        // asm:6132-6139 PJumpSnd：起跳音效与 InitJS 同帧选定。
+        jumpedThisFrame = true;
 
         // asm:6095-6107：起跳档位按「上一帧末」的水平速度定（xSpeedAbs 由水平物理写）。
         int tier = 0;

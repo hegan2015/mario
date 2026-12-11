@@ -51,6 +51,7 @@ public final class SelfTest {
         blooper();
         cheepCheep();
         platform();
+        jumpSound();
         frenzy();
         vine();
         warpZone();
@@ -4418,7 +4419,8 @@ public final class SelfTest {
      *
      * <p>第二字节低 6 位落在 {@code $2e-$36} 是特殊对象（道具、旗、炮台…），不算敌人；
      * {@code $20-$2c} 大多是平台/升降台，也不算敌人（清单见 {@link #NON_ENEMY_OBJECT_IDS}），
-     * 但其中的 {@code $26}/{@code $27} 大升降台已在原版本就走敌人槽位、本作亦已实现，故算敌人。
+     * 但其中的 {@code $26}/{@code $27} 大升降台已在原版本就走敌人槽位、本作亦已实现，故算敌人；
+     * {@code $25}/{@code $28} 往复平台同理（asm:9158/9169 在同一跳表里，本作已实现）。
      *
      * <p><b>{@code $1b-$1f} 是敌人</b>：原版常量表里没有它们（数据流直接写裸值），
      * 但 asm:8101-8105 的初始化跳转表把它们指向 {@code InitShortFirebar}/{@code InitLongFirebar}。
@@ -4467,17 +4469,19 @@ public final class SelfTest {
      * <p>依据 asm:8106-8123 的 {@code InitEnemyRoutines} 第三、四段跳转表
      * （{@code InitBalPlatform}/{@code InitVertPlatform}/{@code LargeLiftUp}… /
      * {@code PwrUpJmp}/{@code Setup_Vine}/{@code InitRetainerObj}）。
-     * 例外是 {@code $2d}（库巴）与 {@code $26}/{@code $27}（大升降台）：它们虽排在
-     * 特殊对象区间里，但本作已实现为敌人对象，故<b>不</b>算「非敌人」。
+     * 例外是 {@code $2d}（库巴）、{@code $26}/{@code $27}（大升降台）、
+     * {@code $25}（上下往复平台）与 {@code $28}（左右往复平台）：它们虽排在特殊对象区间里，
+     * 但本作已实现为敌人对象，故<b>不</b>算「非敌人」。
      */
     private static final java.util.Set<Integer> NON_ENEMY_OBJECT_IDS = new java.util.TreeSet<>();
 
     static {
         for (int id = 0x20; id <= 0x36; id++) {
             // 库巴 $2d 夹在「特殊对象」区间里，但它是敌人；
-            // $26/$27 大升降台同样在原版走敌人槽位（asm:9166-9167 指向 MoveLargeLiftPlat），
-            // 本作也已实现为 {@link Platform}，故不再算「非敌人」。
-            if (id != 0x2d && id != 0x26 && id != 0x27) {
+            // $25/$26/$27/$28 平台同样在原版走敌人槽位（asm:9166-9169 指向
+            // MoveLargeLiftPlat / XMovingPlatform），本作也已实现为 {@link Platform}，
+            // 故不再算「非敌人」。
+            if (id != 0x2d && id != 0x26 && id != 0x27 && id != 0x25 && id != 0x28) {
                 NON_ENEMY_OBJECT_IDS.add(id);
             }
         }
@@ -4943,7 +4947,9 @@ public final class SelfTest {
                         0x00, 0x02, 0x03, 0x05, 0x06, 0x07, 0x0a, 0x0b, 0x0c, 0x0e, 0x0f,
                         0x10, 0x11,
                         0x1b, 0x1c, 0x1d, 0x1e, 0x1f,        // 火焰棒：短 4 档 + 长
+                        0x25,                                  // 上下往复平台：asm:9158 YMovingPlatform
                         0x26, 0x27,                            // 大升降台：上行/下行
+                        0x28,                                  // 左右往复平台：asm:9169 XMovingPlatform
                         0x2d));
         Asserts.that("createEnemy 已实现的敌人号 = 对照表（新增敌人要记得同步）",
                 implemented.equals(expectedImplemented),
@@ -6278,6 +6284,90 @@ public final class SelfTest {
      * 时状态一直停在 {@code STATE_FALL}；只写 {@code phys = GROUND} 不足以让 A 键生效。
      * 修法是 {@link World#stepPlatformStand()} 里同时置 {@code playerState = STATE_GROUND}。
      */
+    /**
+     * 起跳必须发 SOUND 事件，且按形态分档（小 {@code smalljump} / 大 {@code bigjump}）。
+     *
+     * <p>这是「玩家跳没有声音」的回归闸门。原版在 {@code PJumpSnd}（asm:6135-6139）
+     * 按 {@code PlayerSize} 选音效写方波1 队列；本作 {@code Player} 只算物理、不碰音频，
+     * 所以事件由 {@code World} 读 {@link Player#jumpedThisFrame} 发出。
+     * 早先这里两端都没接，跳跃完全没有声音，而自测里也没有任何一条断言覆盖它。
+     */
+    private static void jumpSound() {
+        System.out.println("[Player] 跳跃音效事件（asm:6135 PJumpSnd）");
+
+        Asserts.that("小形态起跳发 smalljump",
+                "smalljump".equals(jumpSfxDetail(Player.Form.SMALL)),
+                "实际发出：" + jumpSfxDetail(Player.Form.SMALL));
+        Asserts.that("大形态起跳发 bigjump",
+                "bigjump".equals(jumpSfxDetail(Player.Form.BIG)),
+                "实际发出：" + jumpSfxDetail(Player.Form.BIG));
+
+        // 反向：不按跳的那一帧不能凭空出 jump 声（防「每帧都发」）。
+        World w = new World(LevelLoader.load(1, 1));
+        w.skipEntranceFrame();
+        Input none = new Input(false, false, false, false, false, false);
+        for (int f = 0; f < 5; f++) {
+            w.player.life = Player.Life.ALIVE;
+            w.step(none);
+        }
+        w.events.clear();
+        w.player.life = Player.Life.ALIVE;
+        w.step(none);
+        Asserts.that("站着不动不发跳跃音效",
+                !"smalljump".equals(jumpSfxDetailIn(w)) && !"bigjump".equals(jumpSfxDetailIn(w)),
+                "没按跳也发了 jump 声");
+
+        // 反向：落地那一段也不能重复发（起跳是一次性边沿）。
+        World w2 = new World(LevelLoader.load(1, 1));
+        w2.skipEntranceFrame();
+        for (int f = 0; f < 5; f++) {
+            w2.player.life = Player.Life.ALIVE;
+            w2.step(none);
+        }
+        Input jump = new Input(false, false, false, false, false, true);
+        w2.player.life = Player.Life.ALIVE;
+        w2.step(jump);
+        w2.events.clear();
+        // 按住 A 持续 30 帧，不该再发第二次起跳音效
+        boolean again = false;
+        for (int f = 0; f < 30; f++) {
+            w2.player.life = Player.Life.ALIVE;
+            w2.step(jump);
+            if ("smalljump".equals(jumpSfxDetailIn(w2)) || "bigjump".equals(jumpSfxDetailIn(w2))) {
+                again = true;
+            }
+            w2.events.clear();
+        }
+        Asserts.that("按住 A 不会重复发跳跃音效", !again, "空中又发了一次 jump 声");
+    }
+
+    /** 让指定形态的玩家在 1-1 起跳一帧，返回该帧发出的 jump 音效名（没有则 null）。 */
+    private static String jumpSfxDetail(Player.Form form) {
+        World w = new World(LevelLoader.load(1, 1));
+        w.skipEntranceFrame();
+        w.player.form = form;
+        Input none = new Input(false, false, false, false, false, false);
+        for (int f = 0; f < 5; f++) {
+            w.player.life = Player.Life.ALIVE;
+            w.step(none);
+        }
+        w.events.clear();
+        Input jump = new Input(false, false, false, false, false, true);
+        w.player.life = Player.Life.ALIVE;
+        w.step(jump);
+        return jumpSfxDetailIn(w);
+    }
+
+    /** 从 {@code w.events} 里挑出 jump 音效名。 */
+    private static String jumpSfxDetailIn(World w) {
+        for (World.Event e : w.events) {
+            if (e.type == World.Event.Type.SOUND && e.detail.endsWith("jump")) {
+                return e.detail;
+            }
+        }
+        return null;
+    }
+
     private static void platform() {
         System.out.println("[Enemy] 大升降台（$26/$27 LargeLift）");
 
@@ -6325,6 +6415,106 @@ public final class SelfTest {
         Asserts.that("台子 Y 始终落在 0..255（8 位 sta 的后果）",
                 minY >= 0 && maxY <= 255, "minY=" + minY + " maxY=" + maxY);
         Asserts.that("台子升出屏顶后从底部回绕（不会飞走不回来）", wrapped, "300 帧内没回绕");
+
+        // ②-bis 上行台的逐帧进位明细：$10 的进位 16 帧才来一次，所以 16 帧里
+        //        恰好 1 帧走 0px、15 帧走 -1px（asm:10986-10994 的 adc 只有一个 C）。
+        World wu = podobooWorld();
+        Platform upDetail = new Platform(0x08 * Fixed.PIXEL, 200, true);
+        wu.enemies.clear();
+        wu.enemies.add(upDetail);
+        int upZero = 0;
+        int upMinusOne = 0;
+        int upPrev = upDetail.topY();
+        for (int f = 0; f < 16; f++) {
+            upDetail.step(wu);
+            int dy = upDetail.topY() - upPrev;
+            if (dy == 0) {
+                upZero++;
+            } else if (dy == -1) {
+                upMinusOne++;
+            }
+            upPrev = upDetail.topY();
+        }
+        Asserts.eq("上行台 16 帧里 1 帧走 0px（$10 第 16 帧才进位）", upZero, 1);
+        Asserts.eq("上行台 16 帧里 15 帧走 -1px", upMinusOne, 15);
+
+        // ②-ter 下行台 $27 的对拍：初值 MoveForce=$f0 / YSpeed=$00（asm:8966-8969），
+        //       与上行台是两组不同的字节，必须各自成立——$f0 首帧就不进位，
+        //       所以「1 帧 0px」出现在第 1 帧而不是第 16 帧，净效果是 +15px/16 帧。
+        World wd = podobooWorld();
+        Platform downDetail = new Platform(0x08 * Fixed.PIXEL, 100, false);
+        wd.enemies.clear();
+        wd.enemies.add(downDetail);
+        int dY0 = downDetail.topY();
+        int downZero = 0;
+        int downPlusOne = 0;
+        int firstDelta = -999;
+        int dPrev = downDetail.topY();
+        for (int f = 0; f < 16; f++) {
+            downDetail.step(wd);
+            int dy = downDetail.topY() - dPrev;
+            if (firstDelta == -999) {
+                firstDelta = dy;
+            }
+            if (dy == 0) {
+                downZero++;
+            } else if (dy == 1) {
+                downPlusOne++;
+            }
+            dPrev = downDetail.topY();
+        }
+        Asserts.eq("下行台 16 帧净增 15px（$f0 进位）", downDetail.topY() - dY0, 15);
+        Asserts.eq("下行台第 1 帧走 0px（$f0 首帧不进位，与上行台的 $10 相位相反）",
+                firstDelta, 0);
+        Asserts.eq("下行台 16 帧里 1 帧走 0px", downZero, 1);
+        Asserts.eq("下行台 16 帧里 15 帧走 +1px", downPlusOne, 15);
+
+        // 下行台从屏底回绕到屏顶：asm:10986 的 sta 只有 8 位，255 + 1 → 0，
+        // 所以下降台同样永不停止，1-2 那两块 $27 不会掉出屏底就消失。
+        Platform downWrap = new Platform(0x08 * Fixed.PIXEL, 0xf8, false);
+        wd.enemies.clear();
+        wd.enemies.add(downWrap);
+        boolean downWrapped = false;
+        int dLast = downWrap.topY();
+        for (int f = 0; f < 64; f++) {
+            downWrap.step(wd);
+            int y = downWrap.topY();
+            if (y < 0 || y > 255) {
+                break;
+            }
+            if (dLast > 128 && y < 128) {
+                downWrapped = true;                 // 降到屏底再从顶部回来
+            }
+            dLast = y;
+        }
+        Asserts.that("下行台降到屏底后从顶部回绕（不会掉出屏幕就不回来）",
+                downWrapped, "64 帧内没回绕");
+
+        // ②-quater 碰撞：站上 $27 后被带着**下行**（asm:10976-10977 ChkYPCollision →
+        //           asm:10742 PositionPlayerOnVPlat），脚底每帧贴住台面不脱离。
+        World wr = podobooWorld();
+        wr.enemies.clear();
+        Platform rideDown = new Platform(Fixed.of(128, 0), 100, false);
+        wr.enemies.add(rideDown);
+        wr.player.y = 0;
+        int rideH = wr.player.boxBottom();
+        wr.player.x = Fixed.of(136, 0);
+        wr.player.y = Fixed.of(rideDown.topY() - rideH, 0);
+        wr.player.vy = 0;
+        wr.player.vyFraction = 0;
+        wr.player.phys = Player.Phys.FALL;
+        int rideStartY = wr.player.boxBottom();
+        int maxGap = 0;
+        for (int f = 0; f < 60; f++) {
+            wr.player.life = Player.Life.ALIVE;
+            wr.step(Input.NONE);
+            maxGap = Math.max(maxGap, Math.abs(wr.player.boxBottom() - rideDown.topY()));
+        }
+        Asserts.that("站在下行台上脚底始终贴住台面（容差 2px）", maxGap <= 2,
+                "最大缝隙=" + maxGap);
+        Asserts.that("下行台把玩家带着往下走（不是原地不动）",
+                wr.player.boxBottom() > rideStartY + 40,
+                "脚底 " + rideStartY + " -> " + wr.player.boxBottom());
 
         // ③ timerControl 非零时整帧冻结（asm:10984 `bne ExLiftP`）。
         World wf = podobooWorld();
@@ -6441,6 +6631,138 @@ public final class SelfTest {
                     wc.shouldEraseOffscreen(swim, 0, 0, 72, 16), "游泳鱼没被擦");
             Asserts.that("飞青鱼出屏不擦（asm:11010 整条跳过）",
                     !wc.shouldEraseOffscreen(fly, 0, 0, 72, 16), "被误擦");
+        }
+
+        // ⑧ $25 竖向摆动台（asm:10897 YMovingPlatform → asm:7674/7678 MovePlatformDown/Up）：
+        //    不是单向循环，而是围绕中心位（初始 Y + $40）靠重力来回摆。1-3 的 worldX=880 就是它。
+        World w25 = podobooWorld();
+        EnemySpawner.Spawn sp25 = new EnemySpawner.Spawn(0x25, 880, 0x60);
+        Enemy e25 = World.createEnemy(sp25);
+        Asserts.that("$25 能生成（1-3 worldX=880 有它，此前被 default->null 丢弃）",
+                e25 instanceof Platform, "createEnemy 返回 " + e25);
+        if (e25 instanceof Platform swing) {
+            Asserts.eq("$25 的 id", swing.id(), EnemySpawner.Y_MOVING_PLATFORM);
+            // 上面那台在 worldX=880、相机还在 0，World.step 会把它做出屏回收；
+            // 运动测试另造一台放在屏内（x=200），只测摆动本身。
+            Platform swingInView = new Platform(Fixed.of(200, 0), 0x60,
+                    EnemySpawner.Y_MOVING_PLATFORM);
+            w25.enemies.clear();
+            w25.enemies.add(swingInView);
+            int yStart = swingInView.topY();
+            int lo = 9999;
+            int hi = -1;
+            int turnDown = -1;                  // 先升后降的转折帧
+            int turnUp = -1;                     // 先降后升的转折帧
+            int prev = yStart;
+            int dir = 0;                         // +1 降(y 增) / -1 升(y 减)
+            for (int f = 1; f <= 400; f++) {
+                w25.player.life = Player.Life.ALIVE;
+                w25.step(Input.NONE);
+                int y = swingInView.topY();
+                lo = Math.min(lo, y);
+                hi = Math.max(hi, y);
+                int d = y - prev;
+                if (d != 0) {
+                    int nd = d > 0 ? 1 : -1;
+                    if (dir != 0 && nd != dir) {
+                        if (dir > 0 && turnDown < 0) {
+                            turnDown = f;
+                        }
+                        if (dir < 0 && turnUp < 0) {
+                            turnUp = f;
+                        }
+                    }
+                    dir = nd;
+                }
+                prev = y;
+            }
+            Asserts.that("$25 围绕中心位来回摆（400 帧内先降后升，也先升后降）",
+                    turnDown > 0 && turnUp > 0,
+                    "turnDown=" + turnDown + " turnUp=" + turnUp + " range[" + lo + "," + hi + "]");
+            // 中心位 = 初始Y + $40 = 96 + 64 = 160（asm:8922-8927）。
+            int center = 0x60 + 0x40;
+            Asserts.that("$25 摆动中心落在初始Y+$40 附近（±16px）",
+                    Math.abs((lo + hi) / 2 - center) <= 16,
+                    "实测中心=" + ((lo + hi) / 2) + " 期望≈" + center + " range[" + lo + "," + hi + "]");
+            Asserts.that("$25 摆幅超过 32px（不是原地不动）", hi - lo >= 32, "摆幅=" + (hi - lo));
+        }
+
+        // ⑨ $28 横向往返台（asm:10928 XMovingPlatform + asm:9424 XMoveCntr_Platform /
+        //    asm:9444 MoveWithXMCntrs）：1-3 的 1376/1504/2096 三台都是它。
+        Enemy e28 = World.createEnemy(new EnemySpawner.Spawn(0x28, 1376, 0x80));
+        Asserts.that("$28 能生成（1-3 三台，此前被 default->null 丢弃）",
+                e28 instanceof Platform, "createEnemy 返回 " + e28);
+        if (e28 instanceof Platform slide) {
+            Asserts.eq("$28 的 id", slide.id(), EnemySpawner.X_MOVING_PLATFORM);
+            // 1376 那台在相机 0 时屏外，World.step 会回收；运动测试用屏内一台。
+            Platform slideInView = new Platform(Fixed.of(200, 0), 0x80,
+                    EnemySpawner.X_MOVING_PLATFORM);
+            World w28 = podobooWorld();
+            w28.enemies.clear();
+            w28.enemies.add(slideInView);
+            int xs = Fixed.px(slideInView.x());
+            int minX = xs;
+            int maxX = xs;
+            boolean rightOk = false;
+            boolean leftOk = false;
+            int prevX = xs;
+            for (int f = 1; f <= 1200; f++) {
+                w28.player.life = Player.Life.ALIVE;
+                w28.step(Input.NONE);
+                int x = Fixed.px(slideInView.x());
+                minX = Math.min(minX, x);
+                maxX = Math.max(maxX, x);
+                if (x > prevX) {
+                    rightOk = true;
+                }
+                if (x < prevX) {
+                    leftOk = true;
+                }
+                prevX = x;
+            }
+            Asserts.that("$28 确实会向右移", rightOk, "1200 帧内没向右");
+            Asserts.that("$28 确实会向左移（不是单向跑出屏）", leftOk, "1200 帧内没向左");
+            Asserts.that("$28 往返幅度过 32px", maxX - minX >= 32,
+                    "range[" + minX + "," + maxX + "]");
+            Asserts.that("$28 始终在初始点附近往返（没跑远）",
+                    maxX - xs <= 128 && xs - minX <= 128,
+                    "xs=" + xs + " range[" + minX + "," + maxX + "]");
+
+            // 玩家站上 $28 后必须被水平带动（asm:10940 PositionPlayerOnHPlat）。
+            World wst = podobooWorld();
+            wst.enemies.clear();
+            Platform ride = (Platform) World.createEnemy(new EnemySpawner.Spawn(0x28, 200, 100));
+            wst.enemies.add(ride);
+            wst.player.y = 0;
+            int ph = wst.player.boxBottom();
+            wst.player.x = Fixed.of(220, 0);
+            wst.player.y = Fixed.of(ride.topY() - ph, 0);
+            wst.player.vy = 0;
+            wst.player.vyFraction = 0;
+            wst.player.phys = Player.Phys.FALL;
+            int pPrev = Fixed.px(wst.player.x);
+            int pMin = pPrev;
+            int pMax = pPrev;
+            int carried = 0;
+            int standFrames = 0;
+            for (int f = 0; f < 600; f++) {
+                wst.player.life = Player.Life.ALIVE;
+                wst.step(Input.NONE);
+                int px = Fixed.px(wst.player.x);
+                if (Math.abs(wst.player.boxBottom() - ride.topY()) <= 2) {
+                    standFrames++;
+                    if (px != pPrev) {
+                        carried++;
+                    }
+                }
+                pMin = Math.min(pMin, px);
+                pMax = Math.max(pMax, px);
+                pPrev = px;
+            }
+            Asserts.that("玩家能站在 $28 台面上", standFrames > 500,
+                    "站立帧=" + standFrames);
+            Asserts.that("玩家被 $28 水平带动（不止上下吸附）", carried > 50,
+                    "被搬动帧=" + carried + " 玩家x范围[" + pMin + "," + pMax + "]");
         }
     }
 

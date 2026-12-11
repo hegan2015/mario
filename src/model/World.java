@@ -229,13 +229,30 @@ public class World {
     static final int PLAYER_ENTRANCE_RISE_LIMIT = 0x91;
 
     /**
-     * 站立吸附的竖直容差（像素），见 {@link #stepPlatformStand()}。
+     * 初次捕获平台的竖直容差（像素），见 {@link #stepPlatformStand()}。
      *
-     * <p>升降台每帧净走 {@code 15/16} 像素（asm:10983-10994），玩家下落上限 4 像素/帧
-     * （{@link Tuning#MAX_FALL_SPEED}），取 8 保证「脚底跨过台面」的那一帧一定被判到，
-     * 又不会把台面上方半屏的玩家吸过来。
+     * <p><b>只在「还没站上台」时用</b>：脚底跨过台面的那一帧要被判到，又不能把台面上方
+     * 半屏的玩家吸过来。站上去之后改走粘滞跟踪，不再重判这个容差——理由见
+     * {@link #playerStandingOn}。
      */
     static final int PLATFORM_STAND_TOLERANCE = 8;
+
+    /**
+     * 玩家当前站着的平台，对应原版 asm:10712 {@code PlatformCollisionFlag} 的粘滞语义。
+     *
+     * <p><b>为什么必须粘滞</b>：原版判上之后会把「落在哪块台」记进
+     * {@code PlatformCollisionFlag,x}（asm:11710 {@code LargePlatformCollision}），
+     * 之后每帧由平台自己的移动例程无条件按台面重新摆位（asm:10742
+     * {@code PositionPlayerOnVPlat}）。本作早期版本改成每帧都用「脚底离台顶 ≤8px」
+     * 重新判一次，对竖直摆动的 {@code $25} 会坏：台顶一帧移 3px，只要漏判一帧，
+     * {@code vy} 就从 0 起算、几帧内差值越过 8px，<b>此后永久脱钩</b>。
+     * 实测 1-3 开头的 {@code $25}：站 163 帧后从差值 -2 开始脱钩，vy 涨到 3，
+     * 最终脚底 1125 而台顶 160，玩家掉出屏幕。
+     *
+     * <p>粘滞的解除条件只有三个：主动起跳（{@code vy < 0}）、走出台子水平范围、
+     * 台子失效（被回收或不在 {@code enemies} 里）。
+     */
+    private Platform playerStandingOn;
 
     /**
      * 传输区管道按玩家 X 选目标世界，asm:1683 {@code WarpZoneNumbers}。
@@ -1420,6 +1437,13 @@ public class World {
             // asm:12021 LandPlyr：落地即清零连踩计数，连击链断掉。
             stompChainCounter = 0;
         }
+        if (player.jumpedThisFrame) {
+            // asm:6135-6139 PJumpSnd：起跳当帧把跳跃音效写进方波1 队列。
+            // 原版按 PlayerSize（asm:6136-6137 `ldy PlayerSize / beq`）二选一：
+            // 小身形（PlayerSize=0）走 Sfx_SmallJump，其余走 Sfx_BigJump。
+            emit(Event.Type.SOUND,
+                    player.form == Player.Form.SMALL ? "smalljump" : "bigjump");
+        }
     }
 
     /**
@@ -1617,13 +1641,33 @@ public class World {
      * <p>原版把这件事写在 {@code PlatformCollisionFlag} 里：玩家x敌人碰撞那一步
      * 先记下「落在哪块台的哪一格」，紧接着平台自己的移动例程把玩家按台面重新摆位。
      * 本作平台不进伤害/踩踏判定（{@link Platform#overlapsPlayer} 恒 false），
-     * 因此单独一步、只做「脚底贴台面 + 单向穿过」两件事。
+     * 因此单独一步做「贴台面 + 单向穿过 + 水平跟随」三件事。
      *
-     * <p><b>单向</b>：只在玩家不再上升（{@code vy >= 0}）时吸附；容差照台面高度
-     * $0d（13px）取一半以上，够覆盖一帧 4px 的下落速度。
+     * <p><b>两段式，对应原版的粘滞语义</b>（见 {@link #playerStandingOn}）：
+     * <ol>
+     *   <li><b>已站在台上</b>：每帧无条件按当前位置摆位，不再重判容差。竖直摆动的
+     *       {@code $25} 台顶每帧移 3px，若每帧重判容差，漏判一帧就让 {@code vy}
+     *       累积、几帧内超出容差并永久脱钩。</li>
+     *   <li><b>还没站上台</b>：用 {@link #PLATFORM_STAND_TOLERANCE} 做初次捕获，
+     *       且只在玩家不再上升（{@code vy >= 0}）时判，保持单向穿过。</li>
+     * </ol>
      */
     void stepPlatformStand() {
-        if (player.life != Player.Life.ALIVE || player.vy < 0) {
+        if (player.life != Player.Life.ALIVE) {
+            playerStandingOn = null;
+            return;
+        }
+        // 起跳那一帧就解除粘滞：原版由 PlayerEnemyCollision 清 PlatformCollisionFlag，
+        // 本作不看 vy 就会把人粘在台上、跳不出去。
+        if (player.vy < 0) {
+            playerStandingOn = null;
+            return;
+        }
+        if (playerStandingOn != null && !isStandable(playerStandingOn)) {
+            playerStandingOn = null;
+        }
+        if (playerStandingOn != null) {
+            sitOnPlatform(playerStandingOn);
             return;
         }
         int pL = player.boxLeft();
@@ -1641,20 +1685,59 @@ public class World {
             if (pB < top - PLATFORM_STAND_TOLERANCE || pB > top + PLATFORM_STAND_TOLERANCE) {
                 continue;                                  // 脚底离台面太远
             }
-            player.y -= (pB - top) * Fixed.PIXEL;
-            player.vy = 0;
-            player.vyFraction = 0;
-            player.phys = Player.Phys.GROUND;
-            // **必须同时置 Player_State=0**：跳跃判定（Player.java:497
-            // `if (playerState != STATE_GROUND) return`）读的是 playerState，不是 phys。
-            // 只置 phys 的话，站在台上 playerState 仍停在 FALL（平台没有瓦片，
-            // checkFeet 永远不调 land()），于是按 A 键被那一行直接 return——台下能跳、
-            // 台上跳不了。也不能改调 land()：它会 `y & 0xF0` 把人吸到瓦片边界，
-            // 而台面 y 是任意像素（0..255），对齐会把玩家瞬移出去。
-            player.playerState = Player.STATE_GROUND;
-            player.landedThisFrame = true;
+            playerStandingOn = p;
+            sitOnPlatform(p);
             return;
         }
+    }
+
+    /** 该平台还能不能站：活着、且仍在 {@link #enemies} 里（被回收就不能再粘着）。 */
+    private boolean isStandable(Platform p) {
+        if (!p.alive()) {
+            return false;
+        }
+        for (Enemy e : enemies) {
+            if (e == p) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * 把玩家摆到台面上：脚底贴台顶、清下落速度、跟随台子水平位移。
+     *
+     * <p><b>不判容差</b>——这是粘滞跟踪的核心；越界由调用方（走出水平范围 / 起跳 /
+     * 台子失效）解除。
+     */
+    private void sitOnPlatform(Platform p) {
+        int pR = player.boxRight();
+        int pL = player.boxLeft();
+        int left = Fixed.px(p.x());
+        if (pR <= left || pL >= left + Platform.WIDTH) {
+            playerStandingOn = null;                       // 走出台子水平范围
+            return;
+        }
+        int top = p.topY();
+        player.y -= (player.boxBottom() - top) * Fixed.PIXEL;
+        player.vy = 0;
+        player.vyFraction = 0;
+        // asm:10940 PositionPlayerOnHPlat：玩家站在 $28 上时随台子水平平移。
+        // 原版把 asm:10786 返回的残值 $00 加到 Player_X_Position / PageLoc 上，
+        // 这里等价地按本帧台子位移搬运玩家（$25/$26/$27 的 lastXDeltaPx 恒 0）。
+        int dx = p.lastXDeltaPx();
+        if (dx != 0) {
+            player.x += dx * Fixed.PIXEL;
+        }
+        player.phys = Player.Phys.GROUND;
+        // **必须同时置 Player_State=0**：跳跃判定（Player.java:497
+        // `if (playerState != STATE_GROUND) return`）读的是 playerState，不是 phys。
+        // 只置 phys 的话，站在台上 playerState 仍停在 FALL（平台没有瓦片，
+        // checkFeet 永远不调 land()），于是按 A 键被那一行直接 return——台下能跳、
+        // 台上跳不了。也不能改调 land()：它会 `y & 0xF0` 把人吸到瓦片边界，
+        // 而台面 y 是任意像素（0..255），对齐会把玩家瞬移出去。
+        player.playerState = Player.STATE_GROUND;
+        player.landedThisFrame = true;
     }
 
     /**
@@ -1812,6 +1895,12 @@ public class World {
             // 它虽在敌人列表里，却不参与战斗（见 Platform 类注释）。
             case EnemySpawner.LARGE_LIFT_UP -> new Platform(px, s.y, true);
             case EnemySpawner.LARGE_LIFT_DOWN -> new Platform(px, s.y, false);
+            // asm:9158 YMovingPlatform。此前没有分支，走到 default -> null 被静默丢弃，
+            // 1-3 里那台平台于是「对象存在、脚下无碰撞体」，踩上去直接踏空。
+            case EnemySpawner.Y_MOVING_PLATFORM -> new Platform(px, s.y, s.id);
+            // asm:9169 XMovingPlatform。与 $25 同类问题：无分支即静默丢弃，
+            // 1-3 三台水平往返平台踩上去就是踏空。
+            case EnemySpawner.X_MOVING_PLATFORM -> new Platform(px, s.y, s.id);
             default -> null;
         };
     }
