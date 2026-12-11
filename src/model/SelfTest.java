@@ -31,6 +31,7 @@ public final class SelfTest {
         tileCollision();
         cameraFollow();
         areaDecode11();
+        ledgeCollision();
         introPipeArea();
         areaScenery();
         backgroundColorCtrlTest();
@@ -1375,6 +1376,56 @@ public final class SelfTest {
      * 行 7 写成竖管口，否则会跟「出口管」长得一模一样（asm:3792 的注释原话
      * "because otherwise it will look like exit pipe"）。
      */
+    /**
+     * 树台/蘑菇台台面的碰撞分类（{@code $16/$17/$18}、{@code $19/$1a/$1b}）。
+     *
+     * <p>为什么必须单测：{@code collisionOf} 早先没有这几个 metatile 的分支，
+     * 全落进 {@code default → PASSABLE}，于是 1-3 开场第一个要跳的树台<b>能直接穿过去</b>
+     * （玩家从台面上方落下，脚底一路穿过台面掉进坑）。台面上还坐着 1-3 首个敌人
+     * Lakitu（worldX=144, id=$11），穿台后玩家根本站不上去。
+     *
+     * <p>原版判据 asm:12359 {@code CheckForSolidMTiles}：按 metatile 高 2 位分类取阈值
+     * （{@code SolidMTileUpperExt: $10,$61,$88,$c4}）。台面三件套在 0x00-0x3f 档、
+     * 阈值 {@code $10}，全部 {@code >= $10} → 实心；台下的树干 {@code $4c} / 菇柄
+     * {@code $4f/$50} 在 0x40-0x7f 档、阈值 {@code $61}，均 {@code < $61} → 不实心。
+     */
+    private static void ledgeCollision() {
+        System.out.println("[AreaDecoder] 树台/蘑菇台台面碰撞");
+
+        TileMap m = LevelLoader.load(1, 3).tileMap();
+        // 1-3 第一块树台：第 10 行 col 18..21 = $16 $17 $17 $18
+        Asserts.eq("树台起始段 $16", m.tileAt(18, 10), 0x16);
+        Asserts.eq("树台中段 $17", m.tileAt(19, 10), 0x17);
+        Asserts.eq("树台末段 $18", m.tileAt(21, 10), 0x18);
+        for (int c = 18; c <= 21; c++) {
+            Asserts.that("树台台面可站 col=" + c,
+                    m.collisionAt(c, 10) == TileMap.Collision.SOLID,
+                    "tile=0x" + Integer.toHexString(m.tileAt(c, 10))
+                            + " collision=" + m.collisionAt(c, 10));
+        }
+        Asserts.eq("台下树干 $4c 仍是装饰", m.tileAt(19, 11), 0x4c);
+        Asserts.that("台下树干不挡人",
+                m.collisionAt(19, 11) == TileMap.Collision.PASSABLE,
+                "collision=" + m.collisionAt(19, 11));
+
+        // 真跑一遍：从台面上方落下（台面顶像素 y = STATUS_BAR_HEIGHT + 10*16 = 192），
+        // 修复前脚底会穿过 192 一路掉进坑，修复后应当停在 192。
+        World w = new World(LevelLoader.load(1, 3));
+        w.skipEntranceFrame();
+        w.player.life = Player.Life.ALIVE;
+        w.player.x = Fixed.of(304, 0);
+        w.player.y = Fixed.of(150, 0);
+        w.player.vy = 0;
+        w.player.vyFraction = 0;
+        w.camera.setLeftBound(240);
+        for (int f = 0; f < 40; f++) {
+            w.player.life = Player.Life.ALIVE;
+            w.step(Input.NONE);
+        }
+        Asserts.eq("落到树台上后脚底停在台面顶", w.player.boxBottom(),
+                Tuning.STATUS_BAR_HEIGHT + 10 * 16);
+    }
+
     private static void introPipeArea() {
         System.out.println("[AreaDecoder] 管道过场区 $29 与开场横管");
 

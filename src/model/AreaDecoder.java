@@ -1378,6 +1378,20 @@ public final class AreaDecoder {
             // 金币：不挡
             case 0xc2: case 0xc3:
                 return TileMap.Collision.PASSABLE;
+            // 树台/蘑菇台的台面：站立面，原版判为实心。
+            //
+            // 树台三件套 $16(起始)/$17(中段)/$18(末段) 由 TreeLedge（asm:3630）铺出，
+            // 蘑菇台首发 $19/$1a/$1b 同理（MushroomLedge，asm:3658）。此前 collisionOf
+            // 没有这几个分支，落进 default → PASSABLE，于是 1-3 的树台<b>能直接穿过去</b>：
+            // 实测玩家从台面上方落下，脚底穿过台面顶（像素 y=192）一路坠到 332，
+            // 站不上「刚出来第一个要跳上去的台子」（那台上还坐着 Lakitu，1-3 首个敌人
+            // worldX=144）。
+            //
+            // 原版判据 asm:12359 CheckForSolidMTiles：按 metatile 高 2 位分类取阈值
+            // （SolidMTileUpperExt: $10,$61,$88,$c4）比较。$16/$17/$18/$19/$1a/$1b 都在
+            // 0x00-0x3f 档，阈值 $10，全部 >= $10 → 实心。台面下方的树干 $4c / 菇柄
+            // $4f/$50 属 0x40-0x7f 档，阈值 $61，均 < $61 → 不实心（装饰，维持可穿过）。
+            case 0x16: case 0x17: case 0x18: case 0x19: case 0x1a: case 0x1b:
             // 地形、实心块、竖管、问号块、隐藏块、楼梯、城堡门口挡路砖：六面都挡
             case 0x54: case 0x62: case 0x69: case 0x61:
             case 0x10: case 0x11: case 0x12: case 0x13: case 0x14: case 0x15:
